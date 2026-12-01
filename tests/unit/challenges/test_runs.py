@@ -20,10 +20,12 @@ from ai_goblin_gamer.challenges import (
     CountedRun,
     Finish,
     Outcome,
+    ReplayProof,
     Rule,
     RuleKind,
     load_counted_runs,
     play_counted_run,
+    prove_counted_run,
     save_counted_run,
 )
 from ai_goblin_gamer.cheats import Cheat, CheatEngine, CheatKind, CheatsOnError
@@ -474,9 +476,12 @@ def test_counted_runs_round_trip(tmp_path: Path) -> None:
         keys = [save_counted_run(store, r) for r in runs]
         assert keys == ["000001", "000002"]
         loaded = load_counted_runs(store)
-    assert loaded == tuple(dataclasses.replace(r, record=None) for r in runs)
-    assert loaded[0].passed
-    assert not loaded[1].passed
+    assert loaded == {
+        k: dataclasses.replace(r, record=None) for k, r in zip(keys, runs, strict=True)
+    }
+    assert loaded["000001"].passed
+    assert loaded["000001"].fresh_notebook
+    assert not loaded["000002"].passed
 
 
 def test_a_damaged_counted_run_is_refused(tmp_path: Path) -> None:
@@ -541,3 +546,251 @@ def test_power_on_needs_the_emulator_to_support_it() -> None:
     game = connected(frozenset(Capability) - {Capability.POWER_ON})
     with pytest.raises(CapabilityError):
         play(game)
+
+
+# --- replay proof (T-506) -----------------------------------------------------------------
+
+
+def prove(game: Scripted, run: CountedRun, notebook: Notebook | None = None) -> CountedRun:
+    book = notebook if notebook is not None else lab_notebook()
+    return prove_counted_run(game, CheatEngine(game), book, run, ending_frames=40)
+
+
+def test_a_pass_from_power_on_is_proven_by_its_replay() -> None:
+    game = connected()
+    run = play(game)
+    assert run.passed
+    assert not run.proven  # a pass doesn't stand until it is replayed
+    game.advance_frames(13)
+    proven = prove(game, run)
+    assert proven.proven
+    assert proven.proof is not None
+    assert proven.proof.verdict == run.verdict
+    assert proven.proof.reason.startswith(f"{LENGTH} inputs replayed from power-on")
+    assert dataclasses.replace(proven, proof=None) == run  # the run itself is unchanged
+    assert game.current_frame() == Frame(LENGTH)
+    assert game.write_log.is_clean
+
+
+def test_a_pass_from_a_clean_save_state_is_proven() -> None:
+    game = connected()
+    game.power_on()
+    game.advance_frames(5)
+    handle = game.save_state()
+    run = play(game, start=handle)
+    proven = prove(game, run)
+    assert proven.proven
+    assert proven.proof is not None
+    assert f"from save state {handle.id}" in proven.proof.reason
+
+
+def test_a_failed_run_replays_to_the_same_failure_but_is_never_proven() -> None:
+    game = connected()
+    run = play(game, player=careless)
+    replayed = prove(game, run)
+    assert replayed.proof is not None
+    assert replayed.proof.holds
+    assert replayed.proof.verdict == run.verdict
+    assert not replayed.proven
+
+
+def test_thinking_ahead_never_reaches_the_replay() -> None:
+    game = connected()
+    loads = 0
+
+    def thinker(record: FrameRecord) -> Iterable[Button]:
+        nonlocal loads
+        here = game.save_state()
+        for option in ((), (DOWN,)):
+            game.set_buttons(option)
+            game.advance_frames(12)
+            game.load_state(here)
+            loads += 1
+        return (DOWN,)
+
+    run = play(game, NO_REWINDS, thinker)
+    assert run.passed
+    assert loads == 2 * LENGTH
+    states_before = len(game.states)
+    assert prove(game, run).proven
+    assert len(game.states) == states_before  # the replay made and loaded no states
+
+
+def test_tampered_inputs_dont_hold() -> None:
+    game = connected()
+    run = play(game)
+    inputs = list(run.inputs)
+    inputs[9] = ("Right",)  # the hazard at frame 10 is no longer dodged
+    tampered = dataclasses.replace(run, inputs=tuple(inputs))
+    replayed = prove(game, tampered)
+    assert replayed.proof is not None
+    assert not replayed.proof.holds
+    assert not replayed.proven
+    assert replayed.proof.verdict is not None
+    assert replayed.proof.verdict.outcome is Outcome.FAILED
+    assert "the replay's verdict differs: failed" in replayed.proof.reason
+
+
+class Unsteady(Scripted):
+    """Hits from a hidden source on the second power-on: the replay isn't the run."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.power_ons = 0
+
+    def _do_power_on(self) -> None:
+        super()._do_power_on()
+        self.power_ons += 1
+
+    def _do_advance_frames(self, count: int) -> None:
+        super()._do_advance_frames(count)
+        if self.power_ons == 2 and self.frame == 25:
+            self.ram[HEALTH] -= 1
+
+
+def test_a_game_that_plays_differently_on_replay_doesnt_hold() -> None:
+    game = Unsteady()
+    game.connect()
+    run = play(game)
+    assert run.passed
+    replayed = prove(game, run)
+    assert not replayed.proven
+    assert replayed.proof is not None
+    assert replayed.proof.verdict is not None
+    assert replayed.proof.verdict.frame == Frame(25)
+
+
+def test_something_running_before_the_replay_is_refused() -> None:
+    game = connected()
+    run = play(game)
+    game.add_frame_hook(lambda: None)
+    with pytest.raises(CheatsOnError):
+        prove(game, run)
+
+
+def test_a_write_during_the_replay_fails_the_proof() -> None:
+    game = connected()
+    run = play(game)
+    calls = 0
+
+    def write() -> None:
+        game.write_memory("RAM", POS, b"\x01", source="sneaky")
+
+    def sneaky() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            game.add_frame_hook(write)
+
+    # The proof itself refuses anything running at the start, so slip it in after power-on.
+    original = game._do_power_on
+
+    def power_on_then_hook() -> None:
+        original()
+        sneaky()
+
+    game._do_power_on = power_on_then_hook  # type: ignore[method-assign]
+    replayed = prove(game, run)
+    assert not replayed.proven
+    assert replayed.proof is not None
+    assert replayed.proof.verdict is not None
+    assert replayed.proof.verdict.rule == "no cheats"
+
+
+def test_a_start_state_that_isnt_known_or_clean_cant_be_proven() -> None:
+    game = connected()
+    game.power_on()
+    handle = game.save_state()
+    run = play(game, start=handle)
+    other = connected()  # another connection never made that state
+    replayed = prove(other, run)
+    assert not replayed.proven
+    assert replayed.proof is not None
+    assert "can't start the replay the same way" in replayed.proof.reason
+    assert replayed.proof.verdict is None
+
+
+def test_a_different_start_frame_cant_be_proven() -> None:
+    game = connected()
+    run = play(game)
+    moved = dataclasses.replace(run, start_frame=3)
+    replayed = prove(game, moved)
+    assert not replayed.proven
+    assert replayed.proof is not None
+    assert "started at frame 0, but the run started at frame 3" in replayed.proof.reason
+
+
+def test_an_unknown_button_cant_be_replayed() -> None:
+    game = connected()
+    run = play(game)
+    odd = dataclasses.replace(run, inputs=(("Jump",), *run.inputs[1:]))
+    frame = game.current_frame()
+    replayed = prove(game, odd)
+    assert not replayed.proven
+    assert replayed.proof is not None
+    assert "buttons this emulator doesn't have (Jump)" in replayed.proof.reason
+    assert game.current_frame() == frame  # nothing was played
+
+
+def test_first_time_seeing_the_game_is_judged_from_the_original_run(tmp_path: Path) -> None:
+    challenge = Challenge("first sight", Finish.LEVEL, (Rule(RuleKind.FRESH_NOTEBOOK),))
+    game = connected()
+    run = play(game, challenge)
+    assert run.passed
+    with GameStore(tmp_path, GAME) as store:
+        lab_notebook().save(store)
+        later = Notebook.load(store)  # by the time of the replay, the notebook was saved
+    assert prove(game, run, later).proven
+
+
+def test_finish_the_game_is_proven_with_the_ending_looked_for_after_the_replay() -> None:
+    game = connected()
+    notebook = lab_notebook()
+    challenge = Challenge("beat it unhurt", Finish.GAME, (Rule(RuleKind.NO_DAMAGE),))
+    run = play(game, challenge, careful, notebook, max_frames=500, ending_frames=40)
+    assert run.passed
+    proven = prove(game, run, notebook)
+    assert proven.proven
+    assert game.current_frame() == Frame(2 * LENGTH)
+
+
+def test_proof_needs_a_counted_run() -> None:
+    game = connected()
+    with pytest.raises(InvalidValueError):
+        prove_counted_run(game, CheatEngine(game), lab_notebook(), "run")  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        prove(game, play(game), Notebook(GameId("TEST", "crc32", "99999999")))
+
+
+def test_the_proof_round_trips_and_a_stored_run_can_be_updated(tmp_path: Path) -> None:
+    game = connected()
+    run = play(game)
+    with GameStore(tmp_path, GAME) as store:
+        key = save_counted_run(store, run)
+        assert not load_counted_runs(store)[key].proven
+        proven = prove(game, run)
+        assert save_counted_run(store, proven, key=key) == key
+        loaded = load_counted_runs(store)
+        assert list(loaded) == [key]
+        assert loaded[key] == dataclasses.replace(proven, record=None)
+        assert loaded[key].proven
+        broken = prove(game, dataclasses.replace(run, start_frame=3))
+        save_counted_run(store, broken, key=key)
+        assert load_counted_runs(store)[key].proof == broken.proof
+        with pytest.raises(InvalidValueError, match="no stored challenge run"):
+            save_counted_run(store, run, key="000009")
+        record = store.get("challenge run", key)
+        assert record is not None
+        record["proof"]["holds"] = "yes"
+        store.put("challenge run", key, record)
+        with pytest.raises(StorageError, match="damaged"):
+            load_counted_runs(store)
+        record["proof"] = {"holds": True, "reason": "fine", "verdict": None}
+        record["fresh_notebook"] = "yes"
+        store.put("challenge run", key, record)
+        with pytest.raises(StorageError, match="damaged"):
+            load_counted_runs(store)
+
+
+def test_a_proof_without_a_verdict_is_allowed() -> None:
+    assert ReplayProof(False, "never started").verdict is None

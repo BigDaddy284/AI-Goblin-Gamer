@@ -8,7 +8,7 @@ real timeline. The referee gives the verdict; any write during the run can never
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
@@ -20,8 +20,15 @@ from ai_goblin_gamer.challenges.model import (
     challenge_to_record,
 )
 from ai_goblin_gamer.challenges.referee import Outcome, RunRecord, Verdict, judge
-from ai_goblin_gamer.cheats import CheatEngine, CheatsOnError
-from ai_goblin_gamer.core import Button, Capability, Frame, InvalidValueError, StorageError
+from ai_goblin_gamer.cheats import CheatEngine, CheatsOff, CheatsOnError
+from ai_goblin_gamer.core import (
+    AdapterError,
+    Button,
+    Capability,
+    Frame,
+    InvalidValueError,
+    StorageError,
+)
 from ai_goblin_gamer.observation.recording import FrameRecord, Recorder
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
@@ -40,6 +47,15 @@ Player = Callable[[FrameRecord], Iterable[Button] | None]
 
 
 @dataclass(frozen=True, slots=True)
+class ReplayProof:
+    """Whether the run's inputs, replayed from the same clean start, reached the same verdict."""
+
+    holds: bool
+    reason: str
+    verdict: Verdict | None = None  # the replay's own verdict, if it got that far
+
+
+@dataclass(frozen=True, slots=True)
 class CountedRun:
     """A run on the real timeline: where it started, the exact inputs, and the verdict."""
 
@@ -48,11 +64,18 @@ class CountedRun:
     start_frame: int
     inputs: tuple[tuple[str, ...], ...]  # the buttons held on each frame, in order
     verdict: Verdict
+    fresh_notebook: bool = False  # the lab knew nothing of the game before this session
+    proof: ReplayProof | None = None
     record: RunRecord | None = None  # the full record, while it is in memory
 
     @property
     def passed(self) -> bool:
         return self.verdict.outcome is Outcome.PASSED
+
+    @property
+    def proven(self) -> bool:
+        """A pass stands only once its replay reached the same verdict (DESIGN.md §3.5)."""
+        return self.passed and self.proof is not None and self.proof.holds
 
 
 def _level_place(notebook: Notebook, finish: Finish) -> dict[str, Any] | None:
@@ -96,14 +119,18 @@ def _check_arguments(
     player: Player,
     max_frames: int,
 ) -> None:
-    if not isinstance(challenge, Challenge):
-        raise InvalidValueError(f"expected a Challenge, got {challenge!r}")
-    if not isinstance(notebook, Notebook):
-        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     if not callable(player):
         raise InvalidValueError("the player must be the lab's own function")
     if isinstance(max_frames, bool) or not isinstance(max_frames, int) or max_frames < 1:
         raise InvalidValueError(f"max_frames must be a positive whole number, got {max_frames!r}")
+    _check_game(adapter, notebook, challenge)
+
+
+def _check_game(adapter: EmulatorAdapter, notebook: Notebook, challenge: Challenge) -> None:
+    if not isinstance(challenge, Challenge):
+        raise InvalidValueError(f"expected a Challenge, got {challenge!r}")
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     caps = adapter.capabilities
     for needed in (Capability.INPUT, Capability.FRAME_ADVANCE, Capability.READ_MEMORY):
         caps.require(needed)
@@ -174,46 +201,149 @@ def play_counted_run(
     """
     _check_arguments(adapter, notebook, challenge, player, max_frames)
     # Every cheat off and verified off before the first frame.
-    proof = engine.all_off()
-    engine.verify_off(proof)
+    cheats_off = engine.all_off()
+    engine.verify_off(cheats_off)
     fresh = notebook.started_empty
     origin = _begin(adapter, start)
     clean_start = adapter.history.clean_start
     writes_before = len(adapter.write_log)
-    regions = adapter.capabilities.regions
-    names = [r.name for r in regions if r.writable] or [r.name for r in regions]
-    recorder = Recorder(adapter, names, screen=False)
+    recorder = _recorder(adapter)
     played = _play(adapter, recorder, player, _level_place(notebook, challenge.finish), max_frames)
-    writes = adapter.write_log.records[writes_before:]
+    record, verdict = _close(
+        adapter,
+        engine,
+        cheats_off,
+        notebook,
+        challenge,
+        _Ran(recorder, writes_before, clean_start, fresh, played.latest.frame, played.rewinds),
+        ending_frames,
+    )
+    return CountedRun(
+        challenge,
+        origin,
+        record.recording.records[0].frame.number,
+        tuple(played.inputs),
+        verdict,
+        fresh_notebook=fresh,
+        record=record,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Ran:
+    recorder: Recorder
+    writes_before: int
+    clean_start: bool
+    fresh: bool
+    last: Frame
+    rewinds: list[Frame]
+
+
+def _close(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    cheats_off: CheatsOff,
+    notebook: Notebook,
+    challenge: Challenge,
+    ran: _Ran,
+    ending_frames: int,
+) -> tuple[RunRecord, Verdict]:
+    """After the last input: look for the ending if needed, check cheats again, and judge."""
+    writes = adapter.write_log.records[ran.writes_before :]
     ending = None
-    if challenge.finish is Finish.GAME and not played.rewinds:
+    if challenge.finish is Finish.GAME and not ran.rewinds:
         # After the run: the lab checks the last moment is the ending (T-408).
         look = look_for_ending(adapter, notebook, frames=ending_frames)
         if look.outcome is EndingOutcome.ENDING:
-            ending = played.latest.frame
+            ending = ran.last
     try:
-        engine.verify_off(proof)  # still off, and nothing was written since
+        engine.verify_off(cheats_off)  # still off, and nothing was written since
         still_off = None
     except CheatsOnError as exc:
         still_off = str(exc)
     record = RunRecord(
-        recorder.recording,
+        ran.recorder.recording,
         writes,
-        clean_start,
-        fresh_notebook=fresh,
+        ran.clean_start,
+        fresh_notebook=ran.fresh,
         ending_frame=ending,
-        rewinds=tuple(played.rewinds),
+        rewinds=tuple(ran.rewinds),
     )
     verdict = judge(challenge, notebook, record)
     if still_off is not None and verdict.outcome is not Outcome.FAILED:
         # Something ran or wrote behind the run's back: it can never pass.
         rule = challenge.rule(RuleKind.NO_CHEATS)
         assert rule is not None  # every challenge has it
-        verdict = Verdict(Outcome.FAILED, still_off, played.latest.frame, rule.describe())
-    inputs = tuple(played.inputs)
-    return CountedRun(
-        challenge, origin, record.recording.records[0].frame.number, inputs, verdict, record
+        verdict = Verdict(Outcome.FAILED, still_off, ran.last, rule.describe())
+    return record, verdict
+
+
+def _recorder(adapter: EmulatorAdapter) -> Recorder:
+    regions = adapter.capabilities.regions
+    names = [r.name for r in regions if r.writable] or [r.name for r in regions]
+    return Recorder(adapter, names, screen=False)
+
+
+# --- replay proof ---------------------------------------------------------------------------
+
+
+def prove_counted_run(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    notebook: Notebook,
+    run: CountedRun,
+    *,
+    ending_frames: int = 900,
+) -> CountedRun:
+    """Replay the run's inputs from the same clean start and judge again (DESIGN.md §3.5).
+
+    No player, no save state loaded after the start, no memory written. Returns the run with
+    its proof attached; the proof holds only if the replay reached exactly the same verdict.
+    """
+    if not isinstance(run, CountedRun):
+        raise InvalidValueError(f"expected a CountedRun, got {run!r}")
+    challenge = run.challenge
+    _check_game(adapter, notebook, challenge)
+    named = {b.name: b for b in adapter.capabilities.buttons}
+    unknown = sorted({name for step in run.inputs for name in step} - set(named))
+    if unknown:
+        reason = f"the run holds buttons this emulator doesn't have ({', '.join(unknown)})"
+        return replace(run, proof=ReplayProof(False, reason))
+    cheats_off = engine.all_off()
+    engine.verify_off(cheats_off)
+    try:
+        _begin(adapter, None if run.start == POWER_ON else StateHandle(run.start))
+    except InvalidValueError as exc:
+        return replace(run, proof=ReplayProof(False, f"can't start the replay the same way: {exc}"))
+    clean_start = adapter.history.clean_start
+    writes_before = len(adapter.write_log)
+    recorder = _recorder(adapter)
+    latest = recorder.start()
+    if latest.frame.number != run.start_frame:
+        reason = (
+            f"the replay started at frame {latest.frame.number}, "
+            f"but the run started at frame {run.start_frame}"
+        )
+        return replace(run, proof=ReplayProof(False, reason))
+    try:
+        for step in run.inputs:
+            latest = recorder.step(named[name] for name in step)
+    except AdapterError as exc:
+        return replace(run, proof=ReplayProof(False, f"the replay was broken: {exc}"))
+    ran = _Ran(recorder, writes_before, clean_start, run.fresh_notebook, latest.frame, [])
+    _, verdict = _close(adapter, engine, cheats_off, notebook, challenge, ran, ending_frames)
+    start = "power-on" if run.start == POWER_ON else f"save state {run.start}"
+    if verdict == run.verdict:
+        reason = (
+            f"{len(run.inputs)} inputs replayed from {start} with no state loaded and nothing "
+            f"written; the referee gave the same verdict ({verdict.outcome.value})"
+        )
+        return replace(run, proof=ReplayProof(True, reason, verdict))
+    reason = (
+        f"the replay's verdict differs: {verdict.outcome.value} ({verdict.reason}), "
+        f"the run's was {run.verdict.outcome.value} ({run.verdict.reason})"
     )
+    return replace(run, proof=ReplayProof(False, reason, verdict))
 
 
 # --- storage --------------------------------------------------------------------------------
@@ -229,11 +359,43 @@ def _verdict_record(verdict: Verdict) -> dict[str, Any]:
     }
 
 
-def save_counted_run(store: GameStore, run: CountedRun) -> str:
-    """Keep a counted run (its start, inputs, challenge and verdict); returns its key."""
+def _verdict_from(v: dict[str, Any]) -> Verdict:
+    return Verdict(
+        Outcome(v["outcome"]),
+        str(v["reason"]),
+        None if v["frame"] is None else Frame(int(v["frame"])),
+        v["rule"],
+        tuple(v["unmet"]),
+    )
+
+
+def _proof_record(proof: ReplayProof | None) -> dict[str, Any] | None:
+    if proof is None:
+        return None
+    verdict = None if proof.verdict is None else _verdict_record(proof.verdict)
+    return {"holds": proof.holds, "reason": proof.reason, "verdict": verdict}
+
+
+def _proof_from(p: dict[str, Any] | None) -> ReplayProof | None:
+    if p is None:
+        return None
+    if not isinstance(p["holds"], bool):
+        raise InvalidValueError("holds must be true or false")
+    verdict = None if p["verdict"] is None else _verdict_from(p["verdict"])
+    return ReplayProof(p["holds"], str(p["reason"]), verdict)
+
+
+def save_counted_run(store: GameStore, run: CountedRun, *, key: str | None = None) -> str:
+    """Keep a counted run (its start, inputs, challenge, verdict and proof); returns its key.
+
+    Give the key of a stored run to update it, for example with its proof.
+    """
     if not isinstance(run, CountedRun):
         raise InvalidValueError(f"expected a CountedRun, got {run!r}")
-    key = f"{len(store.all(RUNS)) + 1:06d}"
+    if key is None:
+        key = f"{len(store.all(RUNS)) + 1:06d}"
+    elif store.get(RUNS, key) is None:
+        raise InvalidValueError(f"there is no stored challenge run {key!r} to update")
     store.put(
         RUNS,
         key,
@@ -243,32 +405,29 @@ def save_counted_run(store: GameStore, run: CountedRun) -> str:
             "start_frame": run.start_frame,
             "inputs": [list(step) for step in run.inputs],
             "verdict": _verdict_record(run.verdict),
+            "fresh_notebook": run.fresh_notebook,
+            "proof": _proof_record(run.proof),
         },
     )
     return key
 
 
-def load_counted_runs(store: GameStore) -> tuple[CountedRun, ...]:
-    runs = []
+def load_counted_runs(store: GameStore) -> dict[str, CountedRun]:
+    """Every stored counted run, by key, oldest first."""
+    runs = {}
     for key, record in sorted(store.all(RUNS).items()):
         try:
-            v = record["verdict"]
-            verdict = Verdict(
-                Outcome(v["outcome"]),
-                str(v["reason"]),
-                None if v["frame"] is None else Frame(int(v["frame"])),
-                v["rule"],
-                tuple(v["unmet"]),
-            )
-            runs.append(
-                CountedRun(
-                    challenge_from_record(record["challenge"]),
-                    str(record["start"]),
-                    int(record["start_frame"]),
-                    tuple(tuple(str(b) for b in step) for step in record["inputs"]),
-                    verdict,
-                )
+            if not isinstance(record["fresh_notebook"], bool):
+                raise InvalidValueError("fresh_notebook must be true or false")
+            runs[key] = CountedRun(
+                challenge_from_record(record["challenge"]),
+                str(record["start"]),
+                int(record["start_frame"]),
+                tuple(tuple(str(b) for b in step) for step in record["inputs"]),
+                _verdict_from(record["verdict"]),
+                fresh_notebook=record["fresh_notebook"],
+                proof=_proof_from(record["proof"]),
             )
         except (KeyError, TypeError, ValueError, InvalidValueError) as exc:
             raise StorageError(f"{store.path}: challenge run {key!r} is damaged: {exc}") from exc
-    return tuple(runs)
+    return runs

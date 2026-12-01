@@ -122,6 +122,27 @@ def test_two_values_without_a_game_over_are_health_and_lives() -> None:
     assert found[Role.LIVES].claim == f"{LIVES} is lives: it goes down when {HEALTH} runs out"
 
 
+def pad_copy(subject: str) -> Finding:
+    return Finding(
+        f"input copy: {subject}",
+        "every button changes it, so it is a copy of the pad, not a game value",
+        Confidence.CONFIRMED,
+        (Evidence(EvidenceKind.EXPERIMENT, "Left held changed it", trials=2),),
+    )
+
+
+def test_a_copy_of_the_pad_is_never_a_role() -> None:
+    # Seen by watching: when a counter is at its lowest, the pad copy goes down. The pad copy
+    # is not a game value, so nothing is named from it (T-512b2a).
+    found = roles(notebook(link(HEALTH, LIVES), pad_copy(LIVES)))
+    assert all(f.confidence is Confidence.UNKNOWN for f in found.values())
+    found = roles(notebook(link(LIVES, LEVEL), pad_copy(LIVES)))
+    assert found[Role.LIVES].confidence is Confidence.UNKNOWN
+    # The link that doesn't involve the copy still counts.
+    found = roles(notebook(link(HEALTH, LIVES), link(LIVES, LEVEL), pad_copy(CONTINUES)))
+    assert found[Role.LIVES].claim.startswith(f"{LIVES} is lives")
+
+
 def test_not_sure_names_nothing() -> None:
     two_targets = roles(notebook(link(HEALTH, LIVES), link(HEALTH, CONTINUES)))
     assert all(f.confidence is Confidence.UNKNOWN for f in two_targets.values())

@@ -1,10 +1,11 @@
 """How play starts: from power-on to a moment where the buttons move the game (DESIGN.md §10).
 
 Many games open on screens that only one button leaves, and values there sit at zero until
-play sets them. The lab finds its own way in: at each moment it learns which buttons move
-memory (leaving out bytes every button changes, such as a copy of the pad), tries each press
-that did something, and keeps the press after which the most buttons
-move memory. It stops when no press makes more buttons respond. It only presses buttons.
+play sets them. The lab finds its own way in: at each moment it learns which buttons steer
+the game (holding one ends somewhere different from tapping it, as a direction does in play
+but a menu choice doesn't), tries each press that did something, and keeps the press after
+which the most buttons steer. It stops when no press makes more buttons steer. It only
+presses buttons.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ PLAY_START = "how play starts"
 class StartPress:
     button: Button
     press: Press
-    responsive_after: tuple[str, ...]  # buttons that move memory after this press
+    responsive_after: tuple[str, ...]  # buttons that steer the game after this press
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,13 +49,13 @@ class PlayStart:
         if not self.presses:
             if self.responsive_before:
                 return (
-                    f"no press made more buttons respond; {len(self.responsive_before)} already "
-                    f"move memory ({', '.join(self.responsive_before)})"
+                    f"no press made more buttons steer; {len(self.responsive_before)} already "
+                    f"steer the game ({', '.join(self.responsive_before)})"
                 )
-            return "not found: no button press made any button move memory"
+            return "not found: no button press made any button steer the game"
         steps = ", then ".join(f"{p.button.name} {p.press.value}" for p in self.presses)
         return (
-            f"{steps}: afterwards {len(self.responsive)} buttons move memory "
+            f"{steps}: afterwards {len(self.responsive)} buttons steer the game "
             f"({', '.join(self.responsive)}), where {len(self.responsive_before)} did before"
         )
 
@@ -62,8 +63,9 @@ class PlayStart:
         evidence = Evidence(
             EvidenceKind.EXPERIMENT,
             f"from frame {self.start.number}, tried every press that did something, each "
-            f"followed by {self.settle} frames of nothing, and counted the buttons that move "
-            "memory afterwards (each count from repeated trials against doing nothing)",
+            f"followed by {self.settle} frames of nothing, and counted the buttons that steer "
+            "the game afterwards: holding one ends somewhere different from tapping it (each "
+            "from repeated trials against doing nothing)",
             frames=(self.start, self.reached),
             trials=2,
             supports=True,
@@ -87,18 +89,57 @@ class PlayStart:
         return Finding(PLAY_START, self.describe(), Confidence.UNKNOWN, (evidence,))
 
 
+def _by_button(effects: tuple[ControlEffect, ...]) -> dict[str, dict[Press, ControlEffect]]:
+    table: dict[str, dict[Press, ControlEffect]] = {}
+    for effect in effects:
+        if effect.repeatable:
+            table.setdefault(effect.button.name, {})[effect.press] = effect
+    return table
+
+
+def _common(effects: tuple[ControlEffect, ...]) -> set[tuple[str, int]]:
+    """Bytes every button changes (a copy of the pad, say): they say nothing about the game."""
+    touched: dict[str, set[tuple[str, int]]] = {}
+    for effect in effects:
+        if effect.repeatable:
+            touched.setdefault(effect.button.name, set()).update(effect.touched)
+    return set.intersection(*touched.values()) if len(touched) >= 2 else set()
+
+
+def _active(effects: tuple[ControlEffect, ...]) -> tuple[str, ...]:
+    """Buttons that change something the other buttons don't all change."""
+    common = _common(effects)
+    return tuple(
+        sorted(
+            name
+            for name, presses in _by_button(effects).items()
+            if any(set(e.touched) - common for e in presses.values())
+        )
+    )
+
+
 def _responsive(effects: tuple[ControlEffect, ...]) -> tuple[str, ...]:
-    """Buttons that move the game. Many games keep a copy of the pad in memory, which every
-    button changes wherever the game is; bytes that every button changes are left out, so a
-    button counts only if it changes something the others don't all change."""
-    kept = [e for e in effects if e.repeatable]
-    by_button: dict[str, set[tuple[str, int]]] = {}
-    for effect in kept:
-        by_button.setdefault(effect.button.name, set()).update(effect.touched)
-    common: set[tuple[str, int]] = set()
-    if len(by_button) >= 2:
-        common = set.intersection(*by_button.values())
-    return tuple(sorted(name for name, touched in by_button.items() if touched - common))
+    """Buttons that steer the game: holding one ends somewhere different from tapping it.
+
+    On a menu or an opening screen a button acts once when pressed, so holding it does no
+    more than tapping it; in play, holding a direction keeps moving. Bytes every button
+    changes are left out.
+    """
+    common = _common(effects)
+
+    def end(effect: ControlEffect) -> set[tuple[str, int, int]]:
+        return {
+            (c.region, c.address, c.after)
+            for c in effect.memory
+            if (c.region, c.address) not in common
+        }
+
+    steering = []
+    for name, presses in _by_button(effects).items():
+        tap, hold = presses.get(Press.TAP), presses.get(Press.HOLD)
+        if tap is not None and hold is not None and hold.touched and end(hold) != end(tap):
+            steering.append(name)
+    return tuple(sorted(steering))
 
 
 def _steps(effect: ControlEffect, frames: int, settle: int) -> list[list[Button]]:
@@ -123,7 +164,7 @@ def _whole(value: object, name: str, least: int) -> None:
 def reach_play(
     adapter: EmulatorAdapter, *, frames: int = 20, settle: int = 30, steps: int = 3
 ) -> PlayStart:
-    """Press buttons until the most buttons move memory; the game is left at that moment.
+    """Press buttons until the most buttons steer the game; the game is left at that moment.
 
     A press that doesn't make more buttons respond may still lead somewhere new (another
     opening screen, answered by a different button), so it is followed too, up to ``steps``
@@ -135,7 +176,7 @@ def reach_play(
     start = adapter.current_frame()
     effects = learn_controls(adapter, frames=frames)
     before = _responsive(effects)
-    seen = {before}
+    seen = {_active(effects)}
     presses: list[StartPress] = []
     moments = [adapter.save_state()]  # moments[i]: after the first i presses
     best_count, best_at = len(before), 0
@@ -149,7 +190,7 @@ def reach_play(
             _play(adapter, _steps(effect, frames, settle))
             presses.append(StartPress(effect.button, effect.press, after))
             moments.append(adapter.save_state())
-            seen.add(after)
+            seen.add(_active(after_effects))
             effects = after_effects
             if len(after) > best_count:
                 best_count, best_at = len(after), len(presses)
@@ -171,10 +212,13 @@ def _next_press(
     current: tuple[str, ...],
     seen: set[tuple[str, ...]],
 ) -> tuple[ControlEffect, tuple[ControlEffect, ...], tuple[str, ...]] | None:
-    """The press after which the most buttons move memory, if that is more than now; failing
-    that, the press that leads to the largest set of responsive buttons not seen yet."""
-    more = None
-    new = None
+    """The press after which the most buttons steer the game, if that is more than now;
+    failing that, the press that leads to the largest set of active buttons not seen yet
+    (another screen, answered by other buttons)."""
+    more: tuple[ControlEffect, tuple[ControlEffect, ...], tuple[str, ...]] | None = None
+    new: (
+        tuple[ControlEffect, tuple[ControlEffect, ...], tuple[str, ...], tuple[str, ...]] | None
+    ) = None
     here = adapter.save_state()
     try:
         for effect in effects:
@@ -184,13 +228,16 @@ def _next_press(
             _play(adapter, _steps(effect, frames, settle))
             after_effects = learn_controls(adapter, frames=frames)
             after = _responsive(after_effects)
+            active = _active(after_effects)
             if len(after) > len(current) and (more is None or len(after) > len(more[2])):
                 more = (effect, after_effects, after)
-            if after and after not in seen and (new is None or len(after) > len(new[2])):
-                new = (effect, after_effects, after)
+            if active and active not in seen and (new is None or len(active) > len(new[3])):
+                new = (effect, after_effects, after, active)
     finally:
         with contextlib.suppress(GoblinError):
             adapter.load_state(here)
         with contextlib.suppress(GoblinError):
             adapter.release_state(here)
-    return more if more is not None else new
+    if more is not None:
+        return more
+    return None if new is None else new[:3]

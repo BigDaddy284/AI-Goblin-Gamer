@@ -196,3 +196,16 @@ def test_same_outcome_detects_different_lengths(adapter: PracticeAdapter) -> Non
     b = experiment.run([[]] * 3)
     assert not same_outcome(a, b)
     assert differences(a, b) == differences(a, b, step=2)
+
+
+def test_screen_every_and_keep(adapter: PracticeAdapter) -> None:
+    experiment = Experiment(adapter, [], screen=True, screen_every=5, keep=False)
+    trial = experiment.run([[]] * 12)
+    with_screen = [i for i, r in enumerate(trial.recording.records) if r.screen is not None]
+    assert with_screen == [0, 5, 10]
+    assert experiment.trials == ()
+    for bad in (0, -1, True):
+        with pytest.raises(InvalidValueError):
+            Experiment(adapter, screen_every=bad)
+    with pytest.raises(InvalidValueError):
+        Experiment(adapter, keep=1)  # type: ignore[arg-type]

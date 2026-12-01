@@ -83,22 +83,28 @@ def differences(a: Trial, b: Trial, step: int = -1) -> tuple[ByteChange, ...]:
 class Experiment:
     """Repeatable trials from one start state."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - everything after ``regions`` is keyword-only
         self,
         adapter: EmulatorAdapter,
         regions: Iterable[str] | None = None,
         *,
         screen: bool | None = None,
         start: StateHandle | None = None,
+        screen_every: int = 1,
+        keep: bool = True,
     ) -> None:
         adapter.capabilities.require(Capability.SAVE_STATES)
         if start is not None and not isinstance(start, StateHandle):
             raise InvalidValueError(f"start must be a StateHandle, got {start!r}")
-        # Validates regions, screen and the other capabilities up front.
-        Recorder(adapter, regions, screen=screen)
+        if not isinstance(keep, bool):
+            raise InvalidValueError("keep must be True or False")
+        # Validates regions, screen, screen_every and the other capabilities up front.
+        Recorder(adapter, regions, screen=screen, screen_every=screen_every)
         self._adapter = adapter
         self._regions = None if regions is None else tuple(regions)
         self._screen = screen
+        self._screen_every = screen_every
+        self._keep = keep
         self.start = adapter.save_state() if start is None else start
         self._start_frame: Frame | None = None
         self._start_memory: dict[str, bytes] | None = None
@@ -122,14 +128,17 @@ class Experiment:
         inputs = _inputs(steps)
         self.restore()
         writes_before = len(self._adapter.write_log)
-        recorder = Recorder(self._adapter, self._regions, screen=self._screen)
+        recorder = Recorder(
+            self._adapter, self._regions, screen=self._screen, screen_every=self._screen_every
+        )
         baseline = recorder.start()
         self._check_start(baseline)
         for held in inputs:
             recorder.step(held)
         writes = self._adapter.write_log.records[writes_before:]
         trial = Trial(label, inputs, recorder.recording, writes)
-        self._trials.append(trial)
+        if self._keep:
+            self._trials.append(trial)
         return trial
 
     def repeat(

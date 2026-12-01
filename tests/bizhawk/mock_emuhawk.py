@@ -33,6 +33,7 @@ class MockEmuHawk:
         self.sessions = 0
         self._sock: socket.socket | None = None
         self._buffer = b""
+        self._lost = False
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -57,14 +58,24 @@ class MockEmuHawk:
 
     # --- the socket, as EmuHawk's comm.socketServer* sees it ------------------------------
 
+    def _sendall(self, data: bytes) -> None:
+        # The lab may hang up at any moment (a disconnect, a closed window). EmuHawk then just
+        # loses the connection; it is not a script error, so the next read sees BYE.
+        sock = self._sock
+        if sock is None or self._lost:
+            return
+        try:
+            sock.sendall(data)
+        except OSError:
+            self._lost = True
+
     def _send(self, text: str) -> None:
-        assert self._sock is not None
         data = text.encode()
-        self._sock.sendall(str(len(data)).encode() + b" " + data)
+        self._sendall(str(len(data)).encode() + b" " + data)
 
     def _response(self) -> str:
         sock = self._sock
-        if sock is None or self._stop.is_set():
+        if sock is None or self._lost or self._stop.is_set():
             return "0 BYE"
         while True:
             space = self._buffer.find(b" ")
@@ -85,9 +96,8 @@ class MockEmuHawk:
             self._buffer += chunk
 
     def _screenshot(self) -> None:
-        assert self._sock is not None
         png = encode_png(SCREEN_WIDTH, SCREEN_HEIGHT, self.game.render(), alpha=True)
-        self._sock.sendall(str(len(png)).encode() + b" " + png)
+        self._sendall(str(len(png)).encode() + b" " + png)
 
     # --- BizHawk API stand-ins ------------------------------------------------------------
 
@@ -185,6 +195,7 @@ class MockEmuHawk:
             sock.settimeout(0.02)
             self._sock = sock
             self._buffer = b""
+            self._lost = False
             self.sessions += 1
             lua = lua54.LuaRuntime(unpack_returned_tuples=True)
             for table, fns in self._api(lua).items():

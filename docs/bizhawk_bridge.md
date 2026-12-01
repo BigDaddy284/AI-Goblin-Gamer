@@ -60,6 +60,7 @@ Notes:
 - **Buttons.** `joypad.get()` is expected to return every button of the attached controllers with its state. The names are taken from its keys. **[verify T-112]** If it returns only pressed buttons, the fallback is `joypad.getimmediate()`.
 - **Screen.** `comm.socketServerScreenShot()` sends the current frame as an image over the socket. **[verify T-114]** its format (expected PNG) and framing. The lab decodes PNG itself (zlib from the standard library, no new dependency) into the `ScreenImage` RGB format. Fallback if it isn't usable: `client.screenshot(path)` into a temporary folder the lab owns and deletes. That's a picture file, never a ROM or save file.
 - **Save states** are in-memory core states (`memorysavestate`). Nothing is written to disk, which matches CLAUDE.md §5.
+- **The lab hangs up.** The lab may close the connection at any moment (Disconnect, closing the window). EmuHawk should then just lose the connection: a send on the dead socket fails without a script error, and the bridge's next read sees the connection gone and ends the session as if it had received `BYE`. The mock EmuHawk models exactly that. **[verify T-119]** that a send after the lab hangs up doesn't stop the Lua script with an error on the user's BizHawk.
 - **Power-on** (needed for clean-start challenge runs) is `client.reboot_core()`. It's added to the protocol in E-5 once the challenge runner needs it. **[verify then]**
 
 ## 4. Failure handling (T-118)

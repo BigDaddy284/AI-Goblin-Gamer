@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import socket
+import struct
+import sys
 import time
 from collections.abc import Callable, Iterator
 
@@ -117,3 +120,28 @@ def test_advance_counts_exactly(lua_pair: Callable[..., Pair]) -> None:
     assert adapter.advance_frames(17) == Frame(17)
     assert emuhawk.calls.count("emu.frameadvance") == 17
     assert emuhawk.calls.count("joypad.set") == 17
+
+
+def test_mock_treats_lab_hang_up_during_send_as_lost_connection() -> None:
+    """Regression: a reset from the lab while EmuHawk replies is a lost connection, not an error."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    emuhawk = MockEmuHawk(listener.getsockname()[1])
+    client = socket.create_connection(("127.0.0.1", listener.getsockname()[1]))
+    lab, _ = listener.accept()
+    linger = "HH" if sys.platform == "win32" else "ii"  # struct linger differs on Windows
+    lab.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(linger, 1, 0))
+    lab.close()  # abortive close: the peer sees a reset
+    listener.close()
+    emuhawk._sock = client
+    try:
+        for _ in range(50):  # the reset may take a moment to arrive
+            emuhawk._send("R1 OK " + "x" * 65536)
+            if emuhawk._lost:
+                break
+            time.sleep(0.01)
+        assert emuhawk._lost
+        assert emuhawk._response() == "0 BYE"
+        emuhawk._screenshot()  # also quiet once the lab has gone
+        assert emuhawk.errors == []
+    finally:
+        client.close()

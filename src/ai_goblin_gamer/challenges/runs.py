@@ -65,6 +65,9 @@ class CountedRun:
     inputs: tuple[tuple[str, ...], ...]  # the buttons held on each frame, in order
     verdict: Verdict
     fresh_notebook: bool = False  # the lab knew nothing of the game before this session
+    # What the run did off the timeline, which a replay can't see for itself:
+    rewinds: tuple[Frame, ...] = ()  # where the real timeline was taken back
+    looked_ahead: tuple[Frame, ...] = ()  # where the player loaded states to think ahead
     proof: ReplayProof | None = None
     record: RunRecord | None = None  # the full record, while it is in memory
 
@@ -154,6 +157,7 @@ class _Played:
     latest: FrameRecord
     inputs: list[tuple[str, ...]]
     rewinds: list[Frame]
+    looked_ahead: list[Frame]
 
 
 def _play(
@@ -163,10 +167,13 @@ def _play(
     place: dict[str, Any] | None,
     max_frames: int,
 ) -> _Played:
-    played = _Played(recorder.start(), [], [])
+    played = _Played(recorder.start(), [], [], [])
     first_progress = _progress(played.latest, place)
     while len(played.inputs) < max_frames:
+        loads = adapter.state_loads
         chosen = player(played.latest)
+        if adapter.state_loads != loads:
+            played.looked_ahead.append(played.latest.frame)
         if chosen is None:
             break
         held = frozenset(chosen)
@@ -215,7 +222,15 @@ def play_counted_run(
         cheats_off,
         notebook,
         challenge,
-        _Ran(recorder, writes_before, clean_start, fresh, played.latest.frame, played.rewinds),
+        _Ran(
+            recorder,
+            writes_before,
+            clean_start,
+            fresh,
+            played.latest.frame,
+            tuple(played.rewinds),
+            tuple(played.looked_ahead),
+        ),
         ending_frames,
     )
     return CountedRun(
@@ -225,6 +240,8 @@ def play_counted_run(
         tuple(played.inputs),
         verdict,
         fresh_notebook=fresh,
+        rewinds=record.rewinds,
+        looked_ahead=record.looked_ahead,
         record=record,
     )
 
@@ -236,7 +253,8 @@ class _Ran:
     clean_start: bool
     fresh: bool
     last: Frame
-    rewinds: list[Frame]
+    rewinds: tuple[Frame, ...]
+    looked_ahead: tuple[Frame, ...]
 
 
 def _close(
@@ -267,7 +285,8 @@ def _close(
         ran.clean_start,
         fresh_notebook=ran.fresh,
         ending_frame=ending,
-        rewinds=tuple(ran.rewinds),
+        rewinds=ran.rewinds,
+        looked_ahead=ran.looked_ahead,
     )
     verdict = judge(challenge, notebook, record)
     if still_off is not None and verdict.outcome is not Outcome.FAILED:
@@ -330,7 +349,16 @@ def prove_counted_run(
             latest = recorder.step(named[name] for name in step)
     except AdapterError as exc:
         return replace(run, proof=ReplayProof(False, f"the replay was broken: {exc}"))
-    ran = _Ran(recorder, writes_before, clean_start, run.fresh_notebook, latest.frame, [])
+    # What the run did off the timeline is taken from the run, as with a fresh notebook.
+    ran = _Ran(
+        recorder,
+        writes_before,
+        clean_start,
+        run.fresh_notebook,
+        latest.frame,
+        run.rewinds,
+        run.looked_ahead,
+    )
     _, verdict = _close(adapter, engine, cheats_off, notebook, challenge, ran, ending_frames)
     start = "power-on" if run.start == POWER_ON else f"save state {run.start}"
     if verdict == run.verdict:
@@ -406,10 +434,18 @@ def save_counted_run(store: GameStore, run: CountedRun, *, key: str | None = Non
             "inputs": [list(step) for step in run.inputs],
             "verdict": _verdict_record(run.verdict),
             "fresh_notebook": run.fresh_notebook,
+            "rewinds": [f.number for f in run.rewinds],
+            "looked_ahead": [f.number for f in run.looked_ahead],
             "proof": _proof_record(run.proof),
         },
     )
     return key
+
+
+def _frames(numbers: object) -> tuple[Frame, ...]:
+    if not isinstance(numbers, list):
+        raise InvalidValueError("frames must be a list of frame numbers")
+    return tuple(Frame(n) for n in numbers)
 
 
 def load_counted_runs(store: GameStore) -> dict[str, CountedRun]:
@@ -426,6 +462,8 @@ def load_counted_runs(store: GameStore) -> dict[str, CountedRun]:
                 tuple(tuple(str(b) for b in step) for step in record["inputs"]),
                 _verdict_from(record["verdict"]),
                 fresh_notebook=record["fresh_notebook"],
+                rewinds=_frames(record["rewinds"]),
+                looked_ahead=_frames(record["looked_ahead"]),
                 proof=_proof_from(record["proof"]),
             )
         except (KeyError, TypeError, ValueError, InvalidValueError) as exc:

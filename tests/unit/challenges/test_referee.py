@@ -220,6 +220,26 @@ def test_unrecorded_memory_cant_be_judged() -> None:
     assert any("wasn't recorded" in u for u in verdict.unmet)
 
 
+def test_no_thinking_ahead_rule() -> None:
+    challenge = Challenge("no peeking", Finish.LEVEL, rules(RuleKind.NO_THINKING_AHEAD))
+    looked = run(looked_ahead=(Frame(1030), Frame(1010)))
+    verdict = judge(challenge, notebook(), looked)
+    assert verdict == Verdict(
+        Outcome.FAILED,
+        "at frame 1010: the lab loaded a save state to imagine futures at frame 1010",
+        Frame(1010),
+        "no thinking ahead",
+    )
+    # Without the rule, thinking ahead is allowed (DESIGN.md §3.4b).
+    assert judge(ALL, notebook(), looked).outcome is Outcome.PASSED
+    # After the finish nothing counts.
+    assert judge(challenge, notebook(), run(looked_ahead=(Frame(1090),))).outcome is (
+        Outcome.PASSED
+    )
+    with pytest.raises(InvalidValueError):
+        run(looked_ahead=[Frame(1010)])
+
+
 def test_fresh_notebook_rule() -> None:
     fresh = Challenge("first time", Finish.LEVEL, rules(RuleKind.FRESH_NOTEBOOK))
     assert judge(fresh, notebook(), run(fresh_notebook=True)).outcome is Outcome.PASSED

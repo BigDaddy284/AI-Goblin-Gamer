@@ -72,6 +72,8 @@ class RunRecord:
     # Where the real timeline was taken back (a save state loaded and kept). A recording is
     # always unbroken, so the run itself says where this happened.
     rewinds: tuple[Frame, ...] = ()
+    # Where the player loaded a save state while deciding (thinking ahead, DESIGN.md §3.4b).
+    looked_ahead: tuple[Frame, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.recording, Recording) or len(self.recording) < 1:
@@ -85,10 +87,9 @@ class RunRecord:
                 raise InvalidValueError(f"{name} must be True or False")
         if self.ending_frame is not None and not isinstance(self.ending_frame, Frame):
             raise InvalidValueError("ending_frame must be a Frame or None")
-        if not isinstance(self.rewinds, tuple) or not all(
-            isinstance(f, Frame) for f in self.rewinds
-        ):
-            raise InvalidValueError("rewinds must be a tuple of Frame")
+        for frames, name in ((self.rewinds, "rewinds"), (self.looked_ahead, "looked_ahead")):
+            if not isinstance(frames, tuple) or not all(isinstance(f, Frame) for f in frames):
+                raise InvalidValueError(f"{name} must be a tuple of Frame")
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +185,12 @@ def _breaks(
             i = _index_of(recording, back)
             if i is not None and i <= end:  # after the finish nothing counts
                 reason = f"the real timeline was taken back at frame {back.number}"
+                breaks.append(_Break(i, rule.describe(), reason))
+        elif rule.kind is RuleKind.NO_THINKING_AHEAD and run.looked_ahead:
+            first = min(run.looked_ahead, key=lambda f: f.number)
+            i = _index_of(recording, first)
+            if i is not None and i <= end:
+                reason = f"the lab loaded a save state to imagine futures at frame {first.number}"
                 breaks.append(_Break(i, rule.describe(), reason))
         elif rule.kind is RuleKind.FRESH_NOTEBOOK and not run.fresh_notebook:
             reason = "the lab already knew this game before the run"

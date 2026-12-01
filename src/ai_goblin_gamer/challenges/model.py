@@ -35,6 +35,7 @@ class RuleKind(Enum):
     NO_REWINDS = "no rewinds"
     TIME_LIMIT = "time limit"
     FRESH_NOTEBOOK = "first time seeing the game"
+    NO_THINKING_AHEAD = "no thinking ahead"
 
 
 _ROLE_OF: dict[RuleKind, Role] = {

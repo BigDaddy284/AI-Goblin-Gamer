@@ -438,6 +438,18 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** identical screens (no change, no box); one pixel; a moving square (box covers old and new position); tolerance hides small colour changes but not big ones; different sizes refused; bad tolerance refused; recording with screens every n-th frame pairs consecutive screens; static mask equals pixels never touched; a full-screen colour flip is a scene cut and a small move is not; size change counted as a cut; fewer than two screens gives no pairs; brute-force agreement and speed on a practice recording. Gates as usual.
 - **Result (2026-12-01):** 11 new tests pass; full suite 642/642. Pixel counts agree with a brute-force byte comparison on a 600-frame practice recording, and the analysis runs well inside the 5 s budget. CI run 46710580416 on a2c0494 green on all four jobs. No exclusions.
 
+### T-204 – Save-state experiment harness
+- **Objective:** the controlled-experiment loop of DESIGN.md §3.2: save the game's state, play one variation, record what happens, load the state and repeat, so trials from the same moment can be compared and repeated. The harness never writes memory.
+- **Scope:** `ai_goblin_gamer.observation.experiments`: `Experiment` (start state, `run`, `repeat`, `vary`, `restore`), `Trial`, `same_outcome`, `consistent`, `differences`. **Out of scope:** clean-history marks on save states (T-205), deciding what a difference means (E-3).
+- **Acceptance criteria:**
+  1. Each trial starts by loading the experiment's start state and records every frame (memory and screen) with the inputs played; the game is left at the trial's end and `restore()` returns it to the start.
+  2. Repeating the same inputs gives identical recordings on a deterministic game, and `consistent` says so; varying the inputs shows which bytes differ, found by experiment alone.
+  3. If loading the start state does not give back the same frame and memory as the first trial, the trial is refused (trials would not be comparable).
+  4. Any memory write that happens while a trial runs is kept with that trial, so findings can later be marked as found with cheats.
+  5. Needs save states (missing capability refused up front); bad inputs, labels, counts, steps and regions refused; adapter failures surface and the experiment still works afterwards.
+- **Expected changes:** `src/ai_goblin_gamer/observation/experiments.py`, `tests/unit/observation/test_experiments.py`.
+- **Test plan (written before the code):** practice adapter as a black box: trial frames, length, inputs and end position; restore; three repeats consistent with no differences; every button against doing nothing, at least one differs (no address assumed) and none differ at step 0, with `before` taken from the first trial; explicit start handle; no regions and no screen; empty trial; writes made during a trial kept (and none on a clean trial); a backend whose load does nothing refused by frame; a backend whose load restores wrong memory refused by memory; invalid inputs (string, bare button, non-buttons, unknown button, bad times, empty variations, bad label, bad start, unknown region, one-trial consistency, step out of range, bool step); no save-state capability; disconnect mid-experiment; injected load fault surfaces and the next trial works; different-length trials not the same outcome. Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

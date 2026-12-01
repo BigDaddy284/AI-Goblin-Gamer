@@ -415,6 +415,17 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** baseline then 50 steps gives 51 contiguous records; inputs stored per frame; each memory snapshot equals a direct adapter read at that moment; screen every frame and every 5th frame; subset of regions; unknown region; adapter without frame advance or input refused; without screen: screen omitted by default and refused when asked; write log clean after recording; frame jump after `load_state` refused; step before start refused; replay of inputs on a fresh practice adapter reproduces every memory snapshot; records immutable; 600 frames with screens record in reasonable time (under 10 s on CI). Gates as usual.
 - **Result (2026-12-01):** 18 new tests pass; full suite 613/613. ruff, format check, mypy strict clean. CI run 46707251160 on ba7198f green on all four jobs. No exclusions. 600 frames with screens record in about 0.04 s locally on the practice game.
 
+### T-202 – Memory change detection
+- **Objective:** generic tools that turn a recording into facts about how each memory byte behaved, as raw evidence for mapping (E-3). No game knowledge: only bytes, frames and inputs.
+- **Scope:** `ai_goblin_gamer.observation.memory_changes`: `diff_memory`, `ByteChange`, `MemoryChanges` (per-region analysis over a recording). NumPy added as a dependency (DESIGN.md §7).
+- **Acceptance criteria:**
+  1. `diff_memory(before, after)` lists every changed byte (region, address, old, new) and refuses snapshots with different regions or sizes.
+  2. `MemoryChanges` answers, for one region of a recording: how often each byte changed; which bytes never changed; which changed between any two records; which changed at a given step; which changed at all of a set of steps and nowhere else; which behave like steady counters (same step every frame, wrapping at 256); and each byte's value history, range and distinct values.
+  3. Results are exact on hand-built recordings and consistent with a direct byte-by-byte comparison on a real (practice) recording.
+  4. Analysing 600 frames of 2 KB is fast (well under a second).
+- **Expected changes:** `pyproject.toml`, `src/ai_goblin_gamer/observation/memory_changes.py`, `tests/unit/observation/test_memory_changes.py`.
+- **Test plan (written before the code):** hand-built recordings with known bytes (constant, counter, counter with wrap, a byte changing only at chosen steps, a byte changing at those steps and elsewhere, a two-value toggle); every query checked exactly; `diff_memory` normal, no change, region mismatch, size mismatch; index bounds checked; region not in recording refused; recording too short (one record) gives no changes and no counters; practice recording: change counts equal a brute-force comparison and at least one steady counter exists (no address assumed); 600×2 KB analysis under 1 s. Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

@@ -16,6 +16,7 @@ classifiers = [
 ]
 dependencies = [
     "PySide6-Essentials>=6.7",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]

@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-116 (In progress)
-- **Last approved checkpoint:** `main` after T-115
+- **Current task:** T-117 (In progress)
+- **Last approved checkpoint:** `main` after T-116
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -30,7 +30,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-113 | BizHawk adapter: memory reads | 1 | Done (merged) | 11/11 new, 477/477 total + gates; CI 4/4 (run 46700442107) | cfa4d47 |
 | T-114 | BizHawk adapter: screen capture | 1 | Done (merged) | 55/55 new, 532/532 total + gates; CI 4/4 (run 46701401963) | 5444403 |
 | T-115 | BizHawk adapter: button input | 1 | Done (merged) | 7/7 new, 539/539 total + gates; CI 4/4 (run 46702146541) | 6f23421 |
-| T-116 | BizHawk adapter: frame advance, speed, save states | 1 | – | – | – |
+| T-116 | BizHawk adapter: frame advance, speed, save states | 1 | Done (merged) | 16/16 new, 555/555 total + gates; CI 4/4 (run 46702947753) | 1cc0a5d |
 | T-117 | BizHawk adapter: memory writes | 1 | – | – | – |
 | T-118 | BizHawk adapter: disconnect handling and real-emulator check on the user's PC | 1 | – | – | – |
 | T-201 | Per-frame recording of memory, screen and inputs | 2 | – | – | – |
@@ -357,9 +357,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   4. Bridge errors become `AdapterError`.
 - **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_frames}.py`.
 - **Test plan (written before the code):** advance by 1 and by 30 returns the right frames; holding Start then advancing changes the game exactly as stepping the practice game directly with the same inputs (byte-identical RAM); a long advance uses a longer timeout (unit check on the computed timeout); speed recorded by the bridge; save, play, load restores RAM and frame read back through the adapter; two states coexist; a foreign handle and an unknown handle are refused before sending; `ERR` on each command gives `AdapterError`; full contract passes now that every capability except writes is on; Lua static checks (`emu.frameadvance` after `apply_held`, `client.speedmode`, `memorysavestate.savecorestate`/`loadcorestate`/`removestate`, no `savestate.save` to disk). Gates as usual.
+- **Result (2026-12-01):** 16 new tests pass, including byte-identical RAM against the practice game stepped directly with the same inputs, and the full contract with every capability but writes. Full suite 555/555. ruff, format check, mypy strict clean. CI run 46702947753 on 1cc0a5d green on all four jobs. No exclusions. One T-111 static test was sharpened: it forbade the text `savestate.save`, which also matched the allowed in-memory `memorysavestate.savecorestate`; it now forbids only on-disk saves. Exact one-frame advance while paused stays **[verify T-118]**.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged.

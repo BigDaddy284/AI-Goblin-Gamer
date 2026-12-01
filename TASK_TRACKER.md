@@ -486,6 +486,19 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** the checker is tested on synthetic sources: allowed downward and same-layer imports pass; an upward import, a function-level upward import, `import ai_goblin_gamer.ui as x` from observation, a relative import, an unknown subpackage, storage importing observation, adapters importing storage, a `write_memory` call in observation, `_do_write_memory` in cheats all fail with a message naming file and import; a `write_memory` call in cheats passes. Then the real tree is checked. Gates as usual.
 - **Result (2026-12-01):** 23 new tests pass (22 on the checker with synthetic sources, 1 on the real tree); full suite 697/697. A planted upward import in `observation/` was caught with a message naming the file and line, then removed. The current tree has no violations. CI run 46712831068 on bc5ab98 green on all four jobs. No exclusions.
 
+### T-301 – Findings, confidence levels and evidence trails
+- **Objective:** the types every later finding is built from (DESIGN.md §2, §3.3; CLAUDE.md §4): a finding can't exist without an evidence trail, its confidence can't exceed what the evidence allows, a person's judgement is kept beside the evidence and never counts as evidence, and anything found only with cheats is marked.
+- **Scope:** new layer package `ai_goblin_gamer.understanding`, module `findings`: `Confidence` (ordered enum: confirmed, high, medium, guess, unknown), `EvidenceKind`, `Evidence`, `allowed_confidence`, `Verdict`, `Judgement`, `Finding`. **Out of scope:** saving and loading (T-302), producing findings from the game (T-303+).
+- **Acceptance criteria:**
+  1. A finding with no evidence is refused, whatever its confidence (an "unknown" finding's evidence describes the search).
+  2. Confidence rules, enforced on construction: confirmed needs at least two supporting experiment trials and no contradiction; high needs at least two pieces of supporting evidence and no contradiction; any contradiction caps at medium; only contradicting evidence caps at guess. Asking for more is refused with a plain message.
+  3. Evidence is validated: kind, non-empty summary, frames, trial count (experiments need ≥1), save-state evidence names its state, flags are booleans, details are plain data (copied and frozen, finite numbers only).
+  4. Judgements (agree, correct with a note, reject) never change confidence or evidence. Adding evidence never raises confidence by itself; a contradiction lowers it to what the evidence still allows.
+  5. `found_with_cheats` is true while all supporting evidence was gathered with cheats, and clears once evidence without cheats is added.
+  6. All types are immutable; the new package respects the layer check.
+- **Expected changes:** `src/ai_goblin_gamer/understanding/__init__.py`, `src/ai_goblin_gamer/understanding/findings.py`, `tests/unit/understanding/test_findings.py`.
+- **Test plan (written before the code):** confidence ordering and ranks; `allowed_confidence` table (one observation, two observations, one experiment with one trial, one with two trials, two experiments with one trial each, contradictions, only contradictions, contradicting experiments not counted); finding refused without evidence (every level) and above its allowed level; unknown always allowed with evidence; evidence validation for each field including nested and non-finite details; details frozen (mutating the source dict doesn't change it; result is read-only); judgement rules and that judging keeps confidence; `with_evidence` keeps confidence, can be raised explicitly within limits, is lowered by a contradiction, refused above limits; found-with-cheats set and cleared; immutability. Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

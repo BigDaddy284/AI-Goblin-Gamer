@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-512b2 (T-512 split into T-512a to T-512e; T-512a, T-512a2 and T-512b merged). T-508a to T-508d follow T-512 (A-014). Phases 2, 3 and 4 complete. T-119c (BizHawk fixes from the NES run) is parked at the user's request until the main build is complete.
+- **Current task:** T-512b2a (T-512 split into T-512a to T-512e; T-512a, T-512a2 and T-512b merged). T-508a to T-508d follow T-512 (A-014). Phases 2, 3 and 4 complete. T-119c (BizHawk fixes from the NES run) is parked at the user's request until the main build is complete.
 - **Last approved checkpoint:** `main` after T-512b
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -78,7 +78,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-512a | Start mapping from play: the lab finds the button that leaves the opening screen and maps from a moment where the direction buttons move memory | 5 | Done (merged) | 14/14 new, 1268/1268 total + gates | efe27db |
 | T-512a2 | Fix found while planning T-512b: on the practice game `reach_play` stopped on the opening menu (its Left and Right change a choice), because it counted buttons that change memory; it now counts buttons that steer (holding one ends somewhere different from tapping it) | 5 | Done (merged) | 1/1 new, 1269/1269 total + gates | 50a20c5 |
 | T-512b | Explore by seeking the new: the lab maps from plays where it steers toward memory values it hasn't seen (the player's novelty aim, unguarded) instead of random buttons | 5 | Done (merged) | 17/17 new, 1286/1286 total + gates | fbdb73a |
-| T-512b2 | Running out: hold each value at its lowest (a tested cheat) and compare the same play without it, to see what running out costs; name health and lives on the practice game | 5 | – | – | – |
+| T-512b2 | Running out: hold each value at its lowest (a tested cheat) and compare the same play without it, to see what running out costs; name health and lives on the practice game | 5 | Split into T-512b2a to T-512b2c | – | – |
+| T-512b2a | Input copies: bytes every button changes are recorded as copies of the pad, and are never named health, lives or continues | 5 | In progress | – | – |
+| T-512b2b | Check before naming: every "at its limit" relationship found by watching is checked with a set-once cheat before a role rests on it | 5 | – | – | – |
+| T-512b2c | Running out: hold a value at its lowest with a tested cheat, compare the same steered play without it, and record what running out costs as an experiment; health and lives named on the practice game | 5 | – | – | – |
 | T-512b3 | Name the position value from the lab's own control tests (the value Right moves up and Left moves down) | 5 | – | – | – |
 | T-512c | Infinite-lives cheat from the named lives value: tested, then used to reach a part of the game not reached before | 5 | – | – | – |
 | T-512d | The counted challenge on the practice game: finish level 1 with no life lost and no cheats, replay-proven; the same run fails with a cheat on | 5 | – | – | – |
@@ -928,6 +931,16 @@ A spike on the practice game (seed 13) showed what the first demonstration still
 - **Change:** a button now counts when it steers: holding it ends somewhere different from tapping it (bytes every button changes left out). A menu choice or an opening screen acts once per press; a direction in play keeps moving. Presses that lead to another screen are still followed, judged by the set of buttons that change memory there.
 - **Test plan (before the code):** a scripted menu whose Left and Right change a choice once per press; existing tests updated where they counted menu buttons (the counts now mean buttons that steer).
 - **Result (2026-12-01):** 14 tests in `test_starting.py` (1 new), 1269/1269 on both Pythons, gates clean. On practice seeds 13, 99 and 7 `reach_play` now ends in play, and the player's novelty aim (T-511), given controls learned there, cleared level 1 of seed 13 in 335 frames and was hurt on the way: the exploration T-512b needs.
+
+### T-512b2 split (2026-12-01)
+- **Spike after T-512b (seeds 13 and 99, steered mapping of 2 × 1800 frames):** the health value was now seen going down (taken for a 3-or-4 switch, as it refills each level), but no life was lost, so nothing showed what running out costs. Worse, the lab named roles wrongly with high confidence: an animation counter "at its lowest" was followed by the pad copy (the byte holding the buttons) going down, so the counter was named health and the pad copy lives. Both rest on a relationship found only by watching.
+- **So, in order:** T-512b2a stops the pad copy from ever being a role (it is recognisable from the lab's own control tests: every button changes it). T-512b2b makes roles rest only on relationships the lab has checked by setting the value (A-010's check, already built, run on every candidate first). T-512b2c finds what running out costs when play never shows it.
+
+### T-512b2a – Input copies
+- **Objective:** a byte that every button changes, wherever the game is, is a copy of the pad, not a game value. The lab records it as such from its control tests, and the role naming leaves it out.
+- **Scope:** `understanding.controls.input_copies(effects)` → the (region, address) every repeatable button press changed (needs at least two buttons); `InputCopy` finding "input copy: <value>" with the control experiments as evidence (CONFIRMED: repeated trials); `map_game` records them; `name_values` drops every link whose source or target is a recorded input copy.
+- **Acceptance criteria:** 1. With two or more buttons, the bytes every button changed are found; bytes only some buttons change aren't; with one button nothing is (it can't be told from that button's own effect). 2. The finding carries the control experiments as evidence. 3. A relationship "X at its lowest, then the pad copy goes down" never names a role. 4. Existing role naming is otherwise unchanged (existing tests pass untouched). 5. On the practice game (seeds 13 and 99) after steered mapping, no role is named on an input copy.
+- **Test plan (written before the code):** effects built by `learn_controls` on scripted games (a pad copy byte, and one without); a notebook with a relationship pointing at an input copy; the practice game through `PracticeAdapter`.
 
 ## Session log
 

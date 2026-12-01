@@ -15,7 +15,11 @@ def sources(folder: str) -> list[Path]:
 
 
 def test_lab_never_mentions_practice_game() -> None:
-    offenders = [p for p in sources("src/ai_goblin_gamer") if "practice_game" in p.read_text()]
+    offenders = [
+        p
+        for p in sources("src/ai_goblin_gamer")
+        if "practice_game" in p.read_text() or "practice_adapter" in p.read_text()
+    ]
     assert offenders == []
 
 

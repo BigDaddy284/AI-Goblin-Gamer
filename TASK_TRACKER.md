@@ -149,6 +149,28 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** 37 new tests pass; full suite 261/261. ruff, format check, mypy strict clean. CI run 46693780305 on 10734ce green on all four jobs. No exclusions. Fixes made in the loop: invulnerability now counts down before contact is checked (so a hit grants the full 60 frames); the ground scrolls so movement shows on screen; two tests corrected to match the rules they test (a jump test was re-jumping after landing; a stomp test was also collecting a coin). The autopilot reaches the ending on every seed tried (0–5) in 1,159 frames, buttons only, no lives lost. The autopilot lives in `practice_game.autopilot` because it reads game internals. Note for T-005: the practice-game adapter must sit in its own package under `practice/` (it imports both sides), not in `src/ai_goblin_gamer`.
 
+### T-005 – Practice-game adapter with fault injection
+- **Objective:** an `EmulatorAdapter` over the practice game, so every lab feature can be tested end to end without a real emulator, plus controllable faults so failure handling can be tested.
+- **Scope:** package `practice_adapter` in `practice/` (the only code that imports both the lab and the practice game). **Out of scope:** the reusable contract suite (T-006), real-time pacing (speed is recorded, the practice game runs as fast as possible).
+- **Acceptance criteria:**
+  1. Implements every `_do_*` operation: capabilities (one writable `RAM` region, the game's buttons), game id (system `PRACTICE`, SHA-1 of the game build), frames, speed, memory read/write, screen, buttons, save/load states.
+  2. Can pretend to be a weaker emulator: constructed with a subset of capabilities, it reports only those (and the base class then refuses the rest).
+  3. Save states are held by the adapter; loading an unknown or foreign handle raises `InvalidValueError`.
+  4. Fault injection per operation: raise once, raise N times, or always; return a short read; return a malformed screen; and "crash", after which every operation fails as if the emulator vanished. Unknown operation names are rejected.
+  5. Isolation: the lab still never names `practice_game` or `practice_adapter`.
+- **Expected changes:** `practice/practice_adapter/__init__.py`, `tests/practice_adapter/test_adapter.py`, `tests/practice_game/test_isolation.py`.
+- **Test plan (written before the code):**
+  - Connect: full capabilities, `RAM` region of the game's RAM size and writable, buttons as reported by the game; with `WRITE_MEMORY` removed the region is read-only and writes raise `CapabilityError`; with `SCREEN` removed `screen()` raises `CapabilityError`.
+  - Identity: game id stable for a seed, differs between seeds, system `PRACTICE`, algorithm `sha1`.
+  - Play through the adapter: pressing Start and advancing frames changes memory and the screen; the frame counter matches advances; held buttons persist across frames until changed; releasing all works.
+  - Memory: reads return the requested bytes; a write changes the game and is logged with the current frame and source.
+  - Save states: save, play, load restores memory and frame exactly; several states coexist; unknown id and another adapter's handle rejected.
+  - Speed: recorded value updated.
+  - Determinism: two adapters, same seed, same inputs give identical memory.
+  - Faults: raise once then recover; raise twice then recover; always; short read gives `AdapterError`; malformed screen gives `AdapterError`; a failing write is still in the write log; crash makes every later operation raise `AdapterError`; disconnect still works after a crash; unknown operation and bad counts rejected.
+  - Isolation: scan for `practice_game` and `practice_adapter` in the lab finds nothing.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

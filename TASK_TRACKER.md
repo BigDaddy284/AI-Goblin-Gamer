@@ -748,7 +748,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   2. What each part needs: finish a level needs the end-of-level signal seen (medium or above, the lab's own); finish the game needs the ending seen; no damage needs health confirmed, no lives lost lives confirmed, no continues continues confirmed (T-502 names, T-406 confirms); no cheats, no rewinds, time limit and first time seeing the game need nothing from the notebook. Each unmet need says plainly why.
   3. `offer_rules` lists only the rules whose needs are met.
   4. A challenge round-trips through a plain record; a damaged record is refused.
-- **Expected changes:** `src/ai_goblin_gamer/challenges/__init__.py`, `src/ai_goblin_gamer/challenges/model.py`, `tests/unit/challenges/test_model.py`.
+- **Expected changes:** `src/ai_goblin_gamer/challenges/__init__.py`, `src/ai_goblin_gamer/challenges/model.py`, `tests/unit/challenges/test_challenge_model.py`.
 - **Test plan (written before the code):** construction (no cheats added, duplicates refused, time limit checks, bad types refused, description); needs against notebooks with nothing, with a seen end of level and ending, with roles at high and at confirmed, with an imported end of level; offers follow the needs; record round trip and damaged records refused. Gates as usual (both Pythons).
 
 ## Session log

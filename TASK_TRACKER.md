@@ -71,6 +71,27 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   12. CI matrix (ubuntu-latest, windows-latest × Python 3.11, 3.13) green.
 - **Result (2026-12-01):** tests 1–10 pass locally (10/10, Python 3.13, Linux). Gate 11: ruff check, ruff format --check and mypy strict all clean. Gate 12: CI run 46687435846 on 83015c0 green on all four jobs (ubuntu and windows × 3.11 and 3.13). No exclusions.
 
+### T-002 – Core types and errors
+- **Objective:** shared, validated value types and the error hierarchy that every layer above uses.
+- **Scope:** `ai_goblin_gamer.core`: `Button`, `Frame`, `MemoryRegion`, `GameId`, `Capability`, `Capabilities`, and errors. **Out of scope:** the adapter interface (T-003), anything emulator- or game-specific.
+- **Acceptance criteria:**
+  1. Every type is immutable, hashable, and rejects invalid values at construction with `InvalidValueError` (also a `ValueError`); no invalid instance can exist.
+  2. Buttons are names the emulator reports (no fixed list of buttons, which would be emulator- or game-specific knowledge).
+  3. `Frame` is a non-negative frame number with ordering, `advance(n)` and `frames_since(other)`.
+  4. `MemoryRegion` knows its size and writability and checks address ranges (`contains`, `check_range`), including overflow at the end of the region.
+  5. `GameId` identifies a game by system plus hash; the digest is normalised to lowercase hex; `key` is safe to use as a file name on Windows and Linux.
+  6. `Capabilities` answers `supports`, raises `CapabilityError` with a plain-language explanation from `require`, looks up regions by name, lists what is missing, and rejects inconsistent reports (duplicate regions or buttons, writable regions without the write capability).
+  7. Errors form one hierarchy under `GoblinError`.
+- **Expected changes:** `src/ai_goblin_gamer/core/{__init__,types,errors}.py`, `tests/unit/core/test_types.py`, `tests/unit/core/test_errors.py`.
+- **Test plan (written before the code):**
+  - Errors: every error subclasses `GoblinError`; `InvalidValueError` is also a `ValueError`; `NotConnectedError` is an `AdapterError`; `CapabilityError` names the missing capability.
+  - Button: valid names accepted and case preserved, including inner spaces (emulators report names such as "P1 Up"); empty, whitespace-only, leading or trailing whitespace, control characters, non-string and over-long names rejected; equality and hashing by name; `str()` gives the name.
+  - Frame: 0 and large values accepted; negative, bool, float and string rejected; ordering; `advance` with 0, positive, negative-to-below-zero (rejected), non-int (rejected); `frames_since` both directions; immutability.
+  - MemoryRegion: valid construction; empty/invalid name, size 0, negative size, bool size rejected; `contains` at 0, last byte, one past the end, negative; `check_range` for in-range, exactly to the end, one byte over, zero length, negative length, start past the end.
+  - GameId: valid construction; digest upper/lower normalised and equal; non-hex, odd-length, too-short digests rejected; unknown or empty algorithm rejected; digest length must match the algorithm; system with path separators, spaces or reserved characters rejected; `key` contains only safe characters and round-trips uniqueness (different digests give different keys).
+  - Capability / Capabilities: `supports` true and false; `require` passes or raises with an explanation naming the capability; `region()` hit and miss (miss raises `InvalidValueError`); `missing()` lists exactly the unsupported capabilities in a stable order; duplicate region names and duplicate buttons rejected; writable region without `WRITE_MEMORY` rejected; `READ_MEMORY` without any region rejected; `INPUT` without buttons rejected; wrong element types rejected; immutable and hashable.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

@@ -37,7 +37,7 @@ ai_goblin_gamer = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["--strict-markers", "--strict-config", "-ra"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
 filterwarnings = ["error"]
 markers = [
     "slow: long-running test (still runs in CI)",

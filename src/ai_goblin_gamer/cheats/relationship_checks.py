@@ -19,7 +19,8 @@ import numpy.typing as npt
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.cheats.engine import CheatEngine
 from ai_goblin_gamer.cheats.model import Cheat, CheatKind, CheatStatus
-from ai_goblin_gamer.cheats.testing import DEFAULT_FRAMES, DEFAULT_REPEATS
+from ai_goblin_gamer.cheats.proposals import propose_cheats
+from ai_goblin_gamer.cheats.testing import DEFAULT_FRAMES, DEFAULT_REPEATS, try_cheat
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.experiments import Experiment
 from ai_goblin_gamer.observation.recording import Recorder, Recording
@@ -38,7 +39,8 @@ from ai_goblin_gamer.understanding.events import (
     SCREEN,
     value_series,
 )
-from ai_goblin_gamer.understanding.places import value_places
+from ai_goblin_gamer.understanding.places import first_details, usable, value_places
+from ai_goblin_gamer.understanding.roles import record_roles
 
 Part = tuple[str, str]
 Place = Mapping[str, Any]
@@ -333,3 +335,67 @@ def _decide(
     else:
         updated = finding.with_evidence(evidence)
     return RelationshipCheck(notebook.record(updated), outcome, summary)
+
+
+def check_limits(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    notebook: Notebook,
+    *,
+    frames: int = DEFAULT_FRAMES,
+    repeats: int = DEFAULT_REPEATS,
+    inputs: Iterable[Iterable[Button]] | None = None,
+) -> tuple[RelationshipCheck, ...]:
+    """Check every "at its limit" relationship found by watching and not checked yet.
+
+    Each is checked with the set-once cheat the lab proposes for it, once that cheat is shown
+    to work; a cheat that doesn't work leaves the relationship as it was ("can't tell"). Roles
+    are named again afterwards, so a role resting on a contradicted relationship is withdrawn.
+    """
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    _check_numbers(frames, repeats)
+    steps = None if inputs is None else [list(s) for s in inputs]
+    proposals = {c.finding: c for c in propose_cheats(notebook) if c.kind is CheatKind.SET_ONCE}
+    checks = []
+    for finding in list(notebook):
+        if not _unchecked_limit(finding):
+            continue
+        cheat = proposals.get(finding.subject)
+        if cheat is None:
+            continue
+        tested = try_cheat(adapter, engine, cheat, frames=frames, repeats=repeats, inputs=steps)
+        if tested.cheat.status is not CheatStatus.WORKS:
+            checks.append(
+                RelationshipCheck(
+                    finding,
+                    CheckOutcome.CANT_TELL,
+                    f"the cheat that sets it ({cheat.description}) didn't work",
+                )
+            )
+            continue
+        checks.append(
+            check_relationship(
+                adapter,
+                engine,
+                notebook,
+                finding.subject,
+                tested.cheat,
+                frames=frames,
+                repeats=repeats,
+                inputs=steps,
+            )
+        )
+    record_roles(notebook)
+    return tuple(checks)
+
+
+def _unchecked_limit(finding: Finding) -> bool:
+    if not finding.subject.startswith("relationship: ") or not usable(finding):
+        return False
+    if finding.imported or finding.found_with_cheats or finding.contradicted:
+        return False
+    if any(e.kind is EvidenceKind.EXPERIMENT for e in finding.evidence):
+        return False  # already checked by setting the value
+    details = first_details(finding)
+    return details is not None and details.get("relation") == RelationKind.AT_LIMIT.value

@@ -265,3 +265,18 @@ def test_immutable() -> None:
         e.summary = "other"  # type: ignore[misc]
     with pytest.raises(AttributeError):
         f.confidence = C.CONFIRMED  # type: ignore[misc]
+
+
+def test_marked_with_cheats() -> None:
+    original = finding(C.CONFIRMED, tried(2), seen())
+    marked = original.marked_with_cheats()
+    assert all(e.with_cheats for e in marked.evidence)
+    assert marked.found_with_cheats
+    assert marked.confidence is C.CONFIRMED
+    assert (marked.subject, marked.claim, marked.judgements) == (
+        original.subject,
+        original.claim,
+        original.judgements,
+    )
+    assert not original.found_with_cheats
+    assert marked.evidence[0].details == original.evidence[0].details

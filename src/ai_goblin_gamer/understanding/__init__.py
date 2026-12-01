@@ -18,6 +18,12 @@ from ai_goblin_gamer.understanding.findings import (
     Verdict,
     allowed_confidence,
 )
+from ai_goblin_gamer.understanding.mapping import (
+    MappingReport,
+    MappingSettings,
+    lab_inputs,
+    map_game,
+)
 from ai_goblin_gamer.understanding.notebook import (
     Notebook,
     finding_from_record,
@@ -40,6 +46,8 @@ __all__ = [
     "EvidenceKind",
     "Finding",
     "Judgement",
+    "MappingReport",
+    "MappingSettings",
     "Notebook",
     "Occurrence",
     "Press",
@@ -53,5 +61,7 @@ __all__ = [
     "find_relationships",
     "finding_from_record",
     "finding_to_record",
+    "lab_inputs",
     "learn_controls",
+    "map_game",
 ]

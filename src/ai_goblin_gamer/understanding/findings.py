@@ -6,6 +6,7 @@ allows. A person's judgement is kept beside the evidence and never counts as evi
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -237,6 +238,13 @@ class Finding:
         if confidence is None:
             level = min(level, allowed_confidence(trail))
         return Finding(self.subject, self.claim, level, trail, self.judgements, self.imported)
+
+    def marked_with_cheats(self) -> Finding:
+        """A copy whose evidence is all marked as gathered with cheats."""
+        evidence = tuple(dataclasses.replace(e, with_cheats=True) for e in self.evidence)
+        return Finding(
+            self.subject, self.claim, self.confidence, evidence, self.judgements, self.imported
+        )
 
     def judged(self, judgement: Judgement) -> Finding:
         """A copy with a person's judgement added. Confidence and evidence are unchanged."""

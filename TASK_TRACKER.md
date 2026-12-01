@@ -339,6 +339,13 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** decoder round trips for RGB and RGBA at several sizes with each filter type forced and with mixed filters per row, and with the image data split across several IDAT chunks; each refusal case above; reader unit tests for prefixed, unprefixed and byte-by-byte binary; bridge tests for prefixed/unprefixed capture equality, garbage image, truncated image (bridge hangs up mid-image), and a FRAME request after a capture; contract `test_screen` passes; Lua static check (`comm.socketServerScreenShot`). Gates as usual.
 - **Result (2026-12-01):** 55 new tests pass (36 decoder round trips across RGB/RGBA, sizes and filters). Full suite 532/532. ruff, format check, mypy strict clean (the decoder was split into chunk reading and row unfiltering during the loop). CI run 46701401963 on 5444403 green on all four jobs. No exclusions. Screenshot format and framing remain **[verify T-118]**.
 
+### T-115 – BizHawk adapter: button input
+- **Objective:** tell the bridge which buttons to hold; the bridge applies them on every frame it advances (T-116).
+- **Scope:** `BUTTONS` in the adapter, Lua bridge and fake bridge; `INPUT` turned on.
+- **Acceptance criteria:** the held set sent is exactly the requested buttons (hex names, sorted for a stable message), the empty set releases everything, unreported buttons are refused before sending (base class), and bridge errors become `AdapterError`. In Lua, held buttons are applied with `joypad.set` before each `emu.frameadvance`, and only reported buttons can be set.
+- **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_input}.py`.
+- **Test plan (written before the code):** setting one, several and no buttons reaches the bridge as the exact set (names with spaces included); repeated sets replace, not add; unreported button sends nothing; `ERR` gives `AdapterError`; contract `test_buttons` passes; Lua static check that `BUTTONS` stores the set and `joypad.set` is used. Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

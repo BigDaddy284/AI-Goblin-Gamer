@@ -53,6 +53,7 @@ class FakeBridge:
         self.game = PracticeGame(seed)
         self.reconnect = reconnect
         self.received: list[str] = []
+        self.held: tuple[str, ...] = ()
         self.sessions = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -148,7 +149,11 @@ class FakeBridge:
         if handler is None:
             self._send(sock, f"R{reply_id} ERR " + f"unknown command {command}".encode().hex())
             return True
-        payload = handler(args)
+        try:
+            payload = handler(args)
+        except (ValueError, KeyError) as exc:
+            self._send(sock, f"R{reply_id} ERR " + str(exc).encode().hex())
+            return True
         self._send(sock, f"R{reply_id} OK" + (f" {payload}" if payload else ""))
         return True
 
@@ -193,6 +198,14 @@ class FakeBridge:
         data = self._domain(bytes.fromhex(args[0]).decode())
         address, length = int(args[1]), int(args[2])
         return data[address : address + length].hex()
+
+    def _cmd_buttons(self, args: list[str]) -> str:
+        names = [bytes.fromhex(h).decode() for h in args[0].split(",")] if args else []
+        unknown = [n for n in names if n not in BUTTONS]
+        if unknown:
+            raise ValueError(f"unknown button {unknown[0]}")
+        self.held = tuple(names)
+        return ""
 
     def _cmd_frame(self, args: list[str]) -> str:
         return str(self.game.frame)

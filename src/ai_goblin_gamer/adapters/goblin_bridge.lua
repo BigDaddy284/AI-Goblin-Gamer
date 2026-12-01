@@ -64,6 +64,30 @@ handlers.READ = function(args)
   return table.concat(out)
 end
 
+-- Buttons the lab wants held; applied with joypad.set on every frame the bridge advances.
+local held = {}
+local known_buttons = {}
+for name, _ in pairs(joypad.get()) do known_buttons[name] = true end
+
+handlers.BUTTONS = function(args)
+  local wanted = {}
+  if args[1] ~= nil then
+    for item in string.gmatch(args[1], "[^,]+") do
+      local name = fromhex(item)
+      if not known_buttons[name] then error("unknown button " .. name) end
+      wanted[name] = true
+    end
+  end
+  held = wanted
+  return ""
+end
+
+local function apply_held()
+  local state = {}
+  for name, _ in pairs(known_buttons) do state[name] = held[name] == true end
+  joypad.set(state)
+end
+
 handlers.FRAME = function(args)
   return tostring(emu.framecount())
 end

@@ -158,7 +158,9 @@ class BizHawkAdapter(EmulatorAdapter):
         self._next_id = 0
 
     # Capabilities implemented so far; each BizHawk task adds its own.
-    SUPPORTED: frozenset[Capability] = frozenset({Capability.READ_MEMORY, Capability.SCREEN})
+    SUPPORTED: frozenset[Capability] = frozenset(
+        {Capability.READ_MEMORY, Capability.SCREEN, Capability.INPUT}
+    )
     read_chunk = READ_CHUNK
 
     # --- listening ------------------------------------------------------------------------
@@ -346,7 +348,9 @@ class BizHawkAdapter(EmulatorAdapter):
         return ScreenImage(width, height, pixels)
 
     def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
-        raise self._not_yet("button input")
+        names = sorted(b.name.encode("utf-8").hex() for b in pressed)
+        args = (",".join(names),) if names else ()
+        self._request("BUTTONS", *args)
 
     def _do_save_state(self) -> StateHandle:
         raise self._not_yet("save states")

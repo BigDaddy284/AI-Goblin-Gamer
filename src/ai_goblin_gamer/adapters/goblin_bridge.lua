@@ -92,6 +92,17 @@ handlers.FRAME = function(args)
   return tostring(emu.framecount())
 end
 
+-- The only place the bridge writes game memory. The lab logs every write before sending it.
+handlers.WRITE = function(args)
+  local domain = fromhex(args[1])
+  local address = tonumber(args[2])
+  local data = fromhex(args[3])
+  local bytes = {}
+  for i = 1, #data do bytes[i] = string.byte(data, i) end
+  memory.write_bytes_as_array(address, bytes, domain)
+  return ""
+end
+
 handlers.ADVANCE = function(args)
   local count = tonumber(args[1])
   for _ = 1, count do

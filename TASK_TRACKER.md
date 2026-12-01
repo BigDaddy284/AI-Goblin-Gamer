@@ -359,6 +359,18 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** advance by 1 and by 30 returns the right frames; holding Start then advancing changes the game exactly as stepping the practice game directly with the same inputs (byte-identical RAM); a long advance uses a longer timeout (unit check on the computed timeout); speed recorded by the bridge; save, play, load restores RAM and frame read back through the adapter; two states coexist; a foreign handle and an unknown handle are refused before sending; `ERR` on each command gives `AdapterError`; full contract passes now that every capability except writes is on; Lua static checks (`emu.frameadvance` after `apply_held`, `client.speedmode`, `memorysavestate.savecorestate`/`loadcorestate`/`removestate`, no `savestate.save` to disk). Gates as usual.
 - **Result (2026-12-01):** 16 new tests pass, including byte-identical RAM against the practice game stepped directly with the same inputs, and the full contract with every capability but writes. Full suite 555/555. ruff, format check, mypy strict clean. CI run 46702947753 on 1cc0a5d green on all four jobs. No exclusions. One T-111 static test was sharpened: it forbade the text `savestate.save`, which also matched the allowed in-memory `memorysavestate.savecorestate`; it now forbids only on-disk saves. Exact one-frame advance while paused stays **[verify T-118]**.
 
+### T-117 – BizHawk adapter: memory writes
+- **Objective:** write bytes into a running game's memory through the bridge, for the cheat system only, with every attempt in the write log (T-003).
+- **Scope:** `WRITE` in the adapter, Lua bridge and fake bridge; `WRITE_MEMORY` turned on; domains writable unless their name contains "ROM" (spike T-110).
+- **Acceptance criteria:**
+  1. A write changes the game's memory exactly and is logged with frame, domain, address, bytes and source.
+  2. Writes larger than 4096 bytes are split into consecutive chunks.
+  3. ROM-named domains are read-only: refused before sending, never logged (nothing attempted).
+  4. A bridge error or lost connection during a write is an `AdapterError`, and the attempt is still in the write log.
+  5. In the Lua bridge, the only memory write is in the `WRITE` handler.
+- **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_write}.py`.
+- **Test plan (written before the code):** capability on and every capability now reported; RAM writable, ROM read-only; write then read back through the adapter and directly in the practice game; the write log record; a write that really changes play (more lives survive more hits, using the practice game's own test knowledge only inside the fake-bridge test); chunked write (chunk lowered) sends the right offsets; ROM write refused with nothing sent or logged; `ERR` and hang-up mid-write still logged; full contract passes with all capabilities; Lua static check that `memory.write` appears only inside `handlers.WRITE`. Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

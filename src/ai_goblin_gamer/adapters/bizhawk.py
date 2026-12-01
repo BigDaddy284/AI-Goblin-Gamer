@@ -167,8 +167,10 @@ class BizHawkAdapter(EmulatorAdapter):
             Capability.FRAME_ADVANCE,
             Capability.SPEED,
             Capability.SAVE_STATES,
+            Capability.WRITE_MEMORY,
         }
     )
+    write_chunk = READ_CHUNK
     # Extra reply time per advanced frame, on top of the normal reply timeout.
     seconds_per_frame = 0.05
     read_chunk = READ_CHUNK
@@ -355,7 +357,10 @@ class BizHawkAdapter(EmulatorAdapter):
         return b"".join(parts)
 
     def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
-        raise self._not_yet("memory writes")
+        domain = region.encode("utf-8").hex()
+        for offset in range(0, len(data), self.write_chunk):
+            chunk = data[offset : offset + self.write_chunk]
+            self._request("WRITE", domain, str(address + offset), chunk.hex())
 
     def _do_screen(self) -> ScreenImage:
         kind = self._request("SCREEN")

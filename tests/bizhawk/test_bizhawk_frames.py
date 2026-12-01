@@ -7,7 +7,7 @@ from fake_bridge import Behaviour, FakeBridge
 
 from ai_goblin_gamer.adapters import StateHandle
 from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter, bridge_script
-from ai_goblin_gamer.core import AdapterError, Button, Capability, Frame, InvalidValueError
+from ai_goblin_gamer.core import AdapterError, Button, Frame, InvalidValueError
 from practice_game import PracticeGame
 
 MakePair = Callable[..., tuple[BizHawkAdapter, FakeBridge]]
@@ -23,8 +23,8 @@ def sent(bridge: FakeBridge, command: str) -> list[str]:
 
 def test_capabilities(make_pair: MakePair) -> None:
     adapter, _ = make_pair()
-    missing = adapter.capabilities.missing()
-    assert missing == (Capability.WRITE_MEMORY,)
+    # Since T-117 the BizHawk adapter reports every capability.
+    assert adapter.capabilities.missing() == ()
 
 
 def test_advance(make_pair: MakePair) -> None:

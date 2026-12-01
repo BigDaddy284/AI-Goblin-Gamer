@@ -227,5 +227,12 @@ class FakeBridge:
         self.game.restore(self.states[bytes.fromhex(args[0]).decode()])
         return ""
 
+    def _cmd_write(self, args: list[str]) -> str:
+        if bytes.fromhex(args[0]).decode() != "RAM":
+            raise ValueError("domain is read-only")
+        address, data = int(args[1]), bytes.fromhex(args[2])
+        self.game.ram[address : address + len(data)] = data
+        return ""
+
     def _cmd_frame(self, args: list[str]) -> str:
         return str(self.game.frame)

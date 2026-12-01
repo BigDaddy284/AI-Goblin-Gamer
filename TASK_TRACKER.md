@@ -629,6 +629,18 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** candidate findings built by T-303 from hand-made recordings (switch, bounded, 2-byte little and big numbers, counter) give exactly the expected cheats (kind, address, bytes, description, finding); relationship finding from T-306 gives the set-once at the limit; refusals for imported, unknown, found-with-cheats, guess-level findings and findings lacking details; stable ids across runs and no duplicates; the practice game's mapping notebook gives valid proposals whose bytes fit their regions. Gates as usual (both Pythons).
 - **Result (2026-12-01):** 10 new tests pass; full suite 964/964 on Python 3.11 and 3.13 locally. On the practice game, a mapping session's notebook gave proposals that all fit their regions and name findings in the notebook, with nothing written. Decision A-011 recorded. CI run 46721614162 on 831a5c7 green on all four jobs. No exclusions.
 
+### T-404 – Cheat testing
+- **Objective:** DESIGN.md §3.4 "a cheat is tested before it is trusted: the lab plays the same moment from a save state with and without it, and checks it does what it claims". The result (works or failed) carries the test as experiment evidence; a test whose plays don't repeat decides nothing.
+- **Scope:** `ai_goblin_gamer.cheats.testing`: `CheatTest` and `try_cheat(adapter, engine, cheat, frames, repeats, inputs)` (not named `test_*`, so test runners never mistake it for a test).
+- **Acceptance criteria:**
+  1. From one save state, the same inputs are played `repeats` times without the cheat and `repeats` times with it (switched on right after the state is loaded). Other cheats must be off first.
+  2. Hold and lock work when, after at least 90% of the frames, every byte is at the cheat's value or within the largest change that byte made in one frame without the cheat (the cheat writes before each frame and the game may still move the value during it; a mirror the game overwrites from elsewhere is far off and fails); set-once works when, after the first frame, the value is the one set or differs from the play without the cheat (the game took it, rather than putting the old value straight back).
+  3. If the plays without, or the plays with, don't repeat exactly, the result is "can't tell", the cheat stays untested, and the reason says so.
+  4. The result is a cheat with status works or failed and one experiment evidence (trials, save state, frames, the share held or the values seen), marked gathered with cheats, plus a plain reason.
+  5. Afterwards every cheat is off and the game is back at the starting moment with the starting history (so a clean start stays clean); also on failure, keeping the original error.
+- **Expected changes:** `src/ai_goblin_gamer/cheats/testing.py`, `src/ai_goblin_gamer/cheats/__init__.py`, `tests/unit/cheats/test_testing.py`.
+- **Test plan (written before the code):** scripted game with: a draining byte (hold works), a mirror byte the game copies from a master byte every frame (hold fails), a byte the game resets to 0 every frame (set-once fails), a counter (set-once works, differs afterwards), a noisy byte making plays differ (can't tell); evidence and reasons exact; history clean after testing from a clean start; engine off and state restored; refusals (other cheat on, bad frames/repeats, non-cheat); error mid-test restores and re-raises; practice game: proposals from a mapping session tested, every result valid and the write log only has `cheat:` sources. Gates as usual (both Pythons).
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

@@ -35,11 +35,11 @@ version = { attr = "ai_goblin_gamer.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-ai_goblin_gamer = ["py.typed"]
+ai_goblin_gamer = ["py.typed", "adapters/*.lua"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["practice", "tests/contract"]
+pythonpath = ["practice", "tests/contract", "tests/bizhawk"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
 filterwarnings = ["error"]
 markers = [
@@ -61,4 +61,4 @@ ignore = ["PLR2004"]
 python_version = "3.11"
 strict = true
 files = ["src", "practice", "tests"]
-mypy_path = "src:practice:tests/contract"
+mypy_path = "src:practice:tests/contract:tests/bizhawk"

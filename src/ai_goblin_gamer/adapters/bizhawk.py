@@ -1,0 +1,259 @@
+"""The BizHawk / EmuHawk adapter (protocol: docs/bizhawk_bridge.md).
+
+The lab listens on a loopback address; ``goblin_bridge.lua`` running in EmuHawk's Lua Console
+dials in. Commands go one at a time, length-prefixed as BizHawk requires; replies are lines
+starting with ``R<id>``, with or without BizHawk's own length prefix.
+"""
+
+from __future__ import annotations
+
+import re
+import socket
+from importlib import resources
+
+from ai_goblin_gamer.adapters.base import EmulatorAdapter, ScreenImage, StateHandle
+from ai_goblin_gamer.core import (
+    HASH_HEX_LENGTHS,
+    AdapterError,
+    Button,
+    Capabilities,
+    Frame,
+    GameId,
+    InvalidValueError,
+)
+from ai_goblin_gamer.core.offline import is_local_address
+
+PROTOCOL_VERSION = 1
+GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
+DEFAULT_PORT = 47811
+MAX_MESSAGE = 1 << 24
+
+_PREFIXED = re.compile(r"(\d+) (.*)", re.DOTALL)
+_REPLY = re.compile(r"R(\d+) (OK|ERR)(?: (.*))?", re.DOTALL)
+_ALGORITHM_BY_LENGTH = {length: name for name, length in HASH_HEX_LENGTHS.items()}
+
+
+def bridge_script() -> str:
+    """The Lua script the user loads in EmuHawk's Lua Console."""
+    return resources.files("ai_goblin_gamer.adapters").joinpath("goblin_bridge.lua").read_text()
+
+
+class FrameReader:
+    """Splits a byte stream into bridge messages: newline-terminated, maybe length-prefixed."""
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+
+    def feed(self, data: bytes) -> None:
+        self._buffer += data
+        if len(self._buffer) > MAX_MESSAGE:
+            raise AdapterError("bridge message too long")
+
+    def next_message(self) -> str | None:
+        end = self._buffer.find(b"\n")
+        if end < 0:
+            return None
+        raw = bytes(self._buffer[:end])
+        del self._buffer[: end + 1]
+        try:
+            line = raw.decode("ascii").rstrip("\r")
+        except UnicodeDecodeError:
+            raise AdapterError("bridge sent non-text data") from None
+        match = _PREFIXED.fullmatch(line)
+        if match and int(match.group(1)) in (len(match.group(2)), len(match.group(2)) + 1):
+            line = match.group(2)
+        return line
+
+
+def frame_command(text: str) -> bytes:
+    """Encode a command the way BizHawk requires: ``"{len} {msg}"``."""
+    data = text.encode("ascii")
+    return str(len(data)).encode() + b" " + data
+
+
+class BizHawkAdapter(EmulatorAdapter):
+    """Talks to EmuHawk through goblin_bridge.lua over a loopback TCP connection."""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = DEFAULT_PORT,
+        *,
+        accept_timeout: float = 30.0,
+        reply_timeout: float = 5.0,
+    ) -> None:
+        super().__init__()
+        if not is_local_address(host):
+            raise InvalidValueError(f"the emulator must be on this computer; {host!r} is not")
+        if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+            raise InvalidValueError(f"port must be 0-65535, got {port!r}")
+        for name, value in (("accept_timeout", accept_timeout), ("reply_timeout", reply_timeout)):
+            if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+                raise InvalidValueError(f"{name} must be a positive number, got {value!r}")
+        self._host = host
+        self._port = port
+        self._accept_timeout = float(accept_timeout)
+        self._reply_timeout = float(reply_timeout)
+        self._server: socket.socket | None = None
+        self._bridge: socket.socket | None = None
+        self._reader = FrameReader()
+        self._next_id = 0
+
+    # --- listening ------------------------------------------------------------------------
+
+    @property
+    def port(self) -> int:
+        return self._port
+
+    def start_listening(self) -> int:
+        """Open the loopback listening socket (if not open) and return its port."""
+        if self._server is None:
+            family = socket.AF_INET6 if ":" in self._host else socket.AF_INET
+            host = "127.0.0.1" if self._host.lower() == "localhost" else self._host
+            server = socket.socket(family, socket.SOCK_STREAM)
+            try:
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                server.bind((host, self._port))
+                server.listen(1)
+            except OSError:
+                server.close()
+                raise
+            self._server = server
+            self._port = server.getsockname()[1]
+        return self._port
+
+    def _close_sockets(self) -> None:
+        for sock in (self._bridge, self._server):
+            if sock is not None:
+                sock.close()
+        self._bridge = None
+        self._server = None
+        self._reader = FrameReader()
+
+    # --- messaging ------------------------------------------------------------------------
+
+    def _receive_line(self) -> str:
+        bridge = self._bridge
+        if bridge is None:
+            raise AdapterError("no bridge connected")
+        while True:
+            message = self._reader.next_message()
+            if message is not None:
+                return message
+            try:
+                chunk = bridge.recv(65536)
+            except TimeoutError:
+                raise AdapterError("EmuHawk stopped answering (timed out)") from None
+            if not chunk:
+                raise AdapterError("EmuHawk closed the connection")
+            self._reader.feed(chunk)
+
+    def _request(self, command: str, *args: str) -> str:
+        bridge = self._bridge
+        if bridge is None:
+            raise AdapterError("no bridge connected")
+        self._next_id += 1
+        request_id = self._next_id
+        text = " ".join((str(request_id), command, *args))
+        bridge.sendall(frame_command(text))
+        line = self._receive_line()
+        match = _REPLY.fullmatch(line)
+        if match is None:
+            raise AdapterError(f"protocol error: unexpected reply {line[:80]!r}")
+        if int(match.group(1)) != request_id:
+            raise AdapterError(
+                f"protocol error: reply to request {match.group(1)}, expected {request_id}"
+            )
+        payload = match.group(3) or ""
+        if match.group(2) == "ERR":
+            try:
+                reason = bytes.fromhex(payload).decode("utf-8", "replace")
+            except ValueError:
+                reason = payload
+            raise AdapterError(f"EmuHawk reported an error in {command}: {reason}")
+        return payload
+
+    # --- backend --------------------------------------------------------------------------
+
+    def _do_connect(self) -> Capabilities:
+        self.start_listening()
+        server = self._server
+        assert server is not None
+        server.settimeout(self._accept_timeout)
+        try:
+            bridge, _address = server.accept()
+        except TimeoutError:
+            self._close_sockets()
+            raise AdapterError(
+                "EmuHawk did not connect. Start EmuHawk with "
+                f"--socket_ip={self._host} --socket_port={self._port} "
+                "and load goblin_bridge.lua in its Lua Console."
+            ) from None
+        bridge.settimeout(self._reply_timeout)
+        self._bridge = bridge
+        try:
+            greeting = self._receive_line()
+            if greeting != GREETING:
+                raise AdapterError(
+                    f"unexpected greeting {greeting[:60]!r}; expected {GREETING!r} "
+                    "(is goblin_bridge.lua the version that came with this app?)"
+                )
+        except Exception:
+            self._close_sockets()
+            raise
+        return Capabilities(frozenset())
+
+    def _do_disconnect(self) -> None:
+        try:
+            if self._bridge is not None:
+                self._bridge.sendall(frame_command(f"{self._next_id + 1} BYE"))
+        except OSError:
+            pass  # the bridge is already gone
+        finally:
+            self._close_sockets()
+
+    def _do_game_id(self) -> GameId:
+        parts = self._request("GAME").split(" ")
+        if len(parts) != 2:
+            raise AdapterError(f"protocol error: bad GAME reply {parts!r}")
+        system, digest = parts
+        algorithm = _ALGORITHM_BY_LENGTH.get(len(digest))
+        if algorithm is None:
+            raise AdapterError(f"EmuHawk reported a game hash of unknown kind: {digest!r}")
+        return GameId(system, algorithm, digest)
+
+    def _do_current_frame(self) -> Frame:
+        reply = self._request("FRAME")
+        if not reply.isdigit():
+            raise AdapterError(f"protocol error: bad FRAME reply {reply!r}")
+        return Frame(int(reply))
+
+    # Operations below arrive in T-112 to T-117; until then the adapter does not report the
+    # matching capability, so the base class refuses them before they get here.
+
+    def _not_yet(self, what: str) -> AdapterError:
+        return AdapterError(f"{what} is not available in this version of the BizHawk adapter")
+
+    def _do_advance_frames(self, count: int) -> None:
+        raise self._not_yet("frame advance")
+
+    def _do_set_speed(self, percent: int) -> None:
+        raise self._not_yet("speed control")
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        raise self._not_yet("memory reads")
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        raise self._not_yet("memory writes")
+
+    def _do_screen(self) -> ScreenImage:
+        raise self._not_yet("screen capture")
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        raise self._not_yet("button input")
+
+    def _do_save_state(self) -> StateHandle:
+        raise self._not_yet("save states")
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        raise self._not_yet("save states")

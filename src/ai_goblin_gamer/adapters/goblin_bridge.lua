@@ -1,0 +1,79 @@
+-- goblin_bridge.lua: connects EmuHawk to AI Goblin Gamer (protocol: docs/bizhawk_bridge.md).
+-- Load it in EmuHawk's Lua Console after starting EmuHawk with
+--   --socket_ip=127.0.0.1 --socket_port=<the port shown in AI Goblin Gamer>
+-- The bridge only does what the lab asks; it never acts on its own and never touches files.
+
+local PROTOCOL = 1
+
+local function send(text)
+  comm.socketServerSend(text .. "\n")
+end
+
+local function tohex(s)
+  return (s:gsub(".", function(c) return string.format("%02x", string.byte(c)) end))
+end
+
+local function reply_ok(id, payload)
+  if payload ~= nil and payload ~= "" then
+    send("R" .. id .. " OK " .. payload)
+  else
+    send("R" .. id .. " OK")
+  end
+end
+
+local function reply_err(id, message)
+  send("R" .. id .. " ERR " .. tohex(tostring(message)))
+end
+
+local handlers = {}
+
+handlers.GAME = function(args)
+  return emu.getsystemid() .. " " .. string.lower(gameinfo.getromhash())
+end
+
+handlers.FRAME = function(args)
+  return tostring(emu.framecount())
+end
+
+local function split(text)
+  local parts = {}
+  for word in string.gmatch(text, "%S+") do parts[#parts + 1] = word end
+  return parts
+end
+
+local running = true
+
+local function handle(message)
+  local parts = split(message)
+  local id, command = parts[1], parts[2]
+  if id == nil or command == nil then return end
+  if command == "BYE" then
+    running = false
+    return
+  end
+  local handler = handlers[command]
+  if handler == nil then
+    reply_err(id, "unknown command " .. command)
+    return
+  end
+  local args = {}
+  for i = 3, #parts do args[#args + 1] = parts[i] end
+  local ok, result = pcall(handler, args)
+  if ok then reply_ok(id, result) else reply_err(id, result) end
+end
+
+client.pause()
+comm.socketServerSetTimeout(10)
+send("HELLO goblin-bridge " .. PROTOCOL)
+event.onexit(function() client.unpause() end)
+
+while running do
+  local message = comm.socketServerResponse()
+  if message ~= nil and message ~= "" then
+    handle(message)
+  else
+    emu.yield()
+  end
+end
+
+client.unpause()

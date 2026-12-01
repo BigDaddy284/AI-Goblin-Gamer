@@ -1,0 +1,153 @@
+"""A stand-in for goblin_bridge.lua running inside EmuHawk, backed by the practice game.
+
+It speaks the real protocol over a real loopback socket, so the real BizHawkAdapter code runs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import socket
+import threading
+import time
+from dataclasses import dataclass, field
+
+from practice_game import PracticeGame
+
+GREETING = "HELLO goblin-bridge 1"
+
+
+@dataclass
+class Behaviour:
+    """How the fake misbehaves. Keys are command names."""
+
+    greeting: str | None = GREETING
+    prefixed: bool = True  # wrap outgoing messages in BizHawk's "{len} " prefix
+    dribble: bool = False  # send one byte at a time
+    silent: set[str] = field(default_factory=set)
+    hang_up: set[str] = field(default_factory=set)
+    wrong_id: set[str] = field(default_factory=set)
+    malformed: set[str] = field(default_factory=set)
+    error: set[str] = field(default_factory=set)
+    game_hash: str | None = None
+    raw_greeting: bytes | None = None
+
+
+class FakeBridge:
+    def __init__(
+        self,
+        port: int,
+        behaviour: Behaviour | None = None,
+        *,
+        seed: int = 0,
+        reconnect: bool = True,
+    ) -> None:
+        self.port = port
+        self.behaviour = behaviour or Behaviour()
+        self.game = PracticeGame(seed)
+        self.reconnect = reconnect
+        self.received: list[str] = []
+        self.sessions = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> FakeBridge:
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(5)
+
+    # --- connection loop ------------------------------------------------------------------
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                sock = socket.create_connection(("127.0.0.1", self.port), timeout=0.2)
+            except OSError:
+                time.sleep(0.01)
+                continue
+            self.sessions += 1
+            with sock:
+                sock.settimeout(0.1)
+                # The adapter may close its end at any time; a real bridge would stop too.
+                with contextlib.suppress(OSError):
+                    self._session(sock)
+            if not self.reconnect:
+                return
+
+    def _send(self, sock: socket.socket, text: str) -> None:
+        message = (text + "\n").encode()
+        if self.behaviour.prefixed:
+            message = str(len(message)).encode() + b" " + message
+        if self.behaviour.dribble:
+            for i in range(len(message)):
+                sock.sendall(message[i : i + 1])
+        else:
+            sock.sendall(message)
+
+    def _session(self, sock: socket.socket) -> None:
+        b = self.behaviour
+        if b.raw_greeting is not None:
+            sock.sendall(b.raw_greeting)
+        elif b.greeting is not None:
+            self._send(sock, b.greeting)
+        else:
+            return  # hang up without greeting
+        buffer = b""
+        while not self._stop.is_set():
+            try:
+                chunk = sock.recv(65536)
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            if not chunk:
+                return
+            buffer += chunk
+            while True:
+                space = buffer.find(b" ")
+                if space < 0:
+                    break
+                length = int(buffer[:space])
+                if len(buffer) < space + 1 + length:
+                    break
+                message = buffer[space + 1 : space + 1 + length].decode()
+                buffer = buffer[space + 1 + length :]
+                if not self._handle(sock, message):
+                    return
+
+    def _handle(self, sock: socket.socket, message: str) -> bool:  # noqa: PLR0911
+        self.received.append(message)
+        parts = message.split(" ")
+        request_id, command, args = parts[0], parts[1], parts[2:]
+        b = self.behaviour
+        if command == "BYE":
+            return False
+        if command in b.hang_up:
+            return False
+        if command in b.silent:
+            return True
+        if command in b.malformed:
+            self._send(sock, "what?")
+            return True
+        if command in b.error:
+            self._send(sock, f"R{request_id} ERR " + b"core is busy".hex())
+            return True
+        reply_id = int(request_id) + 100 if command in b.wrong_id else int(request_id)
+        handler = getattr(self, f"_cmd_{command.lower()}", None)
+        if handler is None:
+            self._send(sock, f"R{reply_id} ERR " + f"unknown command {command}".encode().hex())
+            return True
+        payload = handler(args)
+        self._send(sock, f"R{reply_id} OK" + (f" {payload}" if payload else ""))
+        return True
+
+    # --- commands -------------------------------------------------------------------------
+
+    def _cmd_game(self, args: list[str]) -> str:
+        digest = self.behaviour.game_hash or self.game.rom_sha1().upper()
+        return f"PRACTICE {digest.lower()}"
+
+    def _cmd_frame(self, args: list[str]) -> str:
+        return str(self.game.frame)

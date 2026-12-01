@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-111 (Ready)
+- **Current task:** T-111 (In progress)
 - **Last approved checkpoint:** `main` after T-110
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -25,8 +25,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-008 | Main window shell: Game, Map, Cheats, Challenges, Notebook placeholders | 1 | Done (merged) | 11/11 new, 368/368 total + gates; CI 4/4 (run 46696650485) | b7e7eda |
 | T-009 | Live game screen and connect / disconnect in the window | 1 | Done (merged) | 11/11 new, 379/379 total + gates; CI 4/4 (run 46697464786) | 0353d93 |
 | T-110 | Spike: BizHawk Lua bridge route and message format | 1 | Done (merged) | n/a (docs only; manual review passed) | see git log |
-| T-111 | BizHawk adapter: connect and handshake | 1 | – | – | – |
-| T-112 | BizHawk adapter: capabilities and game fingerprint | 1 | – | – | – |
+| T-111 | BizHawk adapter: connect, handshake, game id and frame count | 1 | – | – | – |
+| T-112 | BizHawk adapter: capabilities (memory domains, buttons) | 1 | – | – | – |
 | T-113 | BizHawk adapter: memory reads | 1 | – | – | – |
 | T-114 | BizHawk adapter: screen capture | 1 | – | – | – |
 | T-115 | BizHawk adapter: button input | 1 | – | – | – |
@@ -272,6 +272,31 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Acceptance criteria:** route, framing, every message needed by the adapter interface, failure handling and a CI test approach are written down; anything not yet confirmed on a real EmuHawk is marked **[verify]** with the task that will confirm it.
 - **Test plan:** manual review against DESIGN.md §5 and §8 and CLAUDE.md §3 and §5 (loopback only, no ROM or save files on disk, no third-party script installs, no game facts).
 - **Result (2026-12-01):** done. Findings: EmuHawk's built-in Lua socket is a client, so the lab listens on 127.0.0.1 and EmuHawk dials in (`--socket_ip`/`--socket_port`); BizHawk requires length-prefixed messages; save states can stay in memory (`memorysavestate`), so nothing touches disk; reads are chunked at 4096 bytes. Eight **[verify]** items are listed for T-111 to T-118 and E-5. Review against DESIGN.md §5/§8 and CLAUDE.md §3/§5 passed. Sources (technical only): the BizHawk Lua function reference on TASVideos and two community bridge descriptions (bizhook, mcp-bizhawk).
+
+### T-111 – BizHawk adapter: connect, handshake, game id and frame count
+- **Objective:** the real `BizHawkAdapter` speaks the T-110 protocol: it listens on loopback, accepts EmuHawk's bridge, checks the handshake, and answers identity and frame-count requests. Scope note: game id and frame count moved here from T-112 because every adapter needs both from the first connection (the write log stamps frames; the contract checks identity); T-112 keeps memory domains and buttons.
+- **Scope:** `ai_goblin_gamer.adapters.bizhawk` (`BizHawkAdapter`, framing and request/reply machinery), `ai_goblin_gamer/adapters/goblin_bridge.lua` (HELLO, GAME, FRAME, BYE), a fake bridge for tests (`tests/bizhawk/fake_bridge.py`, backed by the practice game). Capabilities reported: none yet (later tasks add them one by one).
+- **Acceptance criteria:**
+  1. Listens only on a loopback address; any other host is refused at construction.
+  2. Accepts one bridge within a timeout; a missing bridge gives `AdapterError` ("EmuHawk did not connect"), not a hang.
+  3. Handshake: `HELLO goblin-bridge 1` required; wrong greeting or protocol version gives `AdapterError` and closes the connection.
+  4. Framing: every outgoing message is length-prefixed; incoming messages are accepted with or without BizHawk's length prefix; messages split across TCP reads or several in one read are handled.
+  5. Requests carry ids; `ERR` replies, wrong ids, malformed replies, silence past the timeout and a closed socket all become `AdapterError`.
+  6. `game_id` maps the reported hash to an algorithm by length and refuses unknown lengths; `current_frame` returns the reported frame.
+  7. Disconnect sends `BYE`, closes the sockets, and the adapter can listen and connect again.
+  8. Passes the T-006 contract (at its current, minimal capability level) against the fake bridge, in both framing styles.
+- **Expected changes:** `src/ai_goblin_gamer/adapters/{bizhawk.py,goblin_bridge.lua}`, `pyproject.toml` (package data), `tests/bizhawk/{fake_bridge,test_bizhawk_connect,test_bizhawk_contract}.py`.
+- **Test plan (written before the code):**
+  - Construction: loopback hosts accepted (127.0.0.1, ::1, localhost); 0.0.0.0, a LAN address and a name refused; bad port and timeouts refused.
+  - Listening: `start_listening()` returns a real port; connect without a bridge times out with `AdapterError` quickly.
+  - Handshake: good greeting connects; wrong greeting, wrong version, garbage, and the bridge closing before greeting each fail cleanly and leave the adapter disconnected.
+  - Framing (unit level on the frame reader): prefixed, unprefixed, split across reads byte by byte, two messages in one read, a prefix whose length does not match is treated as part of the text.
+  - Requests: GAME and FRAME round trip; ERR reply, mismatched id, malformed reply, silent bridge (timeout), bridge hangs up mid-session each give `AdapterError`; after a failure the Game-tab style disconnect still works.
+  - Identity: sha1, md5, crc32 digests mapped; an unknown digest length refused; system id carried through.
+  - Disconnect: BYE received by the bridge; sockets closed; reconnect to a new bridge works.
+  - Contract: `AdapterContract` passes against the fake bridge in prefixed and unprefixed modes.
+  - Lua: the script exists as package data and names every command it implements (static check; it runs only inside EmuHawk, checked on the user's PC in T-118).
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 
 ## Session log
 

@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable
+
+import pytest
+from fake_bridge import Behaviour, FakeBridge
+
+from ai_goblin_gamer.adapters.bizhawk import (
+    GREETING,
+    BizHawkAdapter,
+    FrameReader,
+    bridge_script,
+    frame_command,
+)
+from ai_goblin_gamer.core import AdapterError, Frame, InvalidValueError
+
+Pair = tuple[BizHawkAdapter, FakeBridge]
+MakePair = Callable[..., Pair]
+
+# --- construction -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost"])
+def test_loopback_hosts_accepted(host: str) -> None:
+    BizHawkAdapter(host, 0)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.5", "example.com", ""])
+def test_other_hosts_refused(host: str) -> None:
+    with pytest.raises(InvalidValueError, match="this computer"):
+        BizHawkAdapter(host, 0)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"port": -1}, {"port": 70000}, {"port": True}, {"accept_timeout": 0}, {"reply_timeout": -1}],
+)
+def test_bad_settings_refused(kwargs: dict[str, object]) -> None:
+    with pytest.raises(InvalidValueError):
+        BizHawkAdapter(**kwargs)  # type: ignore[arg-type]
+
+
+def test_start_listening_gives_real_port() -> None:
+    adapter = BizHawkAdapter(port=0)
+    port = adapter.start_listening()
+    assert 0 < port < 65536
+    assert adapter.start_listening() == port
+    adapter._close_sockets()
+
+
+def test_no_bridge_times_out_quickly() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=0.3)
+    started = time.monotonic()
+    with pytest.raises(AdapterError, match="EmuHawk did not connect"):
+        adapter.connect()
+    assert time.monotonic() - started < 3
+    assert not adapter.is_connected
+
+
+# --- framing ------------------------------------------------------------------------------
+
+
+def test_frame_command() -> None:
+    assert frame_command("1 GAME") == b"6 1 GAME"
+
+
+@pytest.mark.parametrize(
+    ("stream", "expected"),
+    [
+        (b"R1 OK 5\n", ["R1 OK 5"]),
+        (b"8 R1 OK 5\n", ["R1 OK 5"]),
+        (b"7 R1 OK 5\n", ["R1 OK 5"]),
+        (b"R1 OK\nR2 OK 9\n", ["R1 OK", "R2 OK 9"]),
+        (b"99 R1 OK 5\n", ["99 R1 OK 5"]),
+        (b"R1 OK 5\r\n", ["R1 OK 5"]),
+        (b"R1 OK", []),
+    ],
+)
+def test_frame_reader(stream: bytes, expected: list[str]) -> None:
+    reader = FrameReader()
+    reader.feed(stream)
+    got = []
+    while (message := reader.next_message()) is not None:
+        got.append(message)
+    assert got == expected
+
+
+def test_frame_reader_byte_by_byte() -> None:
+    reader = FrameReader()
+    out = []
+    for byte in b"8 R1 OK 5\nR2 OK\n":
+        reader.feed(bytes([byte]))
+        message = reader.next_message()
+        if message is not None:
+            out.append(message)
+    assert out == ["R1 OK 5", "R2 OK"]
+
+
+def test_frame_reader_rejects_binary() -> None:
+    reader = FrameReader()
+    reader.feed(b"\xff\xfe\n")
+    with pytest.raises(AdapterError):
+        reader.next_message()
+
+
+# --- handshake ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("prefixed", [True, False])
+@pytest.mark.parametrize("dribble", [True, False])
+def test_handshake_and_requests(make_pair: MakePair, prefixed: bool, dribble: bool) -> None:
+    adapter, bridge = make_pair(Behaviour(prefixed=prefixed, dribble=dribble))
+    assert adapter.is_connected
+    assert adapter.current_frame() == Frame(0)
+    game = adapter.game_id()
+    assert (game.system, game.algorithm) == ("PRACTICE", "sha1")
+    assert game.digest == bridge.game.rom_sha1()
+
+
+@pytest.mark.parametrize(
+    "behaviour",
+    [
+        Behaviour(greeting="HELLO someone-else 1"),
+        Behaviour(greeting="HELLO goblin-bridge 2"),
+        Behaviour(greeting=None),
+        Behaviour(raw_greeting=b"\x00\x01garbage\n"),
+    ],
+    ids=["wrong-greeting", "wrong-version", "hang-up", "garbage"],
+)
+def test_bad_handshake(make_pair: MakePair, behaviour: Behaviour) -> None:
+    adapter, _bridge = make_pair(behaviour, connect=False, reconnect=False)
+    with pytest.raises(AdapterError):
+        adapter.connect()
+    assert not adapter.is_connected
+
+
+def test_greeting_names_expected_version() -> None:
+    assert GREETING == "HELLO goblin-bridge 1"
+
+
+# --- request failures ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("behaviour", "message"),
+    [
+        (Behaviour(error={"FRAME"}), "core is busy"),
+        (Behaviour(wrong_id={"FRAME"}), "protocol error"),
+        (Behaviour(malformed={"FRAME"}), "protocol error"),
+        (Behaviour(silent={"FRAME"}), "stopped answering"),
+        (Behaviour(hang_up={"FRAME"}), "closed the connection"),
+    ],
+    ids=["err", "wrong-id", "malformed", "silent", "hang-up"],
+)
+def test_request_failures(make_pair: MakePair, behaviour: Behaviour, message: str) -> None:
+    adapter, _bridge = make_pair(behaviour)
+    with pytest.raises(AdapterError, match=message):
+        adapter.current_frame()
+    adapter.disconnect()
+    assert not adapter.is_connected
+
+
+@pytest.mark.parametrize(
+    ("digest", "algorithm"),
+    [("a" * 40, "sha1"), ("B" * 32, "md5"), ("0123abcd", "crc32"), ("c" * 64, "sha256")],
+)
+def test_hash_kinds(make_pair: MakePair, digest: str, algorithm: str) -> None:
+    adapter, _bridge = make_pair(Behaviour(game_hash=digest))
+    game = adapter.game_id()
+    assert game.algorithm == algorithm
+    assert game.digest == digest.lower()
+
+
+def test_unknown_hash_kind_refused(make_pair: MakePair) -> None:
+    adapter, _bridge = make_pair(Behaviour(game_hash="abc123"))
+    with pytest.raises(AdapterError, match="unknown kind"):
+        adapter.game_id()
+
+
+# --- disconnect and reconnect -------------------------------------------------------------
+
+
+def test_disconnect_sends_bye_and_reconnects(make_pair: MakePair) -> None:
+    adapter, bridge = make_pair()
+    adapter.current_frame()
+    adapter.disconnect()
+    deadline = time.monotonic() + 3
+    while not any(m.endswith(" BYE") for m in bridge.received) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert any(re.fullmatch(r"\d+ BYE", m) for m in bridge.received)
+    adapter.connect()
+    assert adapter.current_frame() == Frame(0)
+    assert bridge.sessions == 2
+
+
+# --- the Lua script -----------------------------------------------------------------------
+
+
+def test_bridge_script_ships_with_the_package() -> None:
+    script = bridge_script()
+    assert "HELLO goblin-bridge" in script
+    for command in ("GAME", "FRAME", "BYE"):
+        assert command in script
+    for forbidden in ("io.open", "os.execute", "os.remove", "savestate.save", "client.openrom"):
+        assert forbidden not in script

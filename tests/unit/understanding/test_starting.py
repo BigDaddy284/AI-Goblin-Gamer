@@ -19,7 +19,7 @@ from ai_goblin_gamer.understanding.starting import PLAY_START, reach_play
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "0000512a")
-SCREEN, POS, AIR, NOISE, WAIT, PREVIOUS = range(6)
+SCREEN, POS, AIR, NOISE, WAIT, PREVIOUS, CHOICE = range(7)
 BUTTONS = tuple(Button(n) for n in ("Left", "Right", "Jump", "Start", "Select"))
 LEFT, RIGHT, JUMP, START, SELECT = BUTTONS
 
@@ -27,10 +27,13 @@ LEFT, RIGHT, JUMP, START, SELECT = BUTTONS
 class Opening(EmulatorAdapter):
     """Opening screens, each left by a newly pressed button; then play, where three move."""
 
-    def __init__(self, screens: tuple[Button, ...], *, dead: bool = False) -> None:
+    def __init__(
+        self, screens: tuple[Button, ...], *, dead: bool = False, menu: bool = False
+    ) -> None:
         super().__init__()
         self.screens = screens
         self.dead = dead  # nothing ever responds
+        self.menu = menu  # on the first screen, Left and Right change a choice once per press
         self.ram = bytearray(8)
         self.frame = 0
         self.held: frozenset[Button] = frozenset()
@@ -66,6 +69,10 @@ class Opening(EmulatorAdapter):
             ram[WAIT] -= 1
             return
         if ram[SCREEN] < len(self.screens):
+            if self.menu and ram[SCREEN] == 0:
+                for button, step in ((LEFT, 255), (RIGHT, 1), (SELECT, 2)):
+                    if new & (1 << BUTTONS.index(button)):
+                        ram[CHOICE] = (ram[CHOICE] + step) % 256
             if new & (1 << BUTTONS.index(self.screens[ram[SCREEN]])):
                 ram[SCREEN] += 1
                 ram[WAIT] = 10  # a short fade before the next screen takes input
@@ -109,8 +116,8 @@ class Opening(EmulatorAdapter):
         self.frame = 0
 
 
-def game(*screens: Button, dead: bool = False) -> Opening:
-    adapter = Opening(screens, dead=dead)
+def game(*screens: Button, dead: bool = False, menu: bool = False) -> Opening:
+    adapter = Opening(screens, dead=dead, menu=menu)
     adapter.connect()
     return adapter
 
@@ -119,7 +126,7 @@ def test_one_opening_screen_is_left_and_play_found() -> None:
     adapter = game(START)
     start = reach_play(adapter)
     assert [(p.button, p.press) for p in start.presses] == [(START, Press.TAP)]
-    assert start.responsive_before == ("Start",)
+    assert start.responsive_before == ()  # Start acts once: holding it does no more
     assert start.responsive == ("Jump", "Left", "Right")
     assert start.found
     assert adapter.ram[SCREEN] == 1  # the game was left in play
@@ -128,7 +135,7 @@ def test_one_opening_screen_is_left_and_play_found() -> None:
     finding = start.to_finding()
     assert finding.subject == PLAY_START
     assert finding.confidence is Confidence.CONFIRMED
-    assert finding.claim.startswith("Start tapped: afterwards 3 buttons move memory")
+    assert finding.claim.startswith("Start tapped: afterwards 3 buttons steer the game")
     (evidence,) = finding.evidence
     (press,) = evidence.details["presses"]
     assert dict(press) == {
@@ -136,14 +143,14 @@ def test_one_opening_screen_is_left_and_play_found() -> None:
         "press": "tapped",
         "responsive_after": ("Jump", "Left", "Right"),
     }
-    assert tuple(evidence.details["responsive_before"]) == ("Start",)
+    assert tuple(evidence.details["responsive_before"]) == ()
 
 
 def test_two_screens_in_a_row_take_two_presses_in_order() -> None:
     adapter = game(START, SELECT)
     start = reach_play(adapter)
     assert [p.button for p in start.presses] == [START, SELECT]
-    assert start.presses[0].responsive_after == ("Select",)
+    assert start.presses[0].responsive_after == ()  # another opening screen
     assert start.responsive == ("Jump", "Left", "Right")
     assert adapter.ram[SCREEN] == 2
 
@@ -159,6 +166,17 @@ def test_presses_that_lead_nowhere_better_are_taken_back() -> None:
     assert adapter.states == {}
 
 
+def test_a_menu_whose_buttons_act_once_is_not_play() -> None:
+    # The first screen is a menu where Left and Right change a choice and Start begins:
+    # every button there acts once, so more buttons are active on the menu than in play,
+    # but none steers. Play is where holding a direction keeps moving.
+    adapter = game(START, menu=True)
+    start = reach_play(adapter)
+    assert [p.button for p in start.presses] == [START]
+    assert adapter.ram[SCREEN] == 1
+    assert start.responsive == ("Jump", "Left", "Right")
+
+
 def test_already_in_play_nothing_is_pressed() -> None:
     adapter = game()
     start = reach_play(adapter)
@@ -166,7 +184,7 @@ def test_already_in_play_nothing_is_pressed() -> None:
     assert not start.found
     assert start.responsive == ("Jump", "Left", "Right")
     assert start.reached == Frame(0)
-    assert start.describe().startswith("no press made more buttons respond; 3 already")
+    assert start.describe().startswith("no press made more buttons steer; 3 already")
     assert start.to_finding().confidence is Confidence.UNKNOWN
 
 

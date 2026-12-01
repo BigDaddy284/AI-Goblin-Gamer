@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-001 complete on branch `t-001-scaffold`, waiting for the user's approval to merge; next is T-002
-- **Last approved checkpoint:** `main` @ 9748467 (T-000)
+- **Current task:** T-002 (In progress)
+- **Last approved checkpoint:** `main` after T-001 (merged with the user's approval, 2026-12-01)
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
 
@@ -14,7 +14,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | ID | Title | Phase | Status | Tests (pass/total) | Commit |
 |---|---|---|---|---|---|
 | T-000 | Governing documents: DESIGN, CLAUDE, TASK_TRACKER, TESTING_STRATEGY, ARCHITECTURE | 0 | Done | n/a (docs only; manual review passed) | 9748467 |
-| T-001 | Python project scaffold, tooling and CI (Windows + Linux) | 1 | Done (awaiting merge) | 10/10 + gates; CI 4/4 | 83015c0 |
+| T-001 | Python project scaffold, tooling and CI (Windows + Linux) | 1 | Done (merged) | 10/10 + gates; CI 4/4 | 83015c0 |
 | T-002 | Core types and errors (Button, Frame, MemoryRegion, GameId, Capabilities) | 1 | – | – | – |
 | T-003 | Emulator adapter interface with capability checks, including memory write and a write log | 1 | – | – | – |
 | T-004 | Practice game: small deterministic game with lives, health, score, levels and an ending, values hidden from lab code | 1 | – | – | – |

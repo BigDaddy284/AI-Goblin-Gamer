@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-117 (In progress)
-- **Last approved checkpoint:** `main` after T-116
+- **Current task:** T-118 (In progress)
+- **Last approved checkpoint:** `main` after T-117
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -31,7 +31,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-114 | BizHawk adapter: screen capture | 1 | Done (merged) | 55/55 new, 532/532 total + gates; CI 4/4 (run 46701401963) | 5444403 |
 | T-115 | BizHawk adapter: button input | 1 | Done (merged) | 7/7 new, 539/539 total + gates; CI 4/4 (run 46702146541) | 6f23421 |
 | T-116 | BizHawk adapter: frame advance, speed, save states | 1 | Done (merged) | 16/16 new, 555/555 total + gates; CI 4/4 (run 46702947753) | 1cc0a5d |
-| T-117 | BizHawk adapter: memory writes | 1 | – | – | – |
+| T-117 | BizHawk adapter: memory writes | 1 | Done (merged) | 8/8 new, 563/563 total + gates; CI 4/4 (run 46704271586) | 163ba3c |
 | T-118 | BizHawk adapter: disconnect handling and real-emulator check on the user's PC | 1 | – | – | – |
 | T-201 | Per-frame recording of memory, screen and inputs | 2 | – | – | – |
 | T-202 | Memory change detection | 2 | – | – | – |
@@ -370,9 +370,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   5. In the Lua bridge, the only memory write is in the `WRITE` handler.
 - **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_write}.py`.
 - **Test plan (written before the code):** capability on and every capability now reported; RAM writable, ROM read-only; write then read back through the adapter and directly in the practice game; the write log record; a write that really changes play (more lives survive more hits, using the practice game's own test knowledge only inside the fake-bridge test); chunked write (chunk lowered) sends the right offsets; ROM write refused with nothing sent or logged; `ERR` and hang-up mid-write still logged; full contract passes with all capabilities; Lua static check that `memory.write` appears only inside `handlers.WRITE`. Gates as usual.
+- **Result (2026-12-01):** 8 new tests pass; the full contract now runs on the BizHawk adapter with every capability. Full suite 563/563. ruff, format check, mypy strict clean. CI run 46704271586 on 163ba3c green on all four jobs. No exclusions. A T-116 test that asserted writes were still missing was updated to assert all capabilities, since this task adds the last one. The writable-domain rule stays **[verify T-118]** on the user's cores.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged.

@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from practice_game import PracticeGame
+from practice_game import BUTTONS, RAM_SIZE, PracticeGame
 
 GREETING = "HELLO goblin-bridge 1"
 
@@ -30,6 +30,7 @@ class Behaviour:
     error: set[str] = field(default_factory=set)
     game_hash: str | None = None
     raw_greeting: bytes | None = None
+    caps: str | None = None
 
 
 class FakeBridge:
@@ -148,6 +149,14 @@ class FakeBridge:
     def _cmd_game(self, args: list[str]) -> str:
         digest = self.behaviour.game_hash or self.game.rom_sha1().upper()
         return f"PRACTICE {digest.lower()}"
+
+    def _cmd_caps(self, args: list[str]) -> str:
+        if self.behaviour.caps is not None:
+            return self.behaviour.caps
+        domains = [("RAM", RAM_SIZE), ("Cartridge ROM", len(self.game.rom()))]
+        domain_text = ",".join(f"{name.encode().hex()}:{size}" for name, size in domains)
+        button_text = ",".join(name.encode().hex() for name in BUTTONS)
+        return f"{domain_text};{button_text}"
 
     def _cmd_frame(self, args: list[str]) -> str:
         return str(self.game.frame)

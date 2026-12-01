@@ -299,6 +299,21 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** 65 new tests pass, including the full adapter contract against the fake bridge in both framing styles; full suite 444/444, run three times locally with no flakes. ruff, format check, mypy strict clean. CI run 46699015678 on 0eb9818 green on all four jobs. No exclusions. Fixes in the loop: the fake bridge now treats the adapter closing the socket as the end of a session (it was raising in its thread); replies start with `R<id>` so a reply can never be mistaken for BizHawk's length prefix; GUI and BizHawk fixtures merged into one `tests/conftest.py` because mypy needs unique module names. The Lua script also refuses (by static test) file, process and ROM-loading calls.
 
+### T-112 – BizHawk adapter: capabilities (memory domains, buttons)
+- **Objective:** on connect, ask the bridge what memory domains and buttons EmuHawk has, and report them as `Capabilities`.
+- **Scope:** `CAPS` command in the adapter, the Lua bridge and the fake bridge. Capability flags stay off until the task that implements each operation turns it on (T-113 onward); regions are reported read-only until T-117.
+- **Acceptance criteria:**
+  1. Domains (hex-encoded names, sizes) and buttons (hex-encoded names) are parsed from `CAPS` exactly, including names with spaces.
+  2. A malformed, empty-named, zero-sized, duplicate or otherwise invalid report fails the connect with `AdapterError` and leaves the adapter disconnected.
+  3. An emulator reporting no buttons or no domains is accepted (nothing to read or press).
+- **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_caps}.py`.
+- **Test plan (written before the code):**
+  - Parser unit tests: normal payload; names with spaces and non-ASCII; empty domain list; empty button list; both empty.
+  - Bad payloads: missing `;`, bad hex, missing size, non-numeric size, size 0, negative size, duplicate domain, duplicate button, empty name, name over 64 characters: each `AdapterError`.
+  - Through the fake bridge: connect reports the practice game's domains and buttons; a bad report fails connect cleanly; contract still passes.
+  - Lua static check: `CAPS` handled, uses `memory.getmemorydomainlist`, `memory.getmemorydomainsize`, `joypad.get`.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

@@ -17,9 +17,11 @@ from ai_goblin_gamer.core import (
     AdapterError,
     Button,
     Capabilities,
+    Capability,
     Frame,
     GameId,
     InvalidValueError,
+    MemoryRegion,
 )
 from ai_goblin_gamer.core.offline import is_local_address
 
@@ -71,6 +73,35 @@ def frame_command(text: str) -> bytes:
     return str(len(data)).encode() + b" " + data
 
 
+def _unhex(text: str) -> str:
+    try:
+        return bytes.fromhex(text).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        raise AdapterError(f"protocol error: bad hex name {text[:40]!r}") from None
+
+
+def parse_caps(payload: str, supported: frozenset[Capability] = frozenset()) -> Capabilities:
+    """Parse a CAPS reply: ``hex(domain):size,...;hex(button),...``."""
+    if payload.count(";") != 1:
+        raise AdapterError(f"protocol error: bad CAPS reply {payload[:80]!r}")
+    domain_part, button_part = payload.split(";")
+    regions = []
+    for item in filter(None, domain_part.split(",")):
+        name_hex, _, size_text = item.partition(":")
+        if not size_text.isdigit():
+            raise AdapterError(f"protocol error: bad domain entry {item[:60]!r}")
+        writable = Capability.WRITE_MEMORY in supported and "rom" not in _unhex(name_hex).lower()
+        try:
+            regions.append(MemoryRegion(_unhex(name_hex), int(size_text), writable))
+        except InvalidValueError as exc:
+            raise AdapterError(f"EmuHawk reported an invalid memory domain: {exc}") from None
+    try:
+        buttons = tuple(Button(_unhex(b)) for b in filter(None, button_part.split(",")))
+        return Capabilities(supported, tuple(regions), buttons)
+    except InvalidValueError as exc:
+        raise AdapterError(f"EmuHawk reported invalid capabilities: {exc}") from None
+
+
 class BizHawkAdapter(EmulatorAdapter):
     """Talks to EmuHawk through goblin_bridge.lua over a loopback TCP connection."""
 
@@ -98,6 +129,9 @@ class BizHawkAdapter(EmulatorAdapter):
         self._bridge: socket.socket | None = None
         self._reader = FrameReader()
         self._next_id = 0
+
+    # Capabilities implemented so far; each BizHawk task adds its own.
+    SUPPORTED: frozenset[Capability] = frozenset()
 
     # --- listening ------------------------------------------------------------------------
 
@@ -198,10 +232,10 @@ class BizHawkAdapter(EmulatorAdapter):
                     f"unexpected greeting {greeting[:60]!r}; expected {GREETING!r} "
                     "(is goblin_bridge.lua the version that came with this app?)"
                 )
+            return parse_caps(self._request("CAPS"), self.SUPPORTED)
         except Exception:
             self._close_sockets()
             raise
-        return Capabilities(frozenset())
 
     def _do_disconnect(self) -> None:
         try:

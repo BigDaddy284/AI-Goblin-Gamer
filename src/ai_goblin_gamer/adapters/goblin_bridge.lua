@@ -31,6 +31,25 @@ handlers.GAME = function(args)
   return emu.getsystemid() .. " " .. string.lower(gameinfo.getromhash())
 end
 
+local function sorted_keys(t)
+  local keys = {}
+  for k, _ in pairs(t) do keys[#keys + 1] = k end
+  table.sort(keys)
+  return keys
+end
+
+handlers.CAPS = function(args)
+  local domains = {}
+  for _, name in pairs(memory.getmemorydomainlist()) do
+    domains[#domains + 1] = tohex(name) .. ":" .. tostring(memory.getmemorydomainsize(name))
+  end
+  local buttons = {}
+  for _, name in ipairs(sorted_keys(joypad.get())) do
+    buttons[#buttons + 1] = tohex(name)
+  end
+  return table.concat(domains, ",") .. ";" .. table.concat(buttons, ",")
+end
+
 handlers.FRAME = function(args)
   return tostring(emu.framecount())
 end

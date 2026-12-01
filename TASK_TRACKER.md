@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-113 (In progress)
-- **Last approved checkpoint:** `main` after T-112
+- **Current task:** T-114 (In progress)
+- **Last approved checkpoint:** `main` after T-113
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -27,7 +27,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-110 | Spike: BizHawk Lua bridge route and message format | 1 | Done (merged) | n/a (docs only; manual review passed) | see git log |
 | T-111 | BizHawk adapter: connect, handshake, game id and frame count | 1 | Done (merged) | 65/65 new, 444/444 total + gates; CI 4/4 (run 46699015678) | 0eb9818 |
 | T-112 | BizHawk adapter: capabilities (memory domains, buttons) | 1 | Done (merged) | 22/22 new, 466/466 total + gates; CI 4/4 (run 46699750072) | b970029 |
-| T-113 | BizHawk adapter: memory reads | 1 | – | – | – |
+| T-113 | BizHawk adapter: memory reads | 1 | Done (merged) | 11/11 new, 477/477 total + gates; CI 4/4 (run 46700442107) | cfa4d47 |
 | T-114 | BizHawk adapter: screen capture | 1 | – | – | – |
 | T-115 | BizHawk adapter: button input | 1 | – | – | – |
 | T-116 | BizHawk adapter: frame advance, speed, save states | 1 | – | – | – |
@@ -325,9 +325,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   4. Range checks still happen before anything is sent (base class).
 - **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_read}.py`.
 - **Test plan (written before the code):** whole-RAM read equals the practice game's RAM; a range read in the middle; reads of a second domain; a read spanning several chunks (chunk size lowered for the test) sends the right number of `READ` commands with the right offsets and joins the bytes correctly; short reply, long reply, non-hex reply and `ERR` each give `AdapterError`; an out-of-range read sends nothing; the contract (which reads every region) passes; the Lua uses `memory.read_bytes_as_array` with the domain argument. Gates as usual.
+- **Result (2026-12-01):** 11 new tests pass; the contract now reads every region through the bridge. Full suite 477/477. ruff, format check, mypy strict clean. CI run 46700442107 on cfa4d47 green on all four jobs. No exclusions. The 4096-byte chunk limit stays **[verify T-118]** on the real EmuHawk.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged.

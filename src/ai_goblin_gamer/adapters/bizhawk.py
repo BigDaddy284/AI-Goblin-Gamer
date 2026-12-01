@@ -29,6 +29,7 @@ PROTOCOL_VERSION = 1
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
 DEFAULT_PORT = 47811
 MAX_MESSAGE = 1 << 24
+READ_CHUNK = 4096
 
 _PREFIXED = re.compile(r"(\d+) (.*)", re.DOTALL)
 _REPLY = re.compile(r"R(\d+) (OK|ERR)(?: (.*))?", re.DOTALL)
@@ -131,7 +132,8 @@ class BizHawkAdapter(EmulatorAdapter):
         self._next_id = 0
 
     # Capabilities implemented so far; each BizHawk task adds its own.
-    SUPPORTED: frozenset[Capability] = frozenset()
+    SUPPORTED: frozenset[Capability] = frozenset({Capability.READ_MEMORY})
+    read_chunk = READ_CHUNK
 
     # --- listening ------------------------------------------------------------------------
 
@@ -275,7 +277,21 @@ class BizHawkAdapter(EmulatorAdapter):
         raise self._not_yet("speed control")
 
     def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
-        raise self._not_yet("memory reads")
+        domain = region.encode("utf-8").hex()
+        parts = []
+        for offset in range(0, length, self.read_chunk):
+            size = min(self.read_chunk, length - offset)
+            reply = self._request("READ", domain, str(address + offset), str(size))
+            try:
+                chunk = bytes.fromhex(reply)
+            except ValueError:
+                raise AdapterError(
+                    f"protocol error: READ reply is not hex: {reply[:40]!r}"
+                ) from None
+            if len(chunk) != size:
+                raise AdapterError(f"EmuHawk returned {len(chunk)} bytes for a {size}-byte read")
+            parts.append(chunk)
+        return b"".join(parts)
 
     def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
         raise self._not_yet("memory writes")

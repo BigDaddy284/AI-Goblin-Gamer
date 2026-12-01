@@ -31,6 +31,7 @@ class Behaviour:
     game_hash: str | None = None
     raw_greeting: bytes | None = None
     caps: str | None = None
+    read_reply: str | None = None  # replace every READ reply with this text
 
 
 class FakeBridge:
@@ -157,6 +158,20 @@ class FakeBridge:
         domain_text = ",".join(f"{name.encode().hex()}:{size}" for name, size in domains)
         button_text = ",".join(name.encode().hex() for name in BUTTONS)
         return f"{domain_text};{button_text}"
+
+    def _domain(self, name: str) -> bytes:
+        if name == "RAM":
+            return bytes(self.game.ram)
+        if name == "Cartridge ROM":
+            return self.game.rom()
+        raise KeyError(name)
+
+    def _cmd_read(self, args: list[str]) -> str:
+        if self.behaviour.read_reply is not None:
+            return self.behaviour.read_reply
+        data = self._domain(bytes.fromhex(args[0]).decode())
+        address, length = int(args[1]), int(args[2])
+        return data[address : address + length].hex()
 
     def _cmd_frame(self, args: list[str]) -> str:
         return str(self.game.frame)

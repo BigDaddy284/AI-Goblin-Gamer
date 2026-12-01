@@ -50,6 +50,20 @@ handlers.CAPS = function(args)
   return table.concat(domains, ",") .. ";" .. table.concat(buttons, ",")
 end
 
+local function fromhex(h)
+  return (h:gsub("..", function(cc) return string.char(tonumber(cc, 16)) end))
+end
+
+handlers.READ = function(args)
+  local domain = fromhex(args[1])
+  local address = tonumber(args[2])
+  local length = tonumber(args[3])
+  local bytes = memory.read_bytes_as_array(address, length, domain)
+  local out = {}
+  for i = 1, length do out[i] = string.format("%02x", bytes[i]) end
+  return table.concat(out)
+end
+
 handlers.FRAME = function(args)
   return tostring(emu.framecount())
 end

@@ -315,6 +315,17 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** 22 new tests pass; full suite 466/466. ruff, format check, mypy strict clean. CI run 46699750072 on b970029 green on all four jobs. No exclusions. The writable-domain rule from the spike (writable unless the name contains "ROM", and only once writes are supported) is in `parse_caps` and tested now, ready for T-117.
 
+### T-113 – BizHawk adapter: memory reads
+- **Objective:** read any range of any reported memory domain through the bridge.
+- **Scope:** `READ` in the adapter, Lua bridge and fake bridge; `READ_MEMORY` turned on.
+- **Acceptance criteria:**
+  1. Reads return exactly the bytes in the domain, for any valid range, including the whole domain.
+  2. Reads larger than the chunk size (4096 bytes, spike T-110) are split into consecutive chunks and joined in order.
+  3. A reply of the wrong length or with bad hex is an `AdapterError`; an `ERR` from the bridge is an `AdapterError` with its reason.
+  4. Range checks still happen before anything is sent (base class).
+- **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_read}.py`.
+- **Test plan (written before the code):** whole-RAM read equals the practice game's RAM; a range read in the middle; reads of a second domain; a read spanning several chunks (chunk size lowered for the test) sends the right number of `READ` commands with the right offsets and joins the bytes correctly; short reply, long reply, non-hex reply and `ERR` each give `AdapterError`; an out-of-range read sends nothing; the contract (which reads every region) passes; the Lua uses `memory.read_bytes_as_array` with the domain argument. Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

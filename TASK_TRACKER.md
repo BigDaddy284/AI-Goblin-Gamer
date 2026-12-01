@@ -4,11 +4,12 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-511 (In progress); T-508 split into T-508a to T-508d and moved after T-512 (A-014). Phases 2, 3 and 4 complete. T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 4 does not depend on it.
-- **Last approved checkpoint:** `main` after T-510b
+- **Current task:** T-512a (T-512 split into T-512a to T-512e). T-508a to T-508d follow T-512 (A-014). Phases 2, 3 and 4 complete. T-119c (BizHawk fixes from the NES run) is parked at the user's request until the main build is complete.
+- **Last approved checkpoint:** `main` after T-511
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
-- **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed for T-119).
+- **Decisions waiting on the user:** none. (D-1 settled: the user tests with games they own, an N64 game first and then an NES game.)
+- **Open items:** T-119c, parked by the user ("we can fix mem fix once the main thread has a complete build"). Work in progress is saved as `/mnt/project-files/parked/t-119c-bizhawk-fixes.patch` (not committed: untested).
 
 ## Summary
 
@@ -35,6 +36,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-118 | BizHawk adapter: disconnect handling, window hookup, bridge script tested under a mock EmuHawk | 1 | Done (merged) | 32/32 new, 595/595 total + gates; CI 4/4 (run 46706365193) | 1e9d364 |
 | T-119 | BizHawk real-emulator check on the user's PC (manual; all [verify] items) | 1 | – | manual | – |
 | T-119b | Test build: a "Start EmuHawk" launcher (finds EmuHawk, passes the socket settings and the bridge script), and a bridge that waits for a game (user request) | 1 | Done (merged) | 8/8 new (3 Windows-only), 1237/1237 total + gates | 494d256 |
+| T-119c | BizHawk fixes from the NES run (test-build-3): frame advance while paused, a domain that can't be read | 1 | Parked (user request, until the main build is complete) | – | – |
 | T-201 | Per-frame recording of memory, screen and inputs | 2 | Done (merged) | 18/18 new, 613/613 total + gates; CI 4/4 (run 46707251160) | ba7198f |
 | T-202 | Memory change detection | 2 | Done (merged) | 18/18 new, 631/631 total + gates; CI 4/4 (run 46709487600) | c74b7ee |
 | T-203 | Screen change detection | 2 | Done (merged) | 11/11 new, 642/642 total + gates; CI 4/4 (run 46710580416) | a2c0494 |
@@ -72,7 +74,12 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-510 | Thinking ahead with save states (never writes, never part of the run) | 5 | Done (merged) | 24/24 new, 1227/1227 total + gates; CI 4/4 (run 46741981055) | 035bb29 |
 | T-510b | The "no thinking ahead" rule: a challenge can turn thinking ahead off, and the referee checks it | 5 | Done (merged) | 5/5 new, 1232/1232 total + gates; CI 4/4 (run 46742875843) | 3885117 |
 | T-511 | The player AI: practising and attempting challenges | 5 | Done (merged) | 17/17 new, 1254/1254 total + gates | 7dd11d8 |
-| T-512 | First working demonstration on the practice game (DESIGN.md §10) | 5 | – | – | – |
+| T-512 | First working demonstration on the practice game (DESIGN.md §10) | 5 | Split into T-512a to T-512e | – | – |
+| T-512a | Start mapping from play: the lab finds the button that leaves the opening screen and maps from a moment where the direction buttons move memory | 5 | – | – | – |
+| T-512b | Name health, lives and position on the practice game, with evidence (drive a value to its lowest to see what running out costs) | 5 | – | – | – |
+| T-512c | Infinite-lives cheat from the named lives value: tested, then used to reach a part of the game not reached before | 5 | – | – | – |
+| T-512d | The counted challenge on the practice game: finish level 1 with no life lost and no cheats, replay-proven; the same run fails with a cheat on | 5 | – | – | – |
+| T-512e | `demonstrate()`: DESIGN.md §10 steps 1 to 7 in order with a plain-words report, and a command to run it on a real game | 5 | – | – | – |
 | T-508a | Game setup rule: settings found in memory (difficulty, character, mode), fixed at the start and never changing (A-014: after T-512) | 5 | – | – | – |
 | T-508b | Only certain hits allowed: what the opponent was doing when health went down (A-014) | 5 | – | – | – |
 | T-508c | Do it a particular way: a measured value tracked and reported as a score (A-014) | 5 | – | – | – |
@@ -876,6 +883,15 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** fake bridge with a late greeting connects; a never-greeting bridge gives the "didn't start" error; the real Lua script under the mock EmuHawk with no game open waits, then connects when one opens; three Windows-only launcher tests (dropped EmuHawk, remembered EmuHawk with a dropped game, asking when the remembered one is gone). The launcher tests are skipped on Linux because they run a batch file; they run on both Windows CI jobs.
 - **Result (2026-12-01):** built as planned; 1235/1235 on Python 3.11 and 3.13 locally (the 3 launcher tests skipped on Linux, as planned), ruff, format and mypy strict clean on both. T-511 work is parked in a git stash and resumes next.
 - **Follow-up from the first real run (2026-12-01):** the user's report (EmuHawk 2.11.1 x64, N64 core) stopped before any check with "EmuHawk stopped answering (timed out)". Cause, from BizHawk 2.11.1's source: EmuHawk connects once, at startup; the test-build-1 adapter then waited only 5 seconds for the script's greeting. Already fixed above (the greeting now gets the full wait). The `comm.socketServer*` calls are unchanged in 2.11.1. Two more fixes found while checking that version: the bridge learned the buttons before a game was open (empty with `--lua=`), and it reported analog controls (numbers in `joypad.get()`) as buttons; and the check re-read read-only domains for every comparison, which on a large cartridge would take a very long time. Added tests: the script learns the buttons once the game opens and they work; analog controls are not buttons; read-only domains are read once. HOW_TO_TEST.txt: start the check before EmuHawk, what the Lua Console should show, the check can take 10+ minutes on bigger consoles.
+
+### T-119c – BizHawk fixes from the NES run (parked)
+- **What the user's second report showed (test-build-3, EmuHawk 2.11.1, NES):** connecting, domains and buttons all passed. Reading one domain in full failed inside `memory.read_bytes_as_array` with a .NET exception (the bridge caught it and replied with an error, as designed). The next frame advance then timed out and the link was dropped.
+- **Cause of the time-out, from BizHawk 2.11.1's source:** EmuHawk runs frames only while unpaused, and a script waiting in `emu.frameadvance()` is woken only after a frame runs (`LuaConsole.UpdateAfter` → `ResumeScripts(true)`). The bridge pauses EmuHawk and then calls `emu.frameadvance()`, so it waits for ever. This settles [verify T-116] the wrong way: the bridge must unpause for exactly the frames asked for and pause straight after the last one (from the post-frame wake-up, before EmuHawk decides whether to run another).
+- **Planned fix (in the parked patch, untested):** `ADVANCE` unpauses, advances until `emu.framecount()` reaches the target, and pauses again; `CAPS` offers only domains whose first and last bytes can be read and names the rest in an optional third part; the adapter says which domain and address a failed read was at; the check reads each domain separately, names any that fail and leaves them out of later checks. Still to do: the mock EmuHawk must refuse `emu.frameadvance()` while paused (so the test suite would have caught this), tests for each change, then a new test build.
+- **Status:** parked at the user's request until the main build is complete.
+
+### T-512 split (2026-12-01)
+A spike on the practice game (seed 13) showed what the first demonstration still lacks: mapping from power-on sees the opening screen's zeros, so the lives value was taken for a progress value (0 on the opening screen, then 3); and even when mapping started in play, no "running out of X costs Y" relationship was seen within the default play length, so health and lives were not named. Each gap gets its own task (T-512a to T-512e above); full plans are written before each starts.
 
 ## Session log
 

@@ -138,6 +138,26 @@ def test_bad_handshake(make_pair: MakePair, behaviour: Behaviour) -> None:
     assert not adapter.is_connected
 
 
+def test_a_late_greeting_still_connects(make_pair: MakePair) -> None:
+    # EmuHawk dials in at start; the script greets once the person has opened a game.
+    adapter, _bridge = make_pair(Behaviour(greeting_delay=1.2))  # longer than a reply wait
+    assert adapter.is_connected
+    assert adapter.current_frame() == Frame(0)
+
+
+def test_a_script_that_never_greets_is_reported() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=0.5, reply_timeout=0.2)
+    bridge = FakeBridge(adapter.start_listening(), Behaviour(greeting_delay=30), reconnect=False)
+    bridge.start()
+    try:
+        with pytest.raises(AdapterError, match=r"goblin_bridge\.lua didn't start"):
+            adapter.connect()
+        assert not adapter.is_connected
+    finally:
+        adapter.close()
+        bridge.stop()
+
+
 def test_greeting_names_expected_version() -> None:
     assert GREETING == "HELLO goblin-bridge 1"
 

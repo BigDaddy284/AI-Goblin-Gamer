@@ -1,6 +1,7 @@
 -- goblin_bridge.lua: connects EmuHawk to AI Goblin Gamer (protocol: docs/bizhawk_bridge.md).
 -- Load it in EmuHawk's Lua Console after starting EmuHawk with
 --   --socket_ip=127.0.0.1 --socket_port=<the port shown in AI Goblin Gamer>
+-- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
 local PROTOCOL = 1
@@ -185,6 +186,11 @@ local function handle(message)
   for i = 3, #parts do args[#args + 1] = parts[i] end
   local ok, result = pcall(handler, args)
   if ok then reply_ok(id, result) else reply_err(id, result) end
+end
+
+-- Started with EmuHawk (--lua=) before a game is open, wait for the person to open one.
+while emu.getsystemid() == "NULL" do
+  emu.yield()
 end
 
 client.pause()

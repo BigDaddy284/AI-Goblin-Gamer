@@ -31,6 +31,7 @@ class MockEmuHawk:
         self.speed = 100
         self.states: dict[str, bytes] = {}
         self.saved = 0
+        self.system = "PRACTICE"  # "NULL" until a game is open, as in EmuHawk
         self.errors: list[str] = []
         self.sessions = 0
         self._sock: socket.socket | None = None
@@ -156,7 +157,7 @@ class MockEmuHawk:
                 "socketServerScreenShot": self._screenshot,
             },
             "emu": {
-                "getsystemid": lambda: "PRACTICE",
+                "getsystemid": lambda: self.system,
                 "framecount": lambda: self.game.frame,
                 "frameadvance": frameadvance,
                 "yield": lambda: time.sleep(0.001),

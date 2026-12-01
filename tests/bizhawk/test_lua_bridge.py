@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 import struct
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 
@@ -105,6 +106,24 @@ def test_drop_removes_the_state_in_emuhawk(lua_pair: Callable[..., Pair]) -> Non
     assert adapter.current_frame() == Frame(0)
     with pytest.raises(AdapterError, match="no such state"):
         adapter._request("DROP", dropped.id.encode().hex())
+
+
+def test_started_before_a_game_the_bridge_waits_for_one() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=0.3)
+    emuhawk = MockEmuHawk(adapter.start_listening())
+    emuhawk.system = "NULL"  # EmuHawk started with --lua= and no game open yet
+    emuhawk.start()
+    try:
+        timer = threading.Timer(1.0, lambda: setattr(emuhawk, "system", "PRACTICE"))
+        timer.start()
+        started = time.monotonic()
+        adapter.connect()
+        assert time.monotonic() - started >= 0.9  # it only greeted once a game was open
+        assert adapter.game_id().system == "PRACTICE"
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
 
 
 def test_power_on_reboots_the_core(lua_pair: Callable[..., Pair]) -> None:

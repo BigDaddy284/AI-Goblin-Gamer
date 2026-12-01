@@ -155,6 +155,7 @@ class Capability(Enum):
     FRAME_ADVANCE = "advance frames"
     SPEED = "control speed"
     SAVE_STATES = "save and load states"
+    POWER_ON = "power on (restart) the game"
 
 
 @dataclass(frozen=True, slots=True)

@@ -50,6 +50,7 @@ class FakeBridge:
     ) -> None:
         self.port = port
         self.behaviour = behaviour or Behaviour()
+        self.seed = seed
         self.game = PracticeGame(seed)
         self.reconnect = reconnect
         self.received: list[str] = []
@@ -233,6 +234,10 @@ class FakeBridge:
         address, data = int(args[1]), bytes.fromhex(args[2])
         self.game.ram[address : address + len(data)] = data
         return ""
+
+    def _cmd_poweron(self, args: list[str]) -> str:
+        self.game = PracticeGame(self.seed)
+        return str(self.game.frame)
 
     def _cmd_frame(self, args: list[str]) -> str:
         return str(self.game.frame)

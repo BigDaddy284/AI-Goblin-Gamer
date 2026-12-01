@@ -235,3 +235,38 @@ class AdapterContract(ABC):
             assert adapter.current_frame().number == start + ADVANCE
 
         self.check(adapter, Capability.FRAME_ADVANCE, behaviour)
+
+    # --- power-on (T-501) -----------------------------------------------------------------
+
+    def test_power_on_gives_a_clean_start(self, adapter: EmulatorAdapter) -> None:
+        caps = adapter.capabilities
+
+        def behaviour() -> None:
+            assert not adapter.history.clean_start  # unknown past before connecting
+            before = adapter.save_state() if caps.supports(Capability.SAVE_STATES) else None
+            writable = [r for r in caps.regions if r.writable]
+            if caps.supports(Capability.WRITE_MEMORY) and writable:
+                value = adapter.read_memory(writable[0].name, 0, 1)
+                adapter.write_memory(writable[0].name, 0, value, source="contract")
+                if before is not None:
+                    before = adapter.save_state()  # a state with a write in its past
+            adapter.power_on()
+            assert adapter.history.clean_start
+            assert adapter.history.writes == ()
+            frame = adapter.current_frame()
+            memory = snapshot_memory(adapter) if caps.supports(Capability.READ_MEMORY) else {}
+            if caps.supports(Capability.FRAME_ADVANCE):
+                adapter.advance_frames(ADVANCE)
+            adapter.power_on()  # repeatable: the same start every time
+            assert adapter.current_frame() == frame
+            if memory:
+                assert snapshot_memory(adapter) == memory
+            if before is not None:
+                after = adapter.save_state()
+                assert adapter.state_history(after).clean_start
+                adapter.load_state(before)
+                assert not adapter.history.clean_start
+                adapter.load_state(after)
+                assert adapter.history.clean_start
+
+        self.check(adapter, Capability.POWER_ON, behaviour)

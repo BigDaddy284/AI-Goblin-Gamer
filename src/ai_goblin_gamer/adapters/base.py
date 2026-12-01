@@ -96,9 +96,9 @@ class History:
 
     ``writes`` are the memory writes made on the way to this state: on the live timeline since
     the adapter connected, carried into a save state when it is saved, and brought back when
-    it is loaded. ``from_power_on`` says the timeline starts at a power-on the lab performed;
-    a state the game was already in when the lab connected has an unknown past, so it is
-    False until power-on exists (E-5).
+    it is loaded. ``from_power_on`` says the timeline starts at a power-on the lab performed
+    (``EmulatorAdapter.power_on``); a state the game was already in when the lab connected
+    has an unknown past, so it is False there.
     """
 
     from_power_on: bool
@@ -373,6 +373,22 @@ class EmulatorAdapter(ABC):
             raise
         self._history = target
 
+    # --- power-on -------------------------------------------------------------------------
+
+    def power_on(self) -> None:
+        """Restart the game with the emulator's own reset: a clean start (DESIGN.md §3.5).
+
+        Frame hooks keep running; anything they write afterwards is logged as always.
+        """
+        self._require(Capability.POWER_ON)
+        try:
+            self._call(self._do_power_on)
+        except BaseException:
+            # The game may or may not have restarted: its past is unknown.
+            self._history = History(from_power_on=False, writes=self._history.writes)
+            raise
+        self._history = History(from_power_on=True)
+
     # --- backend --------------------------------------------------------------------------
 
     @staticmethod
@@ -420,3 +436,7 @@ class EmulatorAdapter(ABC):
 
     @abstractmethod
     def _do_load_state(self, handle: StateHandle) -> None: ...
+
+    def _do_power_on(self) -> None:
+        """Restart the game. Adapters that report ``POWER_ON`` must override this."""
+        raise AdapterError("this adapter reports power-on but doesn't implement it")

@@ -53,6 +53,11 @@ class _WritesNothing(PracticeAdapter):
         pass
 
 
+class _PowerOnDoesNothing(PracticeAdapter):
+    def _do_power_on(self) -> None:
+        pass
+
+
 class _Broken(AdapterContract):
     def __init__(self, factory: type[PracticeAdapter]) -> None:
         self.factory = factory
@@ -67,6 +72,7 @@ class _Broken(AdapterContract):
         (_SkipsFrames, "test_advance_frames_moves_exactly"),
         (_ForgetfulStates, "test_save_and_load_restore"),
         (_WritesNothing, "test_write_reads_back_and_is_logged"),
+        (_PowerOnDoesNothing, "test_power_on_gives_a_clean_start"),
     ],
 )
 def test_contract_catches_broken_adapters(factory: type[PracticeAdapter], check: str) -> None:

@@ -93,6 +93,17 @@ def test_write_and_states(lua_pair: Callable[..., Pair]) -> None:
     assert emuhawk.calls.count("memory.write_bytes_as_array") == 1
 
 
+def test_power_on_reboots_the_core(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    adapter.advance_frames(4)
+    adapter.write_memory("RAM", 5, b"\x77", source="cheat-1")
+    adapter.power_on()
+    assert emuhawk.calls.count("client.reboot_core") == 1
+    assert adapter.current_frame() == Frame(0)
+    assert adapter.read_memory("RAM", 0, 16) == bytes(PracticeGame(0).ram[:16])
+    assert adapter.history.clean_start
+
+
 def test_unknown_command_and_button_are_errors(lua_pair: Callable[..., Pair]) -> None:
     adapter, _ = lua_pair()
     with pytest.raises(AdapterError, match="unknown command"):

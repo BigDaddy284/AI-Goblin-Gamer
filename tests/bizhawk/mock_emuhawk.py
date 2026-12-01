@@ -22,6 +22,7 @@ from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, Practi
 class MockEmuHawk:
     def __init__(self, port: int, *, seed: int = 0, reconnect: bool = True) -> None:
         self.port = port
+        self.seed = seed
         self.game = PracticeGame(seed)
         self.reconnect = reconnect
         self.calls: list[str] = []
@@ -142,6 +143,9 @@ class MockEmuHawk:
         def set_speed(percent: int) -> None:
             self.speed = int(percent)
 
+        def reboot_core() -> None:
+            self.game = PracticeGame(self.seed)
+
         api: dict[str, dict[str, Callable[..., Any]]] = {
             "comm": {
                 "socketServerSend": self._send,
@@ -170,6 +174,7 @@ class MockEmuHawk:
                 "pause": set_paused(True),
                 "unpause": set_paused(False),
                 "speedmode": set_speed,
+                "reboot_core": reboot_core,
             },
             "memorysavestate": {
                 "savecorestate": save,

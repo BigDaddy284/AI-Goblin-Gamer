@@ -36,6 +36,7 @@ OPERATIONS = (
     "set_buttons",
     "save_state",
     "load_state",
+    "power_on",
 )
 
 FaultKind = Literal["raise", "short_read", "bad_screen"]
@@ -62,6 +63,7 @@ class PracticeAdapter(EmulatorAdapter):
             isinstance(c, Capability) for c in capabilities
         ):
             raise InvalidValueError("capabilities must be a frozenset of Capability")
+        self._seed = seed
         self._game = PracticeGame(seed)
         self._supported = capabilities
         self._held: tuple[str, ...] = ()
@@ -172,6 +174,10 @@ class PracticeAdapter(EmulatorAdapter):
         if snapshot is None:
             raise InvalidValueError(f"no save state {handle.id!r} in this emulator")
         self._game.restore(snapshot)
+
+    def _do_power_on(self) -> None:
+        self._fault("power_on")
+        self._game = PracticeGame(self._seed)
 
 
 __all__ = ["OPERATIONS", "REGION", "SYSTEM", "EmulatorCrashedError", "PracticeAdapter"]

@@ -169,6 +169,7 @@ class BizHawkAdapter(EmulatorAdapter):
             Capability.SPEED,
             Capability.SAVE_STATES,
             Capability.WRITE_MEMORY,
+            Capability.POWER_ON,
         }
     )
     write_chunk = READ_CHUNK
@@ -412,3 +413,8 @@ class BizHawkAdapter(EmulatorAdapter):
         if handle.id not in self._states:
             raise InvalidValueError(f"no save state {handle.id!r} in this EmuHawk session")
         self._request("LOAD", handle.id.encode("utf-8").hex())
+
+    def _do_power_on(self) -> None:
+        reply = self._request("POWERON")
+        if not reply.isdigit():
+            raise AdapterError(f"protocol error: bad POWERON reply {reply[:40]!r}")

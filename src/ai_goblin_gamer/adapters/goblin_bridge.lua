@@ -133,6 +133,12 @@ handlers.LOAD = function(args)
   return ""
 end
 
+-- Power-on: the emulator's own reset of the game. Nothing on disk is touched.
+handlers.POWERON = function(args)
+  client.reboot_core()
+  return tostring(emu.framecount())
+end
+
 local function drop_states()
   for id, _ in pairs(states) do memorysavestate.removestate(id) end
   states = {}

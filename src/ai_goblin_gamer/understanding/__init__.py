@@ -2,6 +2,7 @@
 
 from ai_goblin_gamer.understanding.candidates import Candidate, CandidateKind, find_candidates
 from ai_goblin_gamer.understanding.controls import ControlEffect, Press, learn_controls
+from ai_goblin_gamer.understanding.ending import EndingLook, EndingOutcome, look_for_ending
 from ai_goblin_gamer.understanding.events import (
     Change,
     EventKind,
@@ -19,9 +20,11 @@ from ai_goblin_gamer.understanding.findings import (
     allowed_confidence,
 )
 from ai_goblin_gamer.understanding.finish import (
+    END_OF_GAME,
     END_OF_LEVEL,
     Progress,
     Rise,
+    end_of_game_not_seen,
     end_of_level,
     end_of_level_not_found,
     find_progress,
@@ -46,12 +49,15 @@ from ai_goblin_gamer.understanding.relationships import (
 )
 
 __all__ = [
+    "END_OF_GAME",
     "END_OF_LEVEL",
     "Candidate",
     "CandidateKind",
     "Change",
     "Confidence",
     "ControlEffect",
+    "EndingLook",
+    "EndingOutcome",
     "EventKind",
     "Evidence",
     "EvidenceKind",
@@ -69,6 +75,7 @@ __all__ = [
     "Verdict",
     "allowed_confidence",
     "candidate_series",
+    "end_of_game_not_seen",
     "end_of_level",
     "end_of_level_not_found",
     "evidence_from_record",
@@ -81,5 +88,6 @@ __all__ = [
     "finding_to_record",
     "lab_inputs",
     "learn_controls",
+    "look_for_ending",
     "map_game",
 ]

@@ -203,3 +203,21 @@ def end_of_level_not_found(frames: int) -> Finding:
     return Finding(
         END_OF_LEVEL, "not found yet: no level was seen to end", Confidence.UNKNOWN, (search,)
     )
+
+
+END_OF_GAME = "finish: end of game"
+
+
+def end_of_game_not_seen() -> Finding:
+    """The honest answer until the lab gets there (DESIGN.md §11)."""
+    search = Evidence(
+        EvidenceKind.RECORDING,
+        "the lab learns the end of the game only by getting there, and hasn't yet",
+        supports=False,
+    )
+    return Finding(
+        END_OF_GAME,
+        "not seen yet: the game's ending hasn't been reached",
+        Confidence.UNKNOWN,
+        (search,),
+    )

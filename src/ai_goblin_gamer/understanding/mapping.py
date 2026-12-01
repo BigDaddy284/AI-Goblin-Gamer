@@ -20,8 +20,10 @@ from ai_goblin_gamer.understanding.controls import ControlEffect, learn_controls
 from ai_goblin_gamer.understanding.events import EventKind, find_events
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
 from ai_goblin_gamer.understanding.finish import (
+    END_OF_GAME,
     END_OF_LEVEL,
     Progress,
+    end_of_game_not_seen,
     end_of_level,
     end_of_level_not_found,
     find_progress,
@@ -186,7 +188,7 @@ def _session(
     for finding in _findings(report, settings):
         held = notebook.get(finding.subject)
         if (
-            finding.subject == END_OF_LEVEL
+            finding.subject in (END_OF_LEVEL, END_OF_GAME)
             and finding.confidence is Confidence.UNKNOWN
             and held is not None
             and held.confidence > Confidence.UNKNOWN
@@ -235,4 +237,5 @@ def _findings(report: MappingReport, settings: MappingSettings) -> list[Finding]
     findings += [p.to_finding() for p in report.progress]
     level = end_of_level(report.progress)
     findings.append(level if level is not None else end_of_level_not_found(frames))
+    findings.append(end_of_game_not_seen())  # only an ending look (T-408) can see it
     return findings

@@ -217,7 +217,9 @@ def test_earlier_writes_mark_everything_found_with_cheats(practice: PracticeAdap
     notebook = Notebook(practice.game_id())
     report = map_game(practice, notebook, QUICK)
     assert report.with_cheats
-    assert all(f.found_with_cheats for f in notebook)
+    # "Not found" findings have no supporting evidence, so "found with cheats" is about the
+    # rest; every piece of evidence of every finding is marked either way.
+    assert all(f.found_with_cheats for f in notebook if f.confidence > Confidence.UNKNOWN)
     assert all(e.with_cheats for f in notebook for e in f.evidence)
 
 

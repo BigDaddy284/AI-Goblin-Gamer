@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
 
+from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.ui.game_view import GameView
 
 WINDOW_TITLE = "AI Goblin Gamer"
 CHEATS_BANNER_TEXT = "CHEATS ARE ON"
@@ -37,7 +42,7 @@ def _placeholder(text: str) -> QWidget:
 class MainWindow(QMainWindow):
     """The app's main window. Shows what the lab does; never offers game controls."""
 
-    def __init__(self) -> None:
+    def __init__(self, adapter_factory: Callable[[], EmulatorAdapter] | None = None) -> None:
         super().__init__()
         self.setWindowTitle(WINDOW_TITLE)
         self.resize(1100, 720)
@@ -52,8 +57,10 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.tabs.setObjectName("mainTabs")
+        self.game_view = GameView(adapter_factory, on_status=self.statusBar().showMessage)
         for name, text in TABS:
-            self.tabs.addTab(_placeholder(text), name)
+            page = self.game_view if name == "Game" else _placeholder(text)
+            self.tabs.addTab(page, name)
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -62,7 +69,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.tabs)
         self.setCentralWidget(central)
 
-        self.statusBar().showMessage("Not connected")
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
+        if self.game_view.adapter is not None:
+            self.game_view.disconnect_emulator()
+        super().closeEvent(event)
 
     def set_cheats_active(self, active: bool) -> None:
         """Show or hide the unmissable cheats banner."""

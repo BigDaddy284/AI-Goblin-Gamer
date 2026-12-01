@@ -24,7 +24,7 @@ def test_tabs_in_design_order(window: MainWindow) -> None:
 
 
 def test_placeholders_are_plain_language(window: MainWindow) -> None:
-    for index in range(window.tabs.count()):
+    for index in range(1, window.tabs.count()):  # Game (0) is the live view, tested separately
         page = window.tabs.widget(index)
         assert page is not None
         label = page.findChild(QLabel, "placeholder")
@@ -57,11 +57,11 @@ def test_cheats_banner_rejects_non_bool(window: MainWindow, value: object) -> No
 
 
 def test_no_game_controls(window: MainWindow) -> None:
-    # Tab bar scroll arrows are Qt's own; anything else would be a control we added.
+    # Tab bar scroll arrows are Qt's own; Connect and Disconnect are not game controls.
     ours = [
         b for b in window.findChildren(QAbstractButton) if b.parent() is not window.tabs.tabBar()
     ]
-    assert ours == []
+    assert sorted(b.text() for b in ours) == ["Connect", "Disconnect"]
 
 
 def test_cli_opens_window_headless() -> None:

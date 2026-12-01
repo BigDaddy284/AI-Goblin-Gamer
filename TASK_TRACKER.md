@@ -241,6 +241,30 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** 11 new tests pass (the offline scan gained six forbidden modules within an existing test); full suite 368/368. ruff, format check, mypy strict clean. CI run 46696650485 on b7e7eda green on all four jobs; Linux CI now installs Qt's system libraries and all jobs run Qt offscreen. No exclusions. Manual visual check of the real window on Windows is deferred to the T-118 session on the user's PC (recorded there), since this environment has no display.
 
+### T-009 – Live game screen and connect / disconnect in the window
+- **Objective:** the Game tab connects to an emulator through an adapter, shows the live game screen, and handles connection failures and a vanished emulator gracefully.
+- **Scope:** `ai_goblin_gamer.ui.game_view.GameView` (screen, Connect and Disconnect, plain-language status), `MainWindow(adapter_factory=...)`, `ScreenImage` to `QImage` conversion. **Out of scope:** choosing or launching an emulator (the BizHawk adapter arrives in T-111; until then the real app has no adapter and says so), show-mode overlays (E-6). No game controls (CLAUDE.md §6): Connect and Disconnect are the only buttons.
+- **Acceptance criteria:**
+  1. Without an adapter, Connect is disabled and the tab says no emulator connection is available yet.
+  2. Connect connects, shows the game's identity, lists in plain words what this emulator can't do, and starts refreshing the screen; Disconnect stops refreshing, clears the screen and returns to "Not connected".
+  3. The screen shown matches the adapter's screen pixel for pixel (before scaling) and updates as the game moves.
+  4. An emulator without screen capture is handled with a plain message instead of a picture.
+  5. A failed connect leaves the app disconnected with a plain message; an emulator that stops responding during refresh is disconnected cleanly with "Lost connection" and the reason.
+  6. The window still has no game controls.
+- **Expected changes:** `src/ai_goblin_gamer/ui/{game_view,main_window,app}.py`, `tests/gui/{conftest,test_main_window,test_game_view}.py`.
+- **Test plan (written before the code):**
+  - Conversion: a `ScreenImage` with known pixels becomes a `QImage` of the same size whose pixels match at several positions.
+  - No adapter: Connect disabled, Disconnect disabled, explanatory text.
+  - Connect (practice adapter): status shows connected and the game identity; Connect disabled, Disconnect enabled; refresh timer running; displayed image equals the adapter's screen.
+  - Live update: after the game advances, a refresh shows the new screen (differs from before).
+  - Missing capabilities: an adapter without write memory shows "can't write memory" in the info text; a full adapter shows none.
+  - No screen capability: plain message, no image, no error.
+  - Connect failure: status "Couldn't connect" with the reason; still disconnected; Connect still enabled.
+  - Emulator crash during refresh: status "Lost connection"; adapter disconnected; timer stopped; buttons reset.
+  - Disconnect: image cleared, "Not connected", timer stopped.
+  - Window: only the Connect and Disconnect buttons exist.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

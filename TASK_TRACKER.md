@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-005 (In progress)
-- **Last approved checkpoint:** `main` after T-004
+- **Current task:** T-006 (Ready)
+- **Last approved checkpoint:** `main` after T-005
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -19,7 +19,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-002 | Core types and errors (Button, Frame, MemoryRegion, GameId, Capabilities) | 1 | Done (merged) | 118/118 new, 128/128 total + gates; CI 4/4 | 4c95cc4 |
 | T-003 | Emulator adapter interface with capability checks, including memory write and a write log | 1 | Done (merged) | 96/96 new, 224/224 total + gates; CI 4/4 | c305565 |
 | T-004 | Practice game: small deterministic game with lives, health, score, levels and an ending, values hidden from lab code | 1 | Done (merged) | 37/37 new, 261/261 total + gates; CI 4/4 | 10734ce |
-| T-005 | Practice-game adapter implementing the full interface, with fault injection | 1 | – | – | – |
+| T-005 | Practice-game adapter implementing the full interface, with fault injection | 1 | Done (merged) | 31/31 new, 292/292 total + gates; CI 4/4 | ecde84d |
 | T-006 | Adapter contract test suite, reused by every real adapter | 1 | – | – | – |
 | T-007 | Offline guard: the lab connects only to the local emulator, proven by a test | 1 | – | – | – |
 | T-008 | Main window shell: Game, Map, Cheats, Challenges, Notebook placeholders | 1 | – | – | – |
@@ -170,9 +170,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Faults: raise once then recover; raise twice then recover; always; short read gives `AdapterError`; malformed screen gives `AdapterError`; a failing write is still in the write log; crash makes every later operation raise `AdapterError`; disconnect still works after a crash; unknown operation and bad counts rejected.
   - Isolation: scan for `practice_game` and `practice_adapter` in the lab finds nothing.
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+- **Result (2026-12-01):** 31 new tests pass; full suite 292/292. ruff, format check, mypy strict clean. CI run 46694493628 on ecde84d green on all four jobs. No exclusions. Fixed in the loop: the "bad screen" fault first returned a smaller but valid image, which the interface cannot tell apart from a real screen; it now returns raw bytes, which the base class rejects. A held-buttons test was rewritten to compare against a frame-by-frame reference run.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged.

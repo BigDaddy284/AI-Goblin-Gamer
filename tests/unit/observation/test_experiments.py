@@ -8,6 +8,7 @@ from ai_goblin_gamer.core import (
     Button,
     Capability,
     CapabilityError,
+    Frame,
     InvalidValueError,
     NotConnectedError,
 )
@@ -83,6 +84,24 @@ def test_explicit_start_handle(adapter: PracticeAdapter) -> None:
     experiment = Experiment(adapter, start=handle)
     assert experiment.start == handle
     assert experiment.run([[]] * 2).start.frame == frame
+
+
+def test_close_lets_go_of_its_own_start_state_only(adapter: PracticeAdapter) -> None:
+    frame = adapter.current_frame()
+    experiment = Experiment(adapter, keep=False)
+    experiment.run([[]] * 5)
+    experiment.close()
+    assert adapter.current_frame() == frame  # put back at the start
+    with pytest.raises(InvalidValueError):
+        adapter.load_state(experiment.start)  # and the state it made is gone
+    adapter.advance_frames(3)
+    experiment.close()  # closing again does nothing more
+    assert adapter.current_frame() == Frame(frame.number + 3)
+    given = adapter.save_state()
+    borrowed = Experiment(adapter, start=given)
+    borrowed.run([[]] * 3)
+    borrowed.close()
+    adapter.load_state(given)  # the caller's state is still theirs
 
 
 def test_regions_and_screen_options(adapter: PracticeAdapter) -> None:

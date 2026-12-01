@@ -166,9 +166,9 @@ def learn_controls(
         effects = _try_buttons(experiment, chosen, frames, repeats)
     except BaseException:
         with contextlib.suppress(GoblinError):
-            experiment.restore()
+            experiment.close()
         raise
-    experiment.restore()
+    experiment.close()  # its start state is let go: only the game's moment is put back
     return effects
 
 

@@ -75,7 +75,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-510b | The "no thinking ahead" rule: a challenge can turn thinking ahead off, and the referee checks it | 5 | Done (merged) | 5/5 new, 1232/1232 total + gates; CI 4/4 (run 46742875843) | 3885117 |
 | T-511 | The player AI: practising and attempting challenges | 5 | Done (merged) | 17/17 new, 1254/1254 total + gates | 7dd11d8 |
 | T-512 | First working demonstration on the practice game (DESIGN.md §10) | 5 | Split into T-512a to T-512e | – | – |
-| T-512a | Start mapping from play: the lab finds the button that leaves the opening screen and maps from a moment where the direction buttons move memory | 5 | – | – | – |
+| T-512a | Start mapping from play: the lab finds the button that leaves the opening screen and maps from a moment where the direction buttons move memory | 5 | Done (pending CI) | 14/14 new, 1268/1268 total + gates | – |
 | T-512b | Name health, lives and position on the practice game, with evidence (drive a value to its lowest to see what running out costs) | 5 | – | – | – |
 | T-512c | Infinite-lives cheat from the named lives value: tested, then used to reach a part of the game not reached before | 5 | – | – | – |
 | T-512d | The counted challenge on the practice game: finish level 1 with no life lost and no cheats, replay-proven; the same run fails with a cheat on | 5 | – | – | – |
@@ -892,6 +892,21 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ### T-512 split (2026-12-01)
 A spike on the practice game (seed 13) showed what the first demonstration still lacks: mapping from power-on sees the opening screen's zeros, so the lives value was taken for a progress value (0 on the opening screen, then 3); and even when mapping started in play, no "running out of X costs Y" relationship was seen within the default play length, so health and lives were not named. Each gap gets its own task (T-512a to T-512e above); full plans are written before each starts.
+
+### T-512a – Start mapping from play
+- **Objective:** DESIGN.md §10 step 2 needs the lab to map lives and health while the game is being played. Mapping from power-on mixes in the opening screen, where values sit at zero before play sets them, and the T-512 spike showed the lives value mistaken for progress because of it. The lab must find, by itself, how to get from power-on into play.
+- **Scope:** `ai_goblin_gamer.understanding.starting`: `reach_play(adapter, *, frames, settle, steps)` returns a `PlayStart` (the presses made, the buttons that move memory before and after, the frame reached) and leaves the game at that moment; `PlayStart.to_finding()` gives a finding "how play starts" with the experiment as its evidence. Nothing is written to memory; only buttons are pressed.
+- **Method (game-agnostic):** at the current moment, `learn_controls` says which buttons move memory (repeatably, compared with doing nothing). For each button press that did something (tapped or held), the lab tries it from a save state, waits `settle` frames, and counts again how many buttons move memory. If the best press makes more buttons responsive, it is made for real and the search repeats (up to `steps` presses). It stops when no press makes more buttons responsive.
+- **Acceptance criteria:**
+  1. On a scripted game with an opening screen that one button leaves, `reach_play` makes that press and ends in play, where more buttons respond; the finding's evidence names the press and the counts.
+  2. With two screens in a row (two different presses needed), it makes both, in order.
+  3. Already in play: it presses nothing and says so.
+  4. If no press makes more buttons respond, it presses nothing and says play wasn't found ("not found", never a guess).
+  5. It never writes memory, the clean history stays clean, and no save state it made is left behind.
+  6. On the practice game (two seeds), `reach_play` from power-on makes at least one press and ends where more buttons respond than at power-on. (That the lives value is then no longer mistaken for progress is proven in T-512b, when lives is named.)
+  7. Invalid arguments are refused.
+- **Test plan (written before the code):** a scripted adapter in the test file with a configurable list of opening screens, each left by a given button (tests 1 to 4), checking the presses, the counts, the final frame, the write log, history and states; the practice game through `PracticeAdapter` for criterion 6 (no practice-game constants read); parametrized bad arguments.
+- **Result (2026-12-01):** built; 14 new tests, 1268/1268 on Python 3.11 and 3.13 (3 Windows-only launcher tests skipped on Linux), ruff, format and mypy strict clean on both. Two things the tests found and the method now handles: games keep a copy of the pad in memory that every button changes, so bytes changed by every button don't count as a button moving the game; and an opening screen can lead to another one answered by a different button, where the count of responsive buttons doesn't rise, so a press that leads to a new set of responsive buttons is followed too, and the game is put back at the moment where the most buttons responded. Also: an experiment now lets go of the save state it made when it's closed (`Experiment.close`), and `learn_controls` closes its experiment, so control tests no longer leave a save state behind.
 
 ## Session log
 

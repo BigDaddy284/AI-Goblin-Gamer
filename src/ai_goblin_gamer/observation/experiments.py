@@ -105,6 +105,8 @@ class Experiment:
         self._screen = screen
         self._screen_every = screen_every
         self._keep = keep
+        self._owns_start = start is None
+        self._closed = False
         self.start = adapter.save_state() if start is None else start
         self._start_frame: Frame | None = None
         self._start_memory: dict[str, bytes] | None = None
@@ -117,6 +119,18 @@ class Experiment:
     def restore(self) -> None:
         """Put the game back at the start state."""
         self._adapter.load_state(self.start)
+
+    def close(self) -> None:
+        """Put the game back at the start and let go of the start state, if this made it.
+
+        A start state given by the caller stays theirs. Closing twice does nothing more.
+        """
+        if self._closed:
+            return
+        self.restore()
+        self._closed = True
+        if self._owns_start:
+            self._adapter.release_state(self.start)
 
     def run(self, steps: Iterable[Iterable[Button]], label: str = "") -> Trial:
         """Load the start state, play ``steps`` (one button set per frame) and record it all.

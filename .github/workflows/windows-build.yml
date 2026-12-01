@@ -1,0 +1,45 @@
+name: Windows test build
+
+# A downloadable Windows build for checks on the user's PC (T-119). Runs when a
+# test-build-* tag is pushed, or by hand. Proper packaging is E-6.
+on:
+  push:
+    tags: ["test-build-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install . pyinstaller
+      - name: Build
+        run: pyinstaller --noconfirm --onedir --name AIGoblinGamer --collect-data ai_goblin_gamer packaging/launch.py
+      - name: Assemble
+        shell: pwsh
+        run: |
+          $out = "AI-Goblin-Gamer-test-build"
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item -Recurse dist/AIGoblinGamer "$out/AIGoblinGamer"
+          Copy-Item "packaging/*.bat", "packaging/HOW_TO_TEST.txt" $out
+          & "$out/AIGoblinGamer/AIGoblinGamer.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$out/AIGoblinGamer/AIGoblinGamer.exe" --export-bridge $out
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Compress-Archive -Path $out -DestinationPath "$out.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AI-Goblin-Gamer-test-build
+          path: AI-Goblin-Gamer-test-build.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" AI-Goblin-Gamer-test-build.zip --prerelease --title "Test build ${{ github.ref_name }}" --notes "Windows test build for the BizHawk check (T-119). Unzip, then follow HOW_TO_TEST.txt inside."

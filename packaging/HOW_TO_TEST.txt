@@ -1,0 +1,36 @@
+AI Goblin Gamer - test build for the real-emulator check (T-119)
+================================================================
+
+This build is for one thing: checking that the app and BizHawk talk to each
+other properly on your PC. It never opens, reads or changes your ROM files or
+your save files. It only talks to EmuHawk on your own computer (127.0.0.1).
+
+You need
+- Windows 10 or 11.
+- BizHawk (EmuHawk) 2.9 or newer, installed as usual.
+- One game you own, loaded in EmuHawk. Any game is fine.
+
+Steps (about 5 minutes)
+1. Unzip this folder anywhere, for example your Desktop.
+2. Double-click "1 - Run the BizHawk check.bat".
+   A black window opens and says it is waiting for EmuHawk on port 47811.
+   (If Windows asks whether to allow network access, allow it on private
+   networks. The app only listens on your own computer.)
+3. Start EmuHawk with the socket settings, either:
+   a) from a command prompt in your BizHawk folder:
+        EmuHawk.exe --socket_ip=127.0.0.1 --socket_port=47811
+   or b) in EmuHawk: Config > Customize > External Tools, set the
+        socket IP to 127.0.0.1 and port to 47811, then restart EmuHawk.
+4. In EmuHawk, load your game and let it reach the title screen or play.
+5. In EmuHawk open Tools > Lua Console, then Script > Open Script, and pick
+   goblin_bridge.lua from this folder.
+6. The black window starts printing checks. The game will pause, step
+   forward, and restart (power-on) during the check. That is expected.
+7. When it says "Now close EmuHawk", close EmuHawk.
+8. Send back check_report.txt (it is in this folder). That's all.
+
+Optional: "2 - Open AI Goblin Gamer.bat" opens the app window. Press Connect,
+start EmuHawk the same way and load the script; the Game tab should show the
+same picture as EmuHawk. Tell us if it does.
+
+If anything goes wrong, send check_report.txt and a screenshot.

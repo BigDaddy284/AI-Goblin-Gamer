@@ -1,0 +1,111 @@
+"""The real-emulator check (T-119), run here against the real Lua script under the mock."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+from mock_emuhawk import MockEmuHawk
+
+from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
+from ai_goblin_gamer.adapters.bizhawk_check import LOOK, run_checks, wait_for_loss
+from ai_goblin_gamer.cli import check_bizhawk, main
+
+
+def test_every_check_passes_against_the_mock() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening()).start()
+    try:
+        adapter.connect()
+        lines: list[str] = []
+        results = run_checks(adapter, lines.append)
+        assert [r.outcome for r in results if r.outcome not in ("PASS", LOOK)] == []
+        assert len(lines) == len(results) == 10
+        assert "power-on" in lines[-1]
+        assert adapter.history.clean  # the one write was undone by loading back
+        assert len(adapter.write_log) == 1
+        emuhawk.reconnect = False
+        emuhawk.vanish()
+        loss = wait_for_loss(adapter, 5, every=0.05)
+        assert loss.outcome == "PASS", loss.detail
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+
+
+def test_loss_not_seen_is_a_failure() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening()).start()
+    try:
+        adapter.connect()
+        result = wait_for_loss(adapter, 0.2, every=0.05)
+        assert result.outcome == "FAIL"
+        assert "still answered" in result.detail
+    finally:
+        adapter.close()
+        emuhawk.stop()
+
+
+def test_command_line_check_writes_a_report(tmp_path: Path) -> None:
+    report = tmp_path / "report.txt"
+    emuhawks: list[MockEmuHawk] = []
+
+    def dial_in_then_close() -> None:
+        # Find the port the check listens on by trying the default range it was given.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not emuhawks:
+            time.sleep(0.05)
+        emuhawk = emuhawks[0]
+        while time.monotonic() < deadline + 20 and "client.reboot_core" not in emuhawk.calls:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        emuhawk.reconnect = False
+        emuhawk.vanish()
+
+    original = BizHawkAdapter.start_listening
+
+    def listening(self: BizHawkAdapter) -> int:
+        port = original(self)
+        if not emuhawks:
+            emuhawks.append(MockEmuHawk(port).start())
+        return port
+
+    BizHawkAdapter.start_listening = listening  # type: ignore[method-assign]
+    closer = threading.Thread(target=dial_in_then_close)
+    closer.start()
+    try:
+        code = check_bizhawk(0, report, wait=5, close_wait=15)
+    finally:
+        BizHawkAdapter.start_listening = original  # type: ignore[method-assign]
+        closer.join()
+        for emuhawk in emuhawks:
+            emuhawk.stop()
+    text = report.read_text(encoding="utf-8")
+    assert code == 0, text
+    assert "Done: 11 of 11 checks without a failure." in text
+    assert "[FAIL]" not in text
+
+
+def test_command_line_check_reports_a_missing_emuhawk(tmp_path: Path) -> None:
+    report = tmp_path / "report.txt"
+    assert check_bizhawk(0, report, wait=0.2) == 1
+    assert "The check stopped: EmuHawk did not connect" in report.read_text(encoding="utf-8")
+
+
+def test_flag_is_parsed(tmp_path: Path, monkeypatch: object) -> None:
+    seen: list[tuple[int, Path]] = []
+    from ai_goblin_gamer import cli  # noqa: PLC0415
+
+    def fake(port: int, report: Path) -> int:
+        seen.append((port, report))
+        return 0
+
+    original = cli.check_bizhawk
+    cli.check_bizhawk = fake  # type: ignore[assignment]
+    try:
+        assert main(["--check-bizhawk", str(tmp_path / "r.txt"), "--port", "45000"]) == 0
+    finally:
+        cli.check_bizhawk = original
+    assert seen == [(45000, tmp_path / "r.txt")]

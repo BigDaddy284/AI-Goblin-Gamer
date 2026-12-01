@@ -44,6 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="write goblin_bridge.lua (the EmuHawk script) into FOLDER",
     )
+    parser.add_argument(
+        "--check-bizhawk",
+        metavar="REPORT",
+        type=Path,
+        help="run the real-emulator check against EmuHawk and write a report to REPORT",
+    )
     parser.add_argument("--close-after-ms", type=int, default=None, help=argparse.SUPPRESS)
     return parser
 
@@ -66,6 +72,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Start EmuHawk with --socket_ip=127.0.0.1 --socket_port={args.port}")
         print("then open goblin_bridge.lua in its Lua Console (Tools > Lua Console).")
         return 0
+    if args.check_bizhawk is not None:
+        return check_bizhawk(args.port, args.check_bizhawk)
     if args.window:
         # Imported here so the command line works without loading Qt.
         from ai_goblin_gamer.ui.app import run_window  # noqa: PLC0415
@@ -75,3 +83,44 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"{PROG} {__version__}")
     print("Run with --help for options.")
     return 0
+
+
+def check_bizhawk(
+    port: int, report: Path, *, wait: float = 600.0, close_wait: float = 180.0
+) -> int:
+    """The real-emulator check (T-119), run by the person on their own PC."""
+    from ai_goblin_gamer.adapters.bizhawk_check import run_checks, wait_for_loss  # noqa: PLC0415
+
+    lines: list[str] = []
+
+    def say(text: str) -> None:
+        print(text, flush=True)
+        lines.append(text)
+
+    adapter = BizHawkAdapter(port=port, accept_timeout=wait)
+    passed = False
+    try:
+        listening = adapter.start_listening()
+        say(f"{PROG} {__version__}: real-emulator check")
+        say(f"Waiting for EmuHawk on 127.0.0.1 port {listening} (up to {wait / 60:.0f} minutes).")
+        say(f"Start EmuHawk with --socket_ip=127.0.0.1 --socket_port={listening}, load a game")
+        say("you own, then open goblin_bridge.lua in Tools > Lua Console.")
+        adapter.connect()
+        say("EmuHawk connected. The game will be paused, stepped and restarted during the check.")
+        results = run_checks(adapter, say)
+        say(f"Now close EmuHawk to finish the last check (waiting up to {close_wait:.0f} s).")
+        results.append(wait_for_loss(adapter, close_wait))
+        say(results[-1].line())
+        failed = [r for r in results if r.outcome == "FAIL"]
+        say(
+            f"Done: {len(results) - len(failed)} of {len(results)} checks without a failure"
+            + (f"; {len(failed)} failed." if failed else ".")
+        )
+        passed = not failed
+    except Exception as exc:  # report anything, so the person can send it back
+        say(f"The check stopped: {exc}")
+    finally:
+        adapter.close()
+        report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"Report written to {report}")
+    return 0 if passed else 1

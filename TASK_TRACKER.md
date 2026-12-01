@@ -427,6 +427,16 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** hand-built recordings with known bytes (constant, counter, counter with wrap, a byte changing only at chosen steps, a byte changing at those steps and elsewhere, a two-value toggle); every query checked exactly; `diff_memory` normal, no change, region mismatch, size mismatch; index bounds checked; region not in recording refused; recording too short (one record) gives no changes and no counters; practice recording: change counts equal a brute-force comparison and at least one steady counter exists (no address assumed); 600×2 KB analysis under 1 s. Gates as usual.
 - **Result (2026-12-01):** 18 new tests pass; full suite 631/631. Two CI failures fixed in the loop: (1) mypy on Python 3.11 runs with older NumPy type stubs and saw `Any` returned from `change_counts`; fixed with an explicit typed variable, checked locally against both NumPy versions. (2) A T-111 reconnect test asserted exactly two bridge sessions, but the fake bridge can land one extra connection on the closing port; the test now checks that a fresh session works (the requirement), not the incidental count. CI run 46709487600 on c74b7ee green on all four jobs. No exclusions.
 
+### T-203 – Screen change detection
+- **Objective:** generic tools that turn recorded screens into facts about what changed where: how much of the screen changed each step, the box around the change, which pixels never change, and big scene changes (transitions). No game knowledge.
+- **Scope:** `ai_goblin_gamer.observation.screen_changes`: `diff_screens`, `ScreenDiff`, `ScreenChanges` (over the screens of a recording).
+- **Acceptance criteria:**
+  1. `diff_screens(a, b, tolerance)` gives the changed-pixel count, fraction and bounding box (or none), counting a pixel as changed only if some channel differs by more than the tolerance; screens of different sizes are refused.
+  2. `ScreenChanges` (screens present in the recording only, paired by consecutive screens) gives per-pair changed fractions, the never-changing pixel mask, scene cuts above a threshold (and where the size changed), and the box that covers all motion.
+  3. Exact on hand-built images; consistent with a brute-force pixel comparison on a practice recording; fast enough for 600 screens.
+- **Expected changes:** `src/ai_goblin_gamer/observation/screen_changes.py`, `tests/unit/observation/test_screen_changes.py`.
+- **Test plan (written before the code):** identical screens (no change, no box); one pixel; a moving square (box covers old and new position); tolerance hides small colour changes but not big ones; different sizes refused; bad tolerance refused; recording with screens every n-th frame pairs consecutive screens; static mask equals pixels never touched; a full-screen colour flip is a scene cut and a small move is not; size change counted as a cut; fewer than two screens gives no pairs; brute-force agreement and speed on a practice recording. Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

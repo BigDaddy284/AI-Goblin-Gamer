@@ -54,7 +54,21 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 ### T-001 – Python project scaffold, tooling and CI
 - **Objective:** an installable package with tests, lint and type checks running in CI on Windows and Linux.
 - **Acceptance criteria:** `pip install -e .[dev]` works on Python 3.11+; pytest, ruff and mypy pass; CI is green on both systems; the package reports a valid version.
-- **Test plan:** package imports; version string valid; `python -m <package> --version` exits 0; an unknown argument exits non-zero with a message; CI matrix green.
+- **Scope:** `pyproject.toml` (package `ai_goblin_gamer`, src layout), a minimal CLI (`--version`, `--help`), pytest/ruff/mypy configuration, GitHub Actions CI. **Out of scope:** any lab feature, GUI dependencies (T-008).
+- **Expected changes:** `pyproject.toml`, `src/ai_goblin_gamer/{__init__,__main__,cli,py.typed}`, `tests/unit/test_package.py`, `tests/unit/test_cli.py`, `.github/workflows/ci.yml`.
+- **Test plan (written before the code):**
+  1. `test_package_imports` – the package imports and exposes `__version__`.
+  2. `test_version_is_pep440` – `__version__` is a valid PEP 440 release string.
+  3. `test_version_matches_metadata` – `__version__` equals the installed distribution's version (catches drift between code and packaging).
+  4. `test_cli_version_in_process` – `main(["--version"])` prints the version and returns 0.
+  5. `test_cli_module_version_subprocess` – `python -m ai_goblin_gamer --version` exits 0 and prints the version (real entry point, real process).
+  6. `test_cli_unknown_argument_fails` – `--bogus` exits non-zero (2) and names the bad argument on stderr; nothing on stdout.
+  7. `test_cli_unknown_argument_subprocess` – the same through a real process.
+  8. `test_cli_help` – `--help` exits 0 and describes the program.
+  9. `test_cli_no_arguments` – no arguments prints the program name and version, a pointer to `--help`, and returns 0.
+  10. `test_cli_rejects_positional` – an unexpected positional argument exits 2 with a message.
+  11. Gates: `ruff check .`, `ruff format --check .`, `mypy` (strict) clean.
+  12. CI matrix (ubuntu-latest, windows-latest × Python 3.11, 3.13) green.
 
 ## Session log
 

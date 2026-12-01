@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-112 (In progress)
-- **Last approved checkpoint:** `main` after T-111
+- **Current task:** T-113 (In progress)
+- **Last approved checkpoint:** `main` after T-112
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -26,7 +26,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-009 | Live game screen and connect / disconnect in the window | 1 | Done (merged) | 11/11 new, 379/379 total + gates; CI 4/4 (run 46697464786) | 0353d93 |
 | T-110 | Spike: BizHawk Lua bridge route and message format | 1 | Done (merged) | n/a (docs only; manual review passed) | see git log |
 | T-111 | BizHawk adapter: connect, handshake, game id and frame count | 1 | Done (merged) | 65/65 new, 444/444 total + gates; CI 4/4 (run 46699015678) | 0eb9818 |
-| T-112 | BizHawk adapter: capabilities (memory domains, buttons) | 1 | – | – | – |
+| T-112 | BizHawk adapter: capabilities (memory domains, buttons) | 1 | Done (merged) | 22/22 new, 466/466 total + gates; CI 4/4 (run 46699750072) | b970029 |
 | T-113 | BizHawk adapter: memory reads | 1 | – | – | – |
 | T-114 | BizHawk adapter: screen capture | 1 | – | – | – |
 | T-115 | BizHawk adapter: button input | 1 | – | – | – |
@@ -313,9 +313,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Through the fake bridge: connect reports the practice game's domains and buttons; a bad report fails connect cleanly; contract still passes.
   - Lua static check: `CAPS` handled, uses `memory.getmemorydomainlist`, `memory.getmemorydomainsize`, `joypad.get`.
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+- **Result (2026-12-01):** 22 new tests pass; full suite 466/466. ruff, format check, mypy strict clean. CI run 46699750072 on b970029 green on all four jobs. No exclusions. The writable-domain rule from the spike (writable unless the name contains "ROM", and only once writes are supported) is in `parse_caps` and tested now, ready for T-117.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged.

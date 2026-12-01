@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-006 (Ready)
+- **Current task:** T-006 (In progress)
 - **Last approved checkpoint:** `main` after T-005
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -171,6 +171,29 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Isolation: scan for `practice_game` and `practice_adapter` in the lab finds nothing.
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** 31 new tests pass; full suite 292/292. ruff, format check, mypy strict clean. CI run 46694493628 on ecde84d green on all four jobs. No exclusions. Fixed in the loop: the "bad screen" fault first returned a smaller but valid image, which the interface cannot tell apart from a real screen; it now returns raw bytes, which the base class rejects. A held-buttons test was rewritten to compare against a frame-by-frame reference run.
+
+### T-006 – Adapter contract test suite
+- **Objective:** one suite of behavioural tests that every adapter must pass, written only against the public interface and the capabilities the adapter reports, so each real adapter (BizHawk first) is checked by the same rules as the practice adapter.
+- **Scope:** `tests/contract/adapter_contract.py` (the reusable `AdapterContract` base class), `tests/contract/test_practice_contract.py` (runs it on the practice adapter at full and reduced capabilities). **Out of scope:** running it against BizHawk (T-111+).
+- **Acceptance criteria:**
+  1. The suite uses no knowledge of any game or emulator: no addresses, button names or values; everything comes from `Capabilities`.
+  2. Adding a new adapter needs only a subclass that supplies a factory.
+  3. Capability-dependent checks never skip: if the adapter lacks a capability, the same test asserts that the operation raises `CapabilityError` instead.
+  4. Runs green against the practice adapter with all capabilities, with a read-only emulator, and with a minimal emulator (no capabilities).
+- **Expected changes:** `tests/contract/adapter_contract.py`, `tests/contract/test_practice_contract.py`.
+- **Test plan (written before the code):** the contract itself, each check one test:
+  - Lifecycle: connect returns the capabilities; double connect fails; disconnect is idempotent; reconnect works; guarded operations before connect raise `NotConnectedError`.
+  - Identity: game id stable across calls and across a reconnect.
+  - Frames: `advance_frames(n)` moves the frame counter by exactly n (or `CapabilityError`).
+  - Reads: every reported region can be read at its first byte, last byte and in full; reads past the end are rejected; two reads without advancing agree (or `CapabilityError`).
+  - Writes: on a writable region, flipping a byte reads back, is logged with the current frame and source, and writing the original back restores it; read-only regions and missing capability refuse (`InvalidValueError` / `CapabilityError`) without logging.
+  - Screen: positive size, consistent pixel length, two captures without advancing are equal (or `CapabilityError`).
+  - Input: every reported button and the empty set are accepted; an unreported button is rejected (or `CapabilityError`).
+  - Speed: 100% accepted (or `CapabilityError`).
+  - Save states: save, advance, load restores the frame and every region's memory; a state can be loaded twice; loading never clears the write log (or `CapabilityError`).
+  - Meta-test: the contract module contains no `pytest.skip` and no `practice_` names.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+- **Result (2026-12-01):** contract (10 checks) green on the full, read-only and minimal practice adapters (30 cases) plus the neutrality meta-test. Added during the loop: three broken adapters (skips frames, forgets save states, ignores writes) each fail the matching contract check, proving the contract has teeth. 34 new tests; full suite 326/326. ruff, format check, mypy strict clean. CI: see commit row. No exclusions. `tests/contract` is on the pytest and mypy path so future adapter test modules can import `AdapterContract`.
 
 ## Session log
 

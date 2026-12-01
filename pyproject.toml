@@ -37,7 +37,7 @@ ai_goblin_gamer = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["practice"]
+pythonpath = ["practice", "tests/contract"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
 filterwarnings = ["error"]
 markers = [
@@ -59,4 +59,4 @@ ignore = ["PLR2004"]
 python_version = "3.11"
 strict = true
 files = ["src", "practice", "tests"]
-mypy_path = "src:practice"
+mypy_path = "src:practice:tests/contract"

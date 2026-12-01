@@ -1,0 +1,198 @@
+"""The adapter contract: behaviour every emulator adapter must show.
+
+Written only against ``EmulatorAdapter``'s public interface and the capabilities an adapter
+reports. To check a new adapter, subclass ``AdapterContract`` and implement ``make_adapter``.
+When an adapter lacks a capability, the matching check asserts a ``CapabilityError`` instead.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator
+
+import pytest
+
+from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.core import (
+    AdapterError,
+    Button,
+    Capability,
+    CapabilityError,
+    InvalidValueError,
+    MemoryRegion,
+    NotConnectedError,
+)
+
+ADVANCE = 5
+
+
+def snapshot_memory(adapter: EmulatorAdapter) -> dict[str, bytes]:
+    return {r.name: adapter.read_memory(r.name, 0, r.size) for r in adapter.capabilities.regions}
+
+
+class AdapterContract(ABC):
+    """Subclass and implement ``make_adapter`` to run the contract on an adapter."""
+
+    @abstractmethod
+    def make_adapter(self) -> EmulatorAdapter:
+        """A new, not yet connected adapter attached to a running game."""
+
+    @pytest.fixture
+    def adapter(self) -> Iterator[EmulatorAdapter]:
+        adapter = self.make_adapter()
+        adapter.connect()
+        yield adapter
+        adapter.disconnect()
+
+    @staticmethod
+    def check(
+        adapter: EmulatorAdapter, capability: Capability, behaviour: Callable[[], None]
+    ) -> None:
+        """Run ``behaviour`` if supported; otherwise require a ``CapabilityError``."""
+        if adapter.capabilities.supports(capability):
+            behaviour()
+        else:
+            with pytest.raises(CapabilityError):
+                behaviour()
+
+    # --- lifecycle ------------------------------------------------------------------------
+
+    def test_connect_lifecycle(self) -> None:
+        adapter = self.make_adapter()
+        assert not adapter.is_connected
+        caps = adapter.connect()
+        assert adapter.is_connected
+        assert adapter.capabilities == caps
+        with pytest.raises(AdapterError):
+            adapter.connect()
+        adapter.disconnect()
+        adapter.disconnect()
+        assert not adapter.is_connected
+        assert adapter.connect() == caps
+        adapter.disconnect()
+
+    def test_operations_need_connection(self) -> None:
+        adapter = self.make_adapter()
+        operations: list[Callable[[], object]] = [
+            lambda: adapter.capabilities,
+            adapter.game_id,
+            adapter.current_frame,
+            adapter.advance_frames,
+            adapter.screen,
+            adapter.save_state,
+            lambda: adapter.set_buttons(()),
+            lambda: adapter.set_speed(100),
+        ]
+        for operation in operations:
+            with pytest.raises(NotConnectedError):
+                operation()
+
+    # --- identity and frames --------------------------------------------------------------
+
+    def test_game_id_is_stable(self, adapter: EmulatorAdapter) -> None:
+        first = adapter.game_id()
+        assert adapter.game_id() == first
+        adapter.disconnect()
+        adapter.connect()
+        assert adapter.game_id() == first
+
+    def test_advance_frames_moves_exactly(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            start = adapter.current_frame()
+            assert adapter.advance_frames(ADVANCE).frames_since(start) == ADVANCE
+            assert adapter.current_frame().frames_since(start) == ADVANCE
+            assert adapter.advance_frames().frames_since(start) == ADVANCE + 1
+
+        self.check(adapter, Capability.FRAME_ADVANCE, behaviour)
+
+    # --- memory ---------------------------------------------------------------------------
+
+    def test_read_every_region(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            regions = adapter.capabilities.regions or (MemoryRegion("none", 1),)
+            for region in regions:
+                assert len(adapter.read_memory(region.name, 0, 1)) == 1
+                assert len(adapter.read_memory(region.name, region.size - 1, 1)) == 1
+                whole = adapter.read_memory(region.name, 0, region.size)
+                assert len(whole) == region.size
+                assert adapter.read_memory(region.name, 0, region.size) == whole
+                with pytest.raises(InvalidValueError):
+                    adapter.read_memory(region.name, region.size - 1, 2)
+
+        self.check(adapter, Capability.READ_MEMORY, behaviour)
+
+    def test_write_reads_back_and_is_logged(self, adapter: EmulatorAdapter) -> None:
+        caps = adapter.capabilities
+        writable = [r for r in caps.regions if r.writable]
+        read_only = [r for r in caps.regions if not r.writable]
+        for region in read_only:
+            with pytest.raises((InvalidValueError, CapabilityError)):
+                adapter.write_memory(region.name, 0, b"\x00", source="contract")
+        if not writable:
+            with pytest.raises((InvalidValueError, CapabilityError)):
+                adapter.write_memory("any", 0, b"\x00", source="contract")
+            assert adapter.write_log.is_clean
+            return
+        region = writable[0]
+        address = region.size - 1
+        original = adapter.read_memory(region.name, address, 1)
+        flipped = bytes([original[0] ^ 0xFF])
+        frame = adapter.current_frame()
+        record = adapter.write_memory(region.name, address, flipped, source="contract")
+        assert adapter.read_memory(region.name, address, 1) == flipped
+        assert (record.frame, record.region, record.address) == (frame, region.name, address)
+        assert (record.data, record.source) == (flipped, "contract")
+        adapter.write_memory(region.name, address, original, source="contract")
+        assert adapter.read_memory(region.name, address, 1) == original
+        assert len(adapter.write_log) == 2
+
+    # --- screen and input -----------------------------------------------------------------
+
+    def test_screen(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            image = adapter.screen()
+            assert image.width > 0
+            assert image.height > 0
+            assert len(image.pixels) == image.width * image.height * 3
+            assert adapter.screen() == image
+
+        self.check(adapter, Capability.SCREEN, behaviour)
+
+    def test_buttons(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            buttons = adapter.capabilities.buttons
+            for button in buttons:
+                adapter.set_buttons([button])
+            adapter.set_buttons(buttons)
+            adapter.set_buttons(())
+            unreported = Button("contract-unreported-" + "x" * 8)
+            with pytest.raises(InvalidValueError):
+                adapter.set_buttons([unreported])
+
+        self.check(adapter, Capability.INPUT, behaviour)
+
+    def test_speed(self, adapter: EmulatorAdapter) -> None:
+        self.check(adapter, Capability.SPEED, lambda: adapter.set_speed(100))
+
+    # --- save states ----------------------------------------------------------------------
+
+    def test_save_and_load_restore(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            handle = adapter.save_state()
+            frame = adapter.current_frame()
+            memory = (
+                snapshot_memory(adapter)
+                if adapter.capabilities.supports(Capability.READ_MEMORY)
+                else {}
+            )
+            if adapter.capabilities.supports(Capability.FRAME_ADVANCE):
+                adapter.advance_frames(ADVANCE)
+            log_length = len(adapter.write_log)
+            for _ in range(2):
+                adapter.load_state(handle)
+                assert adapter.current_frame() == frame
+                if memory:
+                    assert snapshot_memory(adapter) == memory
+            assert len(adapter.write_log) == log_length
+
+        self.check(adapter, Capability.SAVE_STATES, behaviour)

@@ -120,6 +120,27 @@ def test_started_before_a_game_the_bridge_waits_for_one() -> None:
         adapter.connect()
         assert time.monotonic() - started >= 0.9  # it only greeted once a game was open
         assert adapter.game_id().system == "PRACTICE"
+        # The controller only exists once the game is open; the bridge must learn it then.
+        assert {b.name for b in adapter.capabilities.buttons} == set(BUTTONS)
+        adapter.set_buttons([Button("Right")])
+        adapter.advance_frames(1)
+        assert emuhawk.pressed["Right"] is True
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+
+
+def test_analog_controls_are_not_reported_as_buttons() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=1)
+    emuhawk = MockEmuHawk(adapter.start_listening())
+    emuhawk.axes = {"P1 X Axis": 0, "P1 Y Axis": 0}  # joypad.get gives numbers for these
+    emuhawk.start()
+    try:
+        adapter.connect()
+        assert {b.name for b in adapter.capabilities.buttons} == set(BUTTONS)
+        with pytest.raises(AdapterError, match="unknown button"):
+            adapter._request("BUTTONS", b"P1 X Axis".hex())
     finally:
         adapter.close()
         emuhawk.stop()

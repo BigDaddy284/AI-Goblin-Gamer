@@ -26,10 +26,21 @@ Steps (about 5 minutes)
 4. If the game isn't open yet, open it in EmuHawk (File > Open ROM) and let it
    reach the title screen or play. The Lua Console window opens by itself;
    leave it open.
+   Always do step 2 before step 3: EmuHawk only connects at the moment it
+   starts. If EmuHawk was already open, close it and use step 3 again.
 5. The black window starts printing checks. The game will pause, step
    forward, and restart (power-on) during the check. That is expected.
+   On consoles with a lot of memory (N64 and newer) the check can take
+   10 minutes or more. Leave it running.
 6. When it says "Now close EmuHawk", close EmuHawk.
 7. Send back check_report.txt (it is in this folder). That's all.
+
+What the Lua Console should show
+- goblin_bridge.lua in its list with a green "running" arrow next to it.
+- If it shows a red or stopped icon, or an error in the bottom box, take a
+  screenshot of the Lua Console and send it with check_report.txt.
+- If goblin_bridge.lua isn't listed at all: Script > Open Script and pick
+  goblin_bridge.lua from this folder (with the game already open).
 
 If step 3 doesn't work, start EmuHawk by hand instead:
    a) In EmuHawk: Config > Customize > External Tools, set the socket IP to

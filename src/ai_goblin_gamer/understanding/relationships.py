@@ -92,6 +92,8 @@ class Relationship:
                     "value": support.value,
                     "value_subject": self.value_subject,
                     "relation": self.kind.value,
+                    "limit": self.limit,
+                    "effect": [[who, way] for who, way in self.effect],
                 },
             )
             for support in self.supports

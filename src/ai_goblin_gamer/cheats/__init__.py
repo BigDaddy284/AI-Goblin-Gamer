@@ -13,7 +13,12 @@ from ai_goblin_gamer.cheats.model import (
     make_cheat,
     save_cheats,
 )
-from ai_goblin_gamer.cheats.proposals import propose_cheats
+from ai_goblin_gamer.cheats.proposals import propose_cheats, value_places
+from ai_goblin_gamer.cheats.relationship_checks import (
+    CheckOutcome,
+    RelationshipCheck,
+    check_relationship,
+)
 from ai_goblin_gamer.cheats.testing import CheatTest, try_cheat
 
 __all__ = [
@@ -25,9 +30,12 @@ __all__ = [
     "CheatTest",
     "CheatsOff",
     "CheatsOnError",
+    "CheckOutcome",
     "Recheck",
+    "RelationshipCheck",
     "cheat_from_record",
     "cheat_to_record",
+    "check_relationship",
     "explore_with_cheats",
     "load_cheats",
     "make_cheat",
@@ -35,4 +43,5 @@ __all__ = [
     "recheck_without_cheats",
     "save_cheats",
     "try_cheat",
+    "value_places",
 ]

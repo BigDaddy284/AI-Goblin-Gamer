@@ -113,6 +113,18 @@ def _from_relationship(
     builder.add(finding, CheatKind.SET_ONCE, place, value, "the value at which the event happened")
 
 
+def value_places(findings: Iterable[Finding]) -> dict[str, Mapping[str, Any]]:
+    """Where each value is (region, address, size, order), from the lab's own usable findings."""
+    places: dict[str, Mapping[str, Any]] = {}
+    for finding in findings:
+        if not isinstance(finding, Finding) or not _usable(finding):
+            continue
+        details = _details(finding)
+        if details is not None and details.get("kind") in (COUNTER, NUMBER, BOUNDED):
+            places[finding.subject] = details
+    return places
+
+
 def propose_cheats(findings: Iterable[Finding]) -> tuple[Cheat, ...]:
     """Untested cheats built from the lab's own findings, in a stable order."""
     chosen = tuple(findings)
@@ -120,11 +132,7 @@ def propose_cheats(findings: Iterable[Finding]) -> tuple[Cheat, ...]:
         if not isinstance(finding, Finding):
             raise InvalidValueError(f"expected a Finding, got {finding!r}")
     usable = [f for f in chosen if _usable(f)]
-    places: dict[str, Mapping[str, Any]] = {}
-    for finding in usable:
-        details = _details(finding)
-        if details is not None and details.get("kind") in (COUNTER, NUMBER, BOUNDED):
-            places[finding.subject] = details
+    places = value_places(usable)
     builder = _Builder()
     for finding in sorted(usable, key=lambda f: f.subject):
         details = _details(finding)

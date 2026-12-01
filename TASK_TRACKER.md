@@ -94,6 +94,31 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** 118 new tests (parametrised cases counted individually) all pass; full suite 128/128 including T-001's 10 (no regressions). ruff, format check and mypy strict clean. CI run 46689295317 on 4c95cc4 green on all four jobs. No exclusions. One tooling change: pytest uses `--import-mode=importlib` so test modules in different folders can share a file name.
 
+### T-003 – Emulator adapter interface, capability checks, memory write and write log
+- **Objective:** one abstract adapter interface (DESIGN.md §5) whose public methods enforce, for every adapter, the connection, capability, range and logging rules, so a concrete adapter only supplies the raw emulator operations.
+- **Scope:** `ai_goblin_gamer.adapters.base`: `EmulatorAdapter`, `WriteRecord`, `WriteLog`, `ScreenImage`, `StateHandle`. **Out of scope:** any concrete adapter (T-005, T-111+), clean-history per save state (T-205), the cheat system.
+- **Design:** template method. Public methods (`connect`, `disconnect`, `capabilities`, `game_id`, `read_memory`, `write_memory`, `screen`, `set_buttons`, `current_frame`, `advance_frames`, `set_speed`, `save_state`, `load_state`) validate and check, then call protected abstract `_do_*` methods. Backend exceptions that are not `GoblinError` are wrapped in `AdapterError`.
+- **Acceptance criteria:**
+  1. Every operation except `connect`/`disconnect`/`is_connected` raises `NotConnectedError` when not connected.
+  2. Every operation needing a capability raises `CapabilityError` with a plain explanation when the emulator lacks it, without calling the backend.
+  3. Memory reads and writes check the region exists and the range fits; writes also require a writable region and a non-empty source id.
+  4. Every write attempt is recorded in the write log (frame, region, address, bytes, source) **before** the backend is called, so a failed or partial write still marks the session as written to. The log is append-only and cannot be cleared or edited through the interface.
+  5. Backend misbehaviour (wrong number of bytes read, wrong screen size, non-`GoblinError` exceptions) surfaces as `AdapterError`.
+  6. Inputs must be buttons the emulator reported; speed must be a sane positive percentage; frame advance must be a positive count.
+- **Expected changes:** `src/ai_goblin_gamer/adapters/{__init__,base}.py`, `tests/unit/adapters/test_base.py` (with an in-test fake backend over a byte array; no practice game).
+- **Test plan (written before the code):**
+  - Connection: connect returns capabilities and sets `is_connected`; double connect raises `AdapterError`; disconnect when not connected is a no-op; every guarded operation raises `NotConnectedError` before connect and after disconnect; a failing backend connect leaves the adapter disconnected.
+  - Capabilities: for each capability, an adapter lacking it raises `CapabilityError` naming it and the backend is never called.
+  - Reads: normal read returns the bytes; unknown region, out-of-range, zero and negative length rejected without calling the backend; backend returning the wrong length raises `AdapterError`.
+  - Writes: normal write changes memory and appends one record with the current frame, region, address, data and source; read-only region, empty/blank source, empty data, non-bytes data, out-of-range rejected and **not** logged (nothing was attempted); a backend that raises mid-write still leaves the record in the log and the error surfaces as `AdapterError`; `bytearray` input is stored as immutable `bytes`.
+  - Write log: starts empty and clean; records are in order; `records` is an immutable tuple; no public way to remove or alter records; `WriteRecord` validates its fields.
+  - Screen: valid image returned; `ScreenImage` rejects bad sizes and mismatched pixel length; backend returning a bad image raises `AdapterError`.
+  - Input: reported buttons accepted (including the empty set to release all); an unreported button rejected; non-Button elements rejected.
+  - Frames and speed: `advance_frames` default 1 and n>1 return the new frame; 0, negative and non-int rejected; `set_speed` accepts 1–6400 and rejects 0, negatives, too large and non-int.
+  - Save states: save returns a `StateHandle`; load accepts it; load rejects a non-handle; `StateHandle` rejects an empty id.
+  - Error wrapping: a backend raising a plain exception surfaces as `AdapterError` with the original as `__cause__`; a backend raising a `GoblinError` passes through unchanged.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

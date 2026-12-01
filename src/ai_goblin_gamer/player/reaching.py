@@ -21,7 +21,15 @@ from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.recording import Recorder, Recording
 from ai_goblin_gamer.player.exploring import explore_inputs, explorer_for
 from ai_goblin_gamer.player.player import PlayerSettings
-from ai_goblin_gamer.understanding import Confidence, Evidence, EvidenceKind, Finding, Notebook
+from ai_goblin_gamer.understanding import (
+    Confidence,
+    Evidence,
+    EvidenceKind,
+    Finding,
+    Notebook,
+    Rejudged,
+    rejudge_end_of_level,
+)
 from ai_goblin_gamer.understanding.places import usable, value_places
 
 REASON = "infinite lives on, only to reach a part of the game not reached before"
@@ -190,11 +198,66 @@ def reach_further(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class FurtherCheck:
+    """A long exploration with no cheats at all, and what it showed about progress."""
+
+    frames: int
+    recordings: tuple[Recording, ...]
+    rejudged: Rejudged
+    reached: Mapping[str, int] = field(default_factory=dict)  # progress value: highest seen
+
+
+def recheck_further(
+    adapter: EmulatorAdapter,
+    notebook: Notebook,
+    *,
+    frames: int = DEFAULT_FRAMES,
+    chunk: int = DEFAULT_CHUNK,
+    settings: PlayerSettings | None = None,
+) -> FurtherCheck:
+    """Play the same long exploration with no cheats, then judge the progress values again
+    on it (DESIGN.md §3.4: what was seen with cheats is checked again without them).
+
+    The game is put back at the starting moment; nothing is written.
+    """
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    _whole(frames, "frames")
+    _whole(chunk, "chunk")
+    if settings is not None and not isinstance(settings, PlayerSettings):
+        raise InvalidValueError(f"expected PlayerSettings, got {settings!r}")
+    caps = adapter.capabilities
+    for needed in (
+        Capability.INPUT,
+        Capability.FRAME_ADVANCE,
+        Capability.READ_MEMORY,
+        Capability.SAVE_STATES,
+    ):
+        caps.require(needed)
+    if adapter.game_id() != notebook.game:
+        raise InvalidValueError("that notebook belongs to another game")
+    writes = len(adapter.write_log)
+    back = adapter.save_state()
+    try:
+        recordings = _play(adapter, None, notebook, None, frames, chunk, settings)
+    finally:
+        with contextlib.suppress(GoblinError):
+            adapter.load_state(back)
+            adapter.release_state(back)
+    if len(adapter.write_log) != writes:
+        raise InvalidValueError("memory was written during a play meant to have no cheats")
+    places = _progress_places(notebook)
+    reached = {s: h for s, p in places.items() if (h := _highest(recordings, p)) is not None}
+    rejudged = rejudge_end_of_level(notebook, recordings, with_cheats=False)
+    return FurtherCheck(frames, tuple(recordings), rejudged, reached)
+
+
 def _play(
     adapter: EmulatorAdapter,
-    engine: CheatEngine,
+    engine: CheatEngine | None,
     notebook: Notebook,
-    cheat: Cheat,
+    cheat: Cheat | None,
     frames: int,
     chunk: int,
     settings: PlayerSettings | None,
@@ -212,12 +275,14 @@ def _play(
         length = min(chunk, frames - played)
         # Thinking ahead happens with every cheat off, and never writes.
         steps = explore_inputs(adapter, notebook, length, explorer=explorer)
-        engine.switch_on(cheat)
+        if engine is not None and cheat is not None:
+            engine.switch_on(cheat)
         recorder = Recorder(adapter, regions, screen=screen, screen_every=4)
         recorder.start()
         for held in steps:
             recorder.step(held)
-        engine.all_off()
+        if engine is not None:
+            engine.all_off()
         recordings.append(recorder.recording)
         played += length
     return recordings

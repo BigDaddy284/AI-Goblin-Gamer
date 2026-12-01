@@ -30,6 +30,7 @@ from ai_goblin_gamer.player.reaching import (
     REACHED,
     ReachOutcome,
     reach_further,
+    recheck_further,
 )
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
@@ -48,6 +49,7 @@ from ai_goblin_gamer.understanding import (
     map_game,
     reach_play,
     record_roles,
+    rejudge_end_of_level,
 )
 from ai_goblin_gamer.understanding.controls import ControlEffect, Press
 from ai_goblin_gamer.understanding.relationships import Support
@@ -205,7 +207,22 @@ def notebook(*, lives_high: int = 3, level_high: int = 1, named: bool = True) ->
             f"progress: {NAMES[LEVEL]}",
             "goes up only when the screen changes scene",
             Confidence.MEDIUM,
-            (Evidence(EvidenceKind.RECORDING, "went up", frames=(Frame(250),)),),
+            (
+                Evidence(
+                    EvidenceKind.RECORDING,
+                    "went up with a scene change",
+                    frames=(Frame(250),),
+                    details={
+                        "kind": "progress",
+                        "region": "RAM",
+                        "address": LEVEL,
+                        "size": 1,
+                        "order": None,
+                        "before": 0,
+                        "after": 1,
+                    },
+                ),
+            ),
         ),
     ):
         book.record(finding)
@@ -365,3 +382,71 @@ def test_practice_game_reaches_a_later_level(seed: int) -> None:
     assert reach.new
     assert all(now > was for was, now in reach.new.values())
     assert not engine.any_on
+
+
+# --- checking again without cheats (T-512c2) ----------------------------------------------------
+
+
+def test_recheck_further_plays_clean_and_judges_again() -> None:
+    game, book = connected(), notebook()
+    game.advance_frames(3)
+    frame, ram, states = game.current_frame(), bytes(game.ram), set(game.states)
+    check = recheck_further(game, book, frames=600, chunk=100)
+    assert len(game.write_log) == 0
+    assert game.history.clean
+    assert (game.current_frame(), bytes(game.ram), set(game.states)) == (frame, ram, states)
+    assert check.frames == 600
+    assert check.reached == {NAMES[LEVEL]: 1}  # without infinite lives, never the second
+    assert check.rejudged.level_ends
+    level = book.get(END_OF_LEVEL)
+    assert level is not None
+    assert level.claim.startswith(f"a level ends when {NAMES[LEVEL]} goes up")
+    assert not level.found_with_cheats
+    # The game over sent the level count back to its start with the scene: that is allowed.
+    count = book.get(f"progress: {NAMES[LEVEL]}")
+    assert count is not None
+    assert not count.contradicted
+
+
+@pytest.mark.parametrize("kwargs", [{"frames": 0}, {"chunk": True}, {"settings": 3}])
+def test_recheck_bad_arguments_refused(kwargs: dict[str, object]) -> None:
+    game = connected()
+    with pytest.raises(InvalidValueError):
+        recheck_further(game, notebook(), **kwargs)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        recheck_further(game, "notebook")  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        recheck_further(game, Notebook(GameId("TEST", "crc32", "00000000")), frames=10)
+
+
+@pytest.mark.parametrize("seed", [13, 99, 7])
+def test_practice_game_level_count_judged_again(seed: int) -> None:
+    adapter = PracticeAdapter(seed)
+    adapter.connect()
+    adapter.power_on()
+    reach_play(adapter)
+    book = Notebook(adapter.game_id())
+    for effect in learn_controls(adapter, frames=20):
+        book.record(effect.to_finding())
+    plays = [explore_inputs(adapter, book, 900) for _ in range(2)]
+    map_game(adapter, book, MappingSettings(play_frames=900, plays=2), inputs=plays)
+    engine = CheatEngine(adapter)
+    check_limits(adapter, engine, book, frames=120)
+    find_running_out_costs(adapter, engine, book, plays[0])
+    reach = reach_further(adapter, engine, book, frames=4500)
+    assert reach.outcome is ReachOutcome.REACHED_NEW
+    rejudge_end_of_level(book, reach.recordings, with_cheats=True)
+    marked = book.get(END_OF_LEVEL)
+    assert marked is not None
+    assert marked.found_with_cheats  # the choice rests on play with cheats so far
+    recheck_further(adapter, book, frames=4500)
+    level = book.get(END_OF_LEVEL)
+    assert level is not None
+    assert not level.found_with_cheats, level.claim
+    assert level.confidence >= Confidence.HIGH
+    named = level.evidence[0].details["value_subject"]
+    assert named in reach.new  # the value that went higher with infinite lives
+    progress = [f for f in book if f.subject.startswith("progress: ")]
+    assert len(progress) >= 2
+    for finding in progress:
+        assert finding.contradicted == (finding.subject != f"progress: {named}"), finding.subject

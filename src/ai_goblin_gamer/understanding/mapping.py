@@ -237,7 +237,10 @@ def _session(
         watched, skipped, played, cheats, candidates, events, relationships, controls, progress
     )
     recorded = []
-    for finding in _findings(report, settings):
+    ruled_out = {
+        f.subject for f in notebook if f.subject.startswith("progress: ") and f.contradicted
+    }
+    for finding in _findings(report, settings, ruled_out):
         held = notebook.get(finding.subject)
         if (
             finding.subject in (END_OF_LEVEL, END_OF_GAME)
@@ -246,14 +249,20 @@ def _session(
             and held.confidence > Confidence.UNKNOWN
         ):
             continue  # what was seen is never replaced by "not found this time"
-        kept = notebook.record(finding.marked_with_cheats() if cheats else finding)
+        new = finding
+        if finding.subject in ruled_out and held is not None:
+            # Further play showed it isn't progress; seeing it rise again doesn't undo that.
+            new = finding.with_evidence(*(e for e in held.evidence if not e.supports))
+        kept = notebook.record(new.marked_with_cheats() if cheats else new)
         recorded.append(kept.subject)
     roles = tuple(f.marked_with_cheats() if cheats else f for f in name_values(notebook))
     recorded += [s for s in record_roles(notebook, roles) if s not in recorded]
     return dataclasses.replace(report, recorded=tuple(recorded))
 
 
-def _findings(report: MappingReport, settings: MappingSettings) -> list[Finding]:
+def _findings(
+    report: MappingReport, settings: MappingSettings, ruled_out: set[str] | None = None
+) -> list[Finding]:
     candidates, events, relationships = report.candidates, report.events, report.relationships
     watched, frames = report.watched, settings.play_frames
     where = ", ".join(watched) if watched else "no memory (nothing changed during the probe)"
@@ -290,7 +299,7 @@ def _findings(report: MappingReport, settings: MappingSettings) -> list[Finding]
     findings += [c.to_finding() for c in report.controls]
     findings += list(input_copy_findings(report.controls))
     findings += [p.to_finding() for p in report.progress]
-    level = end_of_level(report.progress)
+    level = end_of_level([p for p in report.progress if p.subject not in (ruled_out or set())])
     findings.append(level if level is not None else end_of_level_not_found(frames))
     findings.append(end_of_game_not_seen())  # only an ending look (T-408) can see it
     return findings

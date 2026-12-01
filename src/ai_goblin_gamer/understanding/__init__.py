@@ -1,5 +1,6 @@
 """Understanding: findings about the game, their confidence and their evidence."""
 
+from ai_goblin_gamer.understanding.candidates import Candidate, CandidateKind, find_candidates
 from ai_goblin_gamer.understanding.findings import (
     Confidence,
     Evidence,
@@ -16,6 +17,8 @@ from ai_goblin_gamer.understanding.notebook import (
 )
 
 __all__ = [
+    "Candidate",
+    "CandidateKind",
     "Confidence",
     "Evidence",
     "EvidenceKind",
@@ -24,6 +27,7 @@ __all__ = [
     "Notebook",
     "Verdict",
     "allowed_confidence",
+    "find_candidates",
     "finding_from_record",
     "finding_to_record",
 ]

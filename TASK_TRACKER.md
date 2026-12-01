@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-508 (In progress). Phases 2, 3 and 4 complete. T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 4 does not depend on it.
+- **Current task:** T-509 (In progress); T-508 split into T-508a to T-508d and moved after T-512 (A-014). Phases 2, 3 and 4 complete. T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 4 does not depend on it.
 - **Last approved checkpoint:** `main` after T-507
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -66,11 +66,14 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-505 | Counted runs: cheats verified off, clean start, every input recorded, zero writes | 5 | Done (merged) | 37/37 new, 1115/1115 total + gates; CI 4/4 (run 46736165429) | 3b51b3a |
 | T-506 | Replay proof: a pass stands only after the inputs replay to the same verdict | 5 | Done (merged) | 16/16 new, 1131/1131 total + gates; CI 4/4 (run 46737358199) | 146377e |
 | T-507 | Measurements and lab tests from save states | 5 | Done (merged) | 34/34 new, 1165/1165 total + gates; CI 4/4 (run 46738353973) | b3e5a4a |
-| T-508 | Rules that need measurements or setup: only certain hits, a particular way (score), bonus stages played for real, game setup | 5 | – | – | – |
-| T-509 | The AI's own rules of play, checked against what happens and fixed | 5 | – | – | – |
+| T-509 | The AI's own rules of play, checked against what happens and fixed | 5 | Done (pending CI) | 24/24 new, 1189/1189 total + gates | – |
 | T-510 | Thinking ahead with save states (never writes, never part of the run) | 5 | – | – | – |
 | T-511 | The player AI: practising and attempting challenges | 5 | – | – | – |
 | T-512 | First working demonstration on the practice game (DESIGN.md §10) | 5 | – | – | – |
+| T-508a | Game setup rule: settings found in memory (difficulty, character, mode), fixed at the start and never changing (A-014: after T-512) | 5 | – | – | – |
+| T-508b | Only certain hits allowed: what the opponent was doing when health went down (A-014) | 5 | – | – | – |
+| T-508c | Do it a particular way: a measured value tracked and reported as a score (A-014) | 5 | – | – | – |
+| T-508d | Bonus stages played for real: no skipping or idling through them (A-014) | 5 | – | – | – |
 | E-6 | Interface and polish: Map, Cheats, Challenges, Notebook views; show mode and video recording; packaging; real-game demo (DESIGN.md §10) | 6 | Epic | – | – |
 
 ## Task details
@@ -800,6 +803,18 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Expected changes:** `src/ai_goblin_gamer/understanding/measuring.py`, `src/ai_goblin_gamer/understanding/__init__.py`, `tests/unit/understanding/test_measuring.py`.
 - **Test plan (written before the code):** a scripted game defined in the test (a hazard every 20 frames that Down dodges, a position moved by Right, an enemy value that an attack lowers only from close enough): "nothing vs hold Down" on health from four moments (down 4 of 4 vs 0 of 4, both confirmed findings); an attack's damage from a far and a near moment (0 and -2, average -1); first change timing; a single moment gives a high finding; an unsteady game leaves moments out, and with none steady records nothing; a moment saved after a write marks the evidence with cheats; the game is put back; `watch_role` finds health once it is named above a guess and returns None otherwise; every refusal listed above. Gates as usual (both Pythons).
 - **Result (2026-12-01):** `understanding/measuring.py` built. Each action is played twice from each moment with the `Experiment` harness (only the watched region is recorded); the two plays must match on every frame or the moment is set aside as unsteady. One finding per measured action (subject `measured: <action> on <value>`), confirmed from two or more moments and high from one; the evidence carries the raw numbers. The game is put back from a state saved at the start, even if a trial fails. `watched_at` builds a watched value from a finding's place details, for values that aren't roles. 34 new tests; 1165/1165 on Python 3.11 and 3.13, ruff, format and mypy strict clean on both.
+
+### T-509 – The AI's own rules of play
+- **Objective:** DESIGN.md §3.4a: from its lab tests the lab writes its own rules of play, each with the test that supports it; it checks them against what then happens, and when a rule is wrong or too blunt it says so, shows the evidence, fixes it and logs the change.
+- **Scope:** `ai_goblin_gamer.understanding.play_rules`: `Goal` (keep a value from going down, bring it down, raise it), `Condition` (a memory byte's value is, or isn't, one of some values), `PlayRule` (prefer one action over others for a watched value and goal, under conditions, with the measured findings as its support), `RuleChange` (before, after, why, evidence), `RuleBook` (rules and the change log; saved to the game's store), `make_rule(test, goal, actions)`, `check_rule(adapter, notebook, book, rule_id, moments)` returning a `RuleCheck`.
+- **Acceptance criteria:**
+  1. A rule is made only when one measured action is strictly best for the goal (keep: went down least often; bring down: lowest average change; raise: highest), naming the measured findings that support it. Otherwise no rule ("no action stands out").
+  2. Checking a rule reruns its lab test from new moments where its conditions hold. At each steady moment the rule held if the preferred action did at least as well as every other action there; otherwise it failed there.
+  3. If it failed somewhere, the lab looks for one memory byte whose values at the failing moments never appear at the moments where it held (fewest distinct values first, then fewest at the held moments). If found, the rule gets the condition "unless that byte is one of those values", and, if one action was strictly best at the failing moments, a new rule prefers it when the byte is one of those values. If none is found, the rule is marked unreliable. Every change is logged: the rule before and after, the reason, and each moment's numbers.
+  4. The rule book round-trips through the store with its change log; damaged records are refused. The game is put back after a check.
+- **Expected changes:** `src/ai_goblin_gamer/understanding/play_rules.py`, `src/ai_goblin_gamer/understanding/__init__.py`, `tests/unit/understanding/test_play_rules.py`, ARCHITECTURE.md (A-014, A-015).
+- **Test plan (written before the code):** a scripted game defined in the test (a hazard every 20 frames; Down dodges it on the ground; a flag byte marks "in the air", where Down doesn't help and Up does; a timer byte that differs at every moment): a rule from ground moments prefers Down; a lab test where nothing stands out makes no rule; goals bring down and raise pick the right action; checking at more ground moments holds and changes nothing; checking at mixed moments fails in the air, splits on the flag (not the timer), adds "prefer Up when in the air", and logs both changes with each moment's numbers; a failure with no separating byte marks the rule unreliable; conditions filter the moments a check uses; text of rules and conditions; store round trip and damaged records; bad input refused. Gates as usual (both Pythons).
+- **Result (2026-12-01):** `understanding/play_rules.py` built. A check reads each moment's memory (loading it, then putting the game back), keeps the moments the rule's conditions fit, reruns the lab test there and compares the preferred action with each other action moment by moment. Fixes follow A-015; one more case beyond the plan: a rule wrong at every moment it was checked, with one action clearly better there, is turned round to prefer that action (logged like any fix). On the test game the split chose the "in the air" byte over the timer, as intended; with only a few moments a split can still land on a byte that merely happens to differ, which is why every new or narrowed rule is checked again before it gains support (`held_at`). Re-measuring replaces the `measured:` finding for the same action and value with the latest test; the change log keeps each moment's numbers. 24 new tests; 1189/1189 on Python 3.11 and 3.13, ruff, format and mypy strict clean on both.
 
 ## Session log
 

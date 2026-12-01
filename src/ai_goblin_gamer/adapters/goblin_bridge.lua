@@ -84,6 +84,12 @@ local function handle(message)
     running = false
     return
   end
+  if command == "SCREEN" then
+    -- The reply comes first, then the image itself as a separate message.
+    reply_ok(id, "PNG")
+    comm.socketServerScreenShot()
+    return
+  end
   local handler = handlers[command]
   if handler == nil then
     reply_err(id, "unknown command " .. command)

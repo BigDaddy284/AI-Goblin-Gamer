@@ -11,7 +11,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from practice_game import BUTTONS, RAM_SIZE, PracticeGame
+from png_encode import encode_png
+
+from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
 GREETING = "HELLO goblin-bridge 1"
 
@@ -32,6 +34,9 @@ class Behaviour:
     raw_greeting: bytes | None = None
     caps: str | None = None
     read_reply: str | None = None  # replace every READ reply with this text
+    binary_prefixed: bool = True  # length-prefix the screenshot bytes
+    screenshot: bytes | None = None  # send these bytes instead of the real screenshot
+    hang_up_mid_screenshot: bool = False
 
 
 class FakeBridge:
@@ -130,6 +135,8 @@ class FakeBridge:
             return False
         if command in b.silent:
             return True
+        if command == "SCREEN" and command not in b.silent | b.hang_up | b.error | b.malformed:
+            return self._screen(sock, request_id)
         if command in b.malformed:
             self._send(sock, "what?")
             return True
@@ -143,6 +150,20 @@ class FakeBridge:
             return True
         payload = handler(args)
         self._send(sock, f"R{reply_id} OK" + (f" {payload}" if payload else ""))
+        return True
+
+    def _screen(self, sock: socket.socket, request_id: str) -> bool:
+        b = self.behaviour
+        self._send(sock, f"R{request_id} OK PNG")
+        image = b.screenshot
+        if image is None:
+            image = encode_png(SCREEN_WIDTH, SCREEN_HEIGHT, self.game.render(), alpha=True)
+        if b.hang_up_mid_screenshot:
+            sock.sendall(image[: len(image) // 2])
+            return False
+        if b.binary_prefixed:
+            image = str(len(image)).encode() + b" " + image
+        sock.sendall(image)
         return True
 
     # --- commands -------------------------------------------------------------------------

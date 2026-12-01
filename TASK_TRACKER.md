@@ -327,6 +327,17 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** whole-RAM read equals the practice game's RAM; a range read in the middle; reads of a second domain; a read spanning several chunks (chunk size lowered for the test) sends the right number of `READ` commands with the right offsets and joins the bytes correctly; short reply, long reply, non-hex reply and `ERR` each give `AdapterError`; an out-of-range read sends nothing; the contract (which reads every region) passes; the Lua uses `memory.read_bytes_as_array` with the domain argument. Gates as usual.
 - **Result (2026-12-01):** 11 new tests pass; the contract now reads every region through the bridge. Full suite 477/477. ruff, format check, mypy strict clean. CI run 46700442107 on cfa4d47 green on all four jobs. No exclusions. The 4096-byte chunk limit stays **[verify T-118]** on the real EmuHawk.
 
+### T-114 – BizHawk adapter: screen capture
+- **Objective:** capture the current EmuHawk frame as a `ScreenImage`.
+- **Scope:** `SCREEN` in the adapter, Lua bridge and fake bridge; a small PNG decoder (standard-library zlib only); a binary message reader; `SCREEN` capability turned on.
+- **Design:** the bridge replies `R<id> OK PNG`, then calls `comm.socketServerScreenShot()`, which sends the frame as an image. Whether BizHawk length-prefixes that binary is **[verify T-118]**, so the reader handles both: with a `"{len} "` prefix it reads exactly len bytes; without one it reads PNG chunks up to `IEND`. Expected format PNG (**[verify T-118]**); anything else is an `AdapterError` naming what arrived.
+- **Acceptance criteria:**
+  1. PNG decoder: 8-bit RGB and RGBA, non-interlaced, every filter type (None, Sub, Up, Average, Paeth), multiple IDAT chunks; output is packed RGB (alpha dropped). Unsupported variants (palette, 16-bit, interlaced) and corrupt data (bad signature, bad CRC, truncated, wrong data length) are refused with `AdapterError`.
+  2. Through the bridge, the captured screen equals the practice game's screen pixel for pixel, with prefixed and unprefixed binary.
+  3. A non-PNG or truncated screenshot is an `AdapterError`; the connection's stream stays usable after a good capture (the next command works).
+- **Expected changes:** `adapters/{png,bizhawk}.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,png_encode,test_png,test_bizhawk_screen}.py`.
+- **Test plan (written before the code):** decoder round trips for RGB and RGBA at several sizes with each filter type forced and with mixed filters per row, and with the image data split across several IDAT chunks; each refusal case above; reader unit tests for prefixed, unprefixed and byte-by-byte binary; bridge tests for prefixed/unprefixed capture equality, garbage image, truncated image (bridge hangs up mid-image), and a FRAME request after a capture; contract `test_screen` passes; Lua static check (`comm.socketServerScreenShot`). Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

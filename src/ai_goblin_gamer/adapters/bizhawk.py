@@ -12,6 +12,7 @@ import socket
 from importlib import resources
 
 from ai_goblin_gamer.adapters.base import EmulatorAdapter, ScreenImage, StateHandle
+from ai_goblin_gamer.adapters.png import decode_png, png_end
 from ai_goblin_gamer.core import (
     HASH_HEX_LENGTHS,
     AdapterError,
@@ -66,6 +67,31 @@ class FrameReader:
         if match and int(match.group(1)) in (len(match.group(2)), len(match.group(2)) + 1):
             line = match.group(2)
         return line
+
+    def next_binary(self) -> bytes | None:
+        """The next binary payload (a screenshot), with or without a length prefix."""
+        buffer = self._buffer
+        if not buffer:
+            return None
+        if buffer[:1].isdigit():
+            space = buffer.find(b" ")
+            if space < 0:
+                if not bytes(buffer).isdigit() or len(buffer) > 12:
+                    raise AdapterError("protocol error: bad binary length prefix")
+                return None
+            length = int(buffer[:space])
+            end = space + 1 + length
+            if len(buffer) < end:
+                return None
+            payload = bytes(buffer[space + 1 : end])
+            del buffer[:end]
+            return payload
+        end_of_png = png_end(buffer)
+        if end_of_png is None:
+            return None
+        payload = bytes(buffer[:end_of_png])
+        del buffer[:end_of_png]
+        return payload
 
 
 def frame_command(text: str) -> bytes:
@@ -132,7 +158,7 @@ class BizHawkAdapter(EmulatorAdapter):
         self._next_id = 0
 
     # Capabilities implemented so far; each BizHawk task adds its own.
-    SUPPORTED: frozenset[Capability] = frozenset({Capability.READ_MEMORY})
+    SUPPORTED: frozenset[Capability] = frozenset({Capability.READ_MEMORY, Capability.SCREEN})
     read_chunk = READ_CHUNK
 
     # --- listening ------------------------------------------------------------------------
@@ -176,6 +202,22 @@ class BizHawkAdapter(EmulatorAdapter):
             message = self._reader.next_message()
             if message is not None:
                 return message
+            try:
+                chunk = bridge.recv(65536)
+            except TimeoutError:
+                raise AdapterError("EmuHawk stopped answering (timed out)") from None
+            if not chunk:
+                raise AdapterError("EmuHawk closed the connection")
+            self._reader.feed(chunk)
+
+    def _receive_binary(self) -> bytes:
+        bridge = self._bridge
+        if bridge is None:
+            raise AdapterError("no bridge connected")
+        while True:
+            payload = self._reader.next_binary()
+            if payload is not None:
+                return payload
             try:
                 chunk = bridge.recv(65536)
             except TimeoutError:
@@ -297,7 +339,11 @@ class BizHawkAdapter(EmulatorAdapter):
         raise self._not_yet("memory writes")
 
     def _do_screen(self) -> ScreenImage:
-        raise self._not_yet("screen capture")
+        kind = self._request("SCREEN")
+        if kind != "PNG":
+            raise AdapterError(f"protocol error: unexpected screenshot kind {kind!r}")
+        width, height, pixels = decode_png(self._receive_binary())
+        return ScreenImage(width, height, pixels)
 
     def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
         raise self._not_yet("button input")

@@ -15,7 +15,12 @@ from dataclasses import dataclass
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Button, Frame, GoblinError, InvalidValueError
-from ai_goblin_gamer.understanding.controls import ControlEffect, Press, learn_controls
+from ai_goblin_gamer.understanding.controls import (
+    ControlEffect,
+    Press,
+    input_copies,
+    learn_controls,
+)
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
 
 PLAY_START = "how play starts"
@@ -99,11 +104,7 @@ def _by_button(effects: tuple[ControlEffect, ...]) -> dict[str, dict[Press, Cont
 
 def _common(effects: tuple[ControlEffect, ...]) -> set[tuple[str, int]]:
     """Bytes every button changes (a copy of the pad, say): they say nothing about the game."""
-    touched: dict[str, set[tuple[str, int]]] = {}
-    for effect in effects:
-        if effect.repeatable:
-            touched.setdefault(effect.button.name, set()).update(effect.touched)
-    return set.intersection(*touched.values()) if len(touched) >= 2 else set()
+    return set(input_copies(effects))
 
 
 def _active(effects: tuple[ControlEffect, ...]) -> tuple[str, ...]:

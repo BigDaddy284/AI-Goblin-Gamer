@@ -27,6 +27,7 @@ from ai_goblin_gamer.understanding.findings import Confidence, Evidence, Evidenc
 
 DEFAULT_FRAMES = 30
 DEFAULT_REPEATS = 2
+INPUT_COPY = "input copy: "
 
 
 class Press(Enum):
@@ -201,3 +202,51 @@ def _try_buttons(
                 )
             )
     return tuple(effects)
+
+
+def input_copies(effects: Iterable[ControlEffect]) -> tuple[tuple[str, int], ...]:
+    """Bytes every button changed: a copy of the pad, not a game value.
+
+    Needs at least two buttons with repeatable effects; one button's own effect can't tell a
+    copy of the pad from what the button does.
+    """
+    touched: dict[str, set[tuple[str, int]]] = {}
+    for effect in effects:
+        if not isinstance(effect, ControlEffect):
+            raise InvalidValueError(f"expected a ControlEffect, got {effect!r}")
+        if effect.repeatable:
+            touched.setdefault(effect.button.name, set()).update(effect.touched)
+    if len(touched) < 2:
+        return ()
+    return tuple(sorted(set.intersection(*touched.values())))
+
+
+def input_copy_findings(effects: Iterable[ControlEffect]) -> tuple[Finding, ...]:
+    """One finding per input copy, resting on the control experiments that showed it."""
+    chosen = tuple(effects)
+    copies = input_copies(chosen)
+    if not copies:
+        return ()
+    buttons = sorted({e.button.name for e in chosen if e.repeatable})
+    evidence = tuple(
+        Evidence(
+            EvidenceKind.EXPERIMENT,
+            f"{e.button.name} {e.press.value} changed it, compared with doing nothing",
+            frames=(e.start,),
+            trials=e.repeats,
+            state=e.state,
+            details={"button": e.button.name, "press": e.press.value},
+        )
+        for e in chosen
+        if e.repeatable
+    )
+    return tuple(
+        Finding(
+            f"{INPUT_COPY}{region} 0x{address:04X}",
+            f"every button changes it ({', '.join(buttons)}), so it is a copy of the pad, "
+            "not a game value",
+            Confidence.CONFIRMED,
+            evidence,
+        )
+        for region, address in copies
+    )

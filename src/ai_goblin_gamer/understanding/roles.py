@@ -14,6 +14,7 @@ from enum import Enum
 from typing import Any
 
 from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.understanding.controls import INPUT_COPY
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
 from ai_goblin_gamer.understanding.finish import END_OF_LEVEL
 from ai_goblin_gamer.understanding.notebook import Notebook
@@ -62,8 +63,17 @@ def _progress_values(notebook: Notebook) -> set[str]:
     return found
 
 
+def _input_copies(notebook: Notebook) -> set[str]:
+    return {
+        f.subject.removeprefix(INPUT_COPY)
+        for f in notebook
+        if f.subject.startswith(INPUT_COPY) and usable(f)
+    }
+
+
 def _links(notebook: Notebook, places: Mapping[str, Any]) -> list[_Link]:
     progress = _progress_values(notebook)
+    copies = _input_copies(notebook)  # copies of the pad are never a role
     links: list[_Link] = []
     for finding in notebook:
         if not finding.subject.startswith("relationship: ") or not usable(finding):
@@ -77,6 +87,8 @@ def _links(notebook: Notebook, places: Mapping[str, Any]) -> list[_Link]:
         effect = details.get("effect")
         if details.get("limit") != "lowest" or not isinstance(source, str) or source not in places:
             continue
+        if source in copies:
+            continue
         if not isinstance(effect, tuple):
             continue
         downs = {
@@ -86,7 +98,7 @@ def _links(notebook: Notebook, places: Mapping[str, Any]) -> list[_Link]:
         } - {source}
         if downs & progress:
             links.append(_Link(source, GAME_OVER, finding))
-        for target in sorted(downs - progress):
+        for target in sorted(downs - progress - copies):
             if target in places:
                 links.append(_Link(source, target, finding))
     return links

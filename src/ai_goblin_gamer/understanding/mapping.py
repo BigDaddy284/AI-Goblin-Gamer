@@ -17,7 +17,11 @@ from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.experiments import Experiment
 from ai_goblin_gamer.understanding.candidates import Candidate, find_candidates
-from ai_goblin_gamer.understanding.controls import ControlEffect, learn_controls
+from ai_goblin_gamer.understanding.controls import (
+    ControlEffect,
+    input_copy_findings,
+    learn_controls,
+)
 from ai_goblin_gamer.understanding.events import EventKind, find_events
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
 from ai_goblin_gamer.understanding.finish import (
@@ -284,6 +288,7 @@ def _findings(report: MappingReport, settings: MappingSettings) -> list[Finding]
             )
         )
     findings += [c.to_finding() for c in report.controls]
+    findings += list(input_copy_findings(report.controls))
     findings += [p.to_finding() for p in report.progress]
     level = end_of_level(report.progress)
     findings.append(level if level is not None else end_of_level_not_found(frames))

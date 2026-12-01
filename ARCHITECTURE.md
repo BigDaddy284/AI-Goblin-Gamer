@@ -18,7 +18,7 @@ Dependencies point downward only. A layer may use the layers below it, never abo
 | 1 | Core | `core/` | shared types and errors |
 | – | Storage | `storage/` | notebooks and recordings (SQLite / JSON); used by layers 3–8 through its own interface |
 
-The practice game lives outside the lab package (`practice_game/`) so lab code cannot reach it by accident; only its adapter may import it.
+The practice game lives outside the lab package (`practice/practice_game/`, on the test path only, not shipped) so lab code cannot reach it by accident; only its adapter and the practice game's own tests may import it. `tests/practice_game/test_isolation.py` enforces this.
 
 An automated import check (added with the first layer that has dependents) fails the build on any upward import or any lab import of `practice_game`.
 
@@ -46,4 +46,5 @@ The only network connection the lab may open is to the emulator bridge on the lo
 | A-003 | 2026-12-01 | CI: GitHub Actions, Windows and Linux, Python 3.11 and 3.13 | Accepted | target platform is Windows; Linux keeps the core portable |
 | A-004 | 2026-12-01 | Practice game outside the lab package | Accepted | enforces DESIGN.md §5 "never read its values from source" structurally |
 | A-005 | 2026-12-01 | First emulator BizHawk via Lua over a loopback socket | Proposed (route confirmed in spike T-110) | DESIGN.md §5 |
+| A-007 | 2026-12-01 | Practice game keeps all state in a RAM byte array at seed-chosen addresses | Accepted | memory writes are real cheats, save states are RAM snapshots, and no fixed address can leak into lab code |
 | A-006 | 2026-12-01 | GUI PySide6; NumPy for analysis; SQLite + JSON for storage | Accepted | DESIGN.md §7 |

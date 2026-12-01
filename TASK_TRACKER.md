@@ -120,6 +120,34 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** 96 new tests pass; full suite 224/224 (no regressions). ruff, format check, mypy strict clean (one type fix during the loop: `write_memory` accepts `bytes | bytearray`). CI run 46692616767 on c305565 green on all four jobs. No exclusions. Also tested: loading a save state never erases the write log.
 
+### T-004 – Practice game
+- **Objective:** a small, deterministic game for automated tests that behaves like a real retro game from the outside: its whole state lives in a RAM byte array, it takes button presses one frame at a time, it draws a screen, and it has lives, health, score, a timer, levels, a difficulty setting and an ending.
+- **Scope:** package `practice_game` in `practice/` (outside the lab package and not shipped with it), plus its own tests. **Out of scope:** its adapter (T-005), any lab code.
+- **Design:** a side-scrolling run-and-jump game invented for this project (not modelled on any existing game). Title screen with a difficulty choice; three levels of patrolling enemies and coins; a per-level countdown timer; touching an enemy costs health, landing on one defeats it; health at zero costs a life; no lives left is game over; finishing level 3 shows the ending. Every variable lives in RAM at an address chosen from a **seed**, so different seeds give different memory layouts and lab code can never rely on fixed addresses. RAM also holds noise (a free-running counter, a random-number generator, animation state) like a real game.
+- **Acceptance criteria:**
+  1. Deterministic: same seed and same input sequence give byte-identical RAM and screens.
+  2. The complete game state is RAM (plus the frame count): restoring a snapshot fully restores the game, and writing RAM changes the game (so cheats are real).
+  3. Different seeds give different memory layouts.
+  4. Lives, health, score, timer, levels, difficulty, game over and the ending all work and are reachable by playing with buttons alone.
+  5. The screen is a fixed-size RGB image that visibly changes with the game.
+  6. Isolation: nothing in `src/ai_goblin_gamer` imports or names `practice_game`, and the practice game does not import the lab.
+- **Expected changes:** `practice/practice_game/{__init__,game}.py`, `tests/practice_game/{autopilot,test_game,test_isolation}.py`, `pyproject.toml` (pytest `pythonpath`, mypy and ruff paths).
+- **Test plan (written before the code):**
+  - Power-on: title mode, RAM size fixed, the frame count starts at 0; unknown button names and non-string buttons rejected.
+  - Determinism: two games with the same seed and a long scripted input sequence end with identical RAM, frame and screen; a different seed gives a different layout.
+  - Snapshot/restore: round trip restores RAM and frame; play after restore repeats exactly; wrong-length or non-bytes snapshots rejected.
+  - Title: Left/Right change difficulty within 0–2 (one step per press, not per held frame); Start begins level 1 with full lives, health and timer.
+  - Movement: Right/Left move the player and stop at the level edges; Jump rises and lands back on the ground; no double jump.
+  - Coins: touching a coin adds score once.
+  - Enemies: contact costs health and grants a short invulnerability; landing on an enemy defeats it and adds score; difficulty changes damage.
+  - Lives: health reaching zero costs a life and restarts the level; the last life lost gives game over, which returns to the title.
+  - Timer: counts down once a second; reaching zero costs a life.
+  - Levels and ending: reaching the level end gives a level-clear bonus and moves to the next level; an autopilot that sees only what is needed to play reaches the ending from power-on with buttons alone; the ending persists.
+  - Cheats are real: writing the lives byte to a higher value lets the player survive more deaths.
+  - Screen: fixed size and length; title, play and ending screens differ; the player moving changes the screen.
+  - Isolation: a source scan of `src/ai_goblin_gamer` finds no `practice_game`; `practice_game` source has no `ai_goblin_gamer` import.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

@@ -37,6 +37,7 @@ ai_goblin_gamer = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["practice"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
 filterwarnings = ["error"]
 markers = [
@@ -48,7 +49,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "practice", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PL", "PT", "N"]
@@ -57,5 +58,5 @@ ignore = ["PLR2004"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src", "tests"]
-mypy_path = "src"
+files = ["src", "practice", "tests"]
+mypy_path = "src:practice"

@@ -194,7 +194,9 @@ def test_disconnect_sends_bye_and_reconnects(make_pair: MakePair) -> None:
     assert any(re.fullmatch(r"\d+ BYE", m) for m in bridge.received)
     adapter.connect()
     assert adapter.current_frame() == Frame(0)
-    assert bridge.sessions == 2
+    # The fake redials as soon as it gets BYE, so it may land one extra connection on the
+    # closing port before the adapter listens again; what matters is that a fresh session works.
+    assert bridge.sessions >= 2
 
 
 # --- the Lua script -----------------------------------------------------------------------

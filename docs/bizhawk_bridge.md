@@ -1,0 +1,74 @@
+# BizHawk bridge: route and message format (spike T-110)
+
+How the lab talks to BizHawk / EmuHawk on Windows. This covers emulator mechanics only. Nothing in it is about any game (CLAUDE.md §3).
+
+**Status:** design from BizHawk's published Lua API and community bridges. Items marked **[verify]** must be confirmed against a real EmuHawk in the task named, and this file updated with the result.
+
+## 1. Route
+
+```
+ AI Goblin Gamer (Python)                       EmuHawk (Windows)
+ ┌───────────────────────────┐   TCP 127.0.0.1   ┌──────────────────────────┐
+ │ BizHawkAdapter            │ <───────────────  │ goblin_bridge.lua        │
+ │  - listens on loopback    │   one connection  │  - dials the lab         │
+ │  - sends one command,     │                   │  - runs each command,    │
+ │    waits for its reply    │                   │    replies, never acts   │
+ └───────────────────────────┘                   │    on its own            │
+                                                 └──────────────────────────┘
+```
+
+- **Who listens.** EmuHawk's built-in Lua socket (`comm.socketServer*`) is an *outbound client*. So the lab opens the TCP server, bound to `127.0.0.1` only, and EmuHawk dials in. The user starts EmuHawk with `--socket_ip=127.0.0.1 --socket_port=<port>` (or sets the same under Config → Customize → External Tools) and loads `goblin_bridge.lua` in the Lua Console. **[verify T-111]** that both ways of setting the address work on the user's BizHawk version.
+- **Offline guard.** Only loopback is used, so the T-007 guard allows it. The adapter refuses any configured address that isn't loopback, even before the guard would.
+- **Why not LuaSocket inside BizHawk.** It needs extra native DLLs dropped into BizHawk, and DESIGN.md §8 rules out running unrestricted third-party scripts. The built-in socket needs nothing installed.
+- **Lockstep.** The bridge only moves the game when it's told to. It pauses the emulator (`client.pause()`) on start. While it waits for a command it calls `emu.yield()`, so the emulator window stays responsive without advancing. `ADVANCE n` runs `emu.frameadvance()` n times with the held buttons set each frame (`joypad.set`). This gives exact frame control for experiments, and it's what makes replays reproducible. **[verify T-116]** that `emu.frameadvance()` advances exactly one frame while paused.
+- **One command in flight.** The lab sends a command and waits for its reply, which keeps both sides simple and ordered. A reply that doesn't arrive within the timeout counts as a lost connection (`AdapterError`), and that's handled in T-118.
+
+## 2. Framing
+
+BizHawk requires every message it *receives* to be prefixed with its length in decimal and a space: `"{len} {msg}"`, where len is the length of `msg` in bytes. The lab sends every command that way.
+
+Messages *from* BizHawk can arrive with or without that prefix, depending on the version. **[verify T-111]** which form the user's version uses. The lab's reader accepts both: if the bytes before the first space are all digits and the length matches, it strips the prefix. Separately, every bridge message ends with `\n`, so a message is complete either way.
+
+All text is ASCII. Names that may contain spaces or other characters (memory domains, buttons) are sent as hex of their UTF-8 bytes. Byte data is lowercase hex.
+
+## 3. Messages
+
+The lab sends commands: `<id> <COMMAND> [args...]`, where `id` is a counter. The bridge replies `<id> OK [payload]` or `<id> ERR <hex(message)>`. A reply with a different id is a protocol error.
+
+| Command | Args | OK payload | Lua used |
+|---|---|---|---|
+| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `1`) | `comm.socketServerSend` |
+| `CAPS` | – | domains `hex(name):size` comma list; `;`; buttons `hex(name)` comma list | `memory.getmemorydomainlist`, `memory.getmemorydomainsize`, `joypad.get` |
+| `GAME` | – | `<system> <hash>` | `emu.getsystemid`, `gameinfo.getromhash` |
+| `FRAME` | – | frame number | `emu.framecount` |
+| `ADVANCE` | `n` | new frame number | `joypad.set`, `emu.frameadvance` |
+| `BUTTONS` | `hex(name)` comma list (may be empty) | – | stored; applied each frame by `joypad.set` |
+| `SPEED` | percent | – | `client.speedmode` |
+| `READ` | `hex(domain) addr len` | hex bytes | `memory.read_bytes_as_array` |
+| `WRITE` | `hex(domain) addr hexbytes` | – | `memory.write_bytes_as_array` |
+| `SCREEN` | – | `<w> <h>` then a screenshot message | `comm.socketServerScreenShot` |
+| `SAVE` | – | state id | `memorysavestate.savecorestate` |
+| `LOAD` | id | – | `memorysavestate.loadcorestate` |
+| `DROP` | id | – | `memorysavestate.removestate` |
+| `BYE` | – | – | bridge stops and unpauses |
+
+Notes:
+
+- **Reads** are split into chunks of at most 4096 bytes, because community bridges report that as a per-call limit. **[verify T-113]**
+- **Hash.** `GAME` returns whatever hash BizHawk reports. The adapter picks the algorithm from the digest length (8 hex: crc32, 32: md5, 40: sha1, 64: sha256) and refuses anything else rather than guessing.
+- **Writable domains.** BizHawk's Lua API has no way to ask whether a domain can be written. The adapter treats a domain as writable unless its name contains `ROM` (case-insensitive). That's a rule about emulator domain naming, not about any game, and testing writability by writing would dirty the clean history. **[verify T-117]** on the user's cores. A write to a domain that turns out read-only fails, and it's already logged before the attempt (T-003).
+- **Buttons.** `joypad.get()` is expected to return every button of the attached controllers with its state. The names are taken from its keys. **[verify T-112]** If it returns only pressed buttons, the fallback is `joypad.getimmediate()`.
+- **Screen.** `comm.socketServerScreenShot()` sends the current frame as an image over the socket. **[verify T-114]** its format (expected PNG) and framing. The lab decodes PNG itself (zlib from the standard library, no new dependency) into the `ScreenImage` RGB format. Fallback if it isn't usable: `client.screenshot(path)` into a temporary folder the lab owns and deletes. That's a picture file, never a ROM or save file.
+- **Save states** are in-memory core states (`memorysavestate`). Nothing is written to disk, which matches CLAUDE.md §5.
+- **Power-on** (needed for clean-start challenge runs) is `client.reboot_core()`. It's added to the protocol in E-5 once the challenge runner needs it. **[verify then]**
+
+## 4. Failure handling (T-118)
+
+- EmuHawk closed or the script stopped: the socket closes, and the next command fails with `AdapterError`. The Game tab already turns that into "Lost connection" (T-009).
+- No reply within the timeout (default 5 s, longer for `ADVANCE n` with a large n): `AdapterError`, then disconnect.
+- `ERR` replies become `AdapterError` carrying the bridge's message. A malformed reply or a mismatched id becomes `AdapterError("protocol error")` and disconnects.
+- Only one EmuHawk may connect. A second connection attempt is closed straight away.
+
+## 5. Testing without BizHawk
+
+The bridge protocol is tested in CI against a **fake bridge**: a Python thread that speaks the protocol above, backed by the practice game. That way the real `BizHawkAdapter` code (framing, chunking, hex, timeouts, errors) runs under the T-006 adapter contract on every commit. The Lua script itself can only run inside EmuHawk, so it gets a written manual check on the user's PC (T-118). Every **[verify]** item above is part of that check.

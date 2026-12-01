@@ -45,6 +45,7 @@ The only network connection the lab may open is to the emulator bridge on the lo
 | A-002 | 2026-12-01 | Tooling: pytest, ruff (lint and format), mypy strict | Accepted | one fast linter/formatter; strict typing catches interface drift between layers |
 | A-003 | 2026-12-01 | CI: GitHub Actions, Windows and Linux, Python 3.11 and 3.13 | Accepted | target platform is Windows; Linux keeps the core portable |
 | A-004 | 2026-12-01 | Practice game outside the lab package | Accepted | enforces DESIGN.md §5 "never read its values from source" structurally |
-| A-005 | 2026-12-01 | First emulator BizHawk via Lua over a loopback socket | Proposed (route confirmed in spike T-110) | DESIGN.md §5 |
+| A-005 | 2026-12-01 | First emulator BizHawk via Lua over a loopback socket: the lab listens on 127.0.0.1, EmuHawk's built-in Lua socket dials in, lockstep text protocol (`docs/bizhawk_bridge.md`) | Accepted (spike T-110; [verify] items checked on the user's PC in T-111–T-118) | DESIGN.md §5; built-in socket needs no third-party DLLs (§8) |
 | A-007 | 2026-12-01 | Practice game keeps all state in a RAM byte array at seed-chosen addresses | Accepted | memory writes are real cheats, save states are RAM snapshots, and no fixed address can leak into lab code |
+| A-008 | 2026-12-01 | BizHawk adapter tested in CI against a fake bridge that speaks the real protocol over a real loopback socket | Accepted | the real adapter code runs the contract suite on every commit; only the Lua script needs the user's PC |
 | A-006 | 2026-12-01 | GUI PySide6; NumPy for analysis; SQLite + JSON for storage | Accepted | DESIGN.md §7 |

@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-202 (In progress). T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 2 does not depend on it.
-- **Last approved checkpoint:** `main` after T-201
+- **Current task:** T-203 (In progress). T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 2 does not depend on it.
+- **Last approved checkpoint:** `main` after T-202
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed for T-119).
@@ -35,7 +35,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-118 | BizHawk adapter: disconnect handling, window hookup, bridge script tested under a mock EmuHawk | 1 | Done (merged) | 32/32 new, 595/595 total + gates; CI 4/4 (run 46706365193) | 1e9d364 |
 | T-119 | BizHawk real-emulator check on the user's PC (manual; all [verify] items) | 1 | – | manual | – |
 | T-201 | Per-frame recording of memory, screen and inputs | 2 | Done (merged) | 18/18 new, 613/613 total + gates; CI 4/4 (run 46707251160) | ba7198f |
-| T-202 | Memory change detection | 2 | – | – | – |
+| T-202 | Memory change detection | 2 | Done (merged) | 18/18 new, 631/631 total + gates; CI 4/4 (run 46709487600) | c74b7ee |
 | T-203 | Screen change detection | 2 | – | – | – |
 | T-204 | Save-state experiment harness (repeatable trials) | 2 | – | – | – |
 | T-205 | Clean-history tracking: the session and every save state record whether anything was ever written | 2 | – | – | – |
@@ -425,9 +425,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   4. Analysing 600 frames of 2 KB is fast (well under a second).
 - **Expected changes:** `pyproject.toml`, `src/ai_goblin_gamer/observation/memory_changes.py`, `tests/unit/observation/test_memory_changes.py`.
 - **Test plan (written before the code):** hand-built recordings with known bytes (constant, counter, counter with wrap, a byte changing only at chosen steps, a byte changing at those steps and elsewhere, a two-value toggle); every query checked exactly; `diff_memory` normal, no change, region mismatch, size mismatch; index bounds checked; region not in recording refused; recording too short (one record) gives no changes and no counters; practice recording: change counts equal a brute-force comparison and at least one steady counter exists (no address assumed); 600×2 KB analysis under 1 s. Gates as usual.
+- **Result (2026-12-01):** 18 new tests pass; full suite 631/631. Two CI failures fixed in the loop: (1) mypy on Python 3.11 runs with older NumPy type stubs and saw `Any` returned from `change_counts`; fixed with an explicit typed variable, checked locally against both NumPy versions. (2) A T-111 reconnect test asserted exactly two bridge sessions, but the fake bridge can land one extra connection on the closing port; the test now checks that a fresh session works (the requirement), not the incidental count. CI run 46709487600 on c74b7ee green on all four jobs. No exclusions.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged. T-118 built (1e9d364), all gates green, merged. Phase 1 automated work complete; T-119 needs the user's PC (asked). T-201 built (ba7198f), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged. T-118 built (1e9d364), all gates green, merged. Phase 1 automated work complete; T-119 needs the user's PC (asked). T-201 built (ba7198f), all gates green, merged. T-202 built (c74b7ee), all gates green after two CI fixes, merged.

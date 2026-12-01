@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-002 (In progress)
+- **Current task:** T-002 complete on branch `t-002-core-types`, waiting for the user's approval to merge; next is T-003
 - **Last approved checkpoint:** `main` after T-001 (merged with the user's approval, 2026-12-01)
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -15,7 +15,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 |---|---|---|---|---|---|
 | T-000 | Governing documents: DESIGN, CLAUDE, TASK_TRACKER, TESTING_STRATEGY, ARCHITECTURE | 0 | Done | n/a (docs only; manual review passed) | 9748467 |
 | T-001 | Python project scaffold, tooling and CI (Windows + Linux) | 1 | Done (merged) | 10/10 + gates; CI 4/4 | 83015c0 |
-| T-002 | Core types and errors (Button, Frame, MemoryRegion, GameId, Capabilities) | 1 | – | – | – |
+| T-002 | Core types and errors (Button, Frame, MemoryRegion, GameId, Capabilities) | 1 | Done (awaiting merge) | 118/118 new, 128/128 total + gates; CI 4/4 | 4c95cc4 |
 | T-003 | Emulator adapter interface with capability checks, including memory write and a write log | 1 | – | – | – |
 | T-004 | Practice game: small deterministic game with lives, health, score, levels and an ending, values hidden from lab code | 1 | – | – | – |
 | T-005 | Practice-game adapter implementing the full interface, with fault injection | 1 | – | – | – |
@@ -91,7 +91,9 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - GameId: valid construction; digest upper/lower normalised and equal; non-hex, odd-length, too-short digests rejected; unknown or empty algorithm rejected; digest length must match the algorithm; system with path separators, spaces or reserved characters rejected; `key` contains only safe characters and round-trips uniqueness (different digests give different keys).
   - Capability / Capabilities: `supports` true and false; `require` passes or raises with an explanation naming the capability; `region()` hit and miss (miss raises `InvalidValueError`); `missing()` lists exactly the unsupported capabilities in a stable order; duplicate region names and duplicate buttons rejected; writable region without `WRITE_MEMORY` rejected; `READ_MEMORY` without any region rejected; `INPUT` without buttons rejected; wrong element types rejected; immutable and hashable.
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+- **Result (2026-12-01):** 118 new tests (parametrised cases counted individually) all pass; full suite 128/128 including T-001's 10 (no regressions). ruff, format check and mypy strict clean. CI run 46689295317 on 4c95cc4 green on all four jobs. No exclusions. One tooling change: pytest uses `--import-mode=importlib` so test modules in different folders can share a file name.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
+- **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.

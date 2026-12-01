@@ -68,7 +68,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-507 | Measurements and lab tests from save states | 5 | Done (merged) | 34/34 new, 1165/1165 total + gates; CI 4/4 (run 46738353973) | b3e5a4a |
 | T-509 | The AI's own rules of play, checked against what happens and fixed | 5 | Done (merged) | 24/24 new, 1189/1189 total + gates; CI 4/4 (run 46740042837) | 2318e01 |
 | T-510a | Releasing save states the lab no longer needs (every adapter; thinking ahead makes many) | 5 | Done (merged) | 14/14 new, 1203/1203 total + gates; CI 4/4 (run 46741245429) | f3d45bb |
-| T-510 | Thinking ahead with save states (never writes, never part of the run) | 5 | In progress | – | – |
+| T-510 | Thinking ahead with save states (never writes, never part of the run) | 5 | Done (pending CI) | 24/24 new, 1227/1227 total + gates | – |
 | T-510b | The "no thinking ahead" rule: a challenge can turn thinking ahead off, and the referee checks it | 5 | – | – | – |
 | T-511 | The player AI: practising and attempting challenges | 5 | – | – | – |
 | T-512 | First working demonstration on the practice game (DESIGN.md §10) | 5 | – | – | – |
@@ -841,6 +841,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   5. The scorer adds weighted aims and drops futures that break a guard; it refuses values outside the recorded memory.
 - **Expected changes:** `src/ai_goblin_gamer/player/__init__.py`, `src/ai_goblin_gamer/player/thinking.py`, `tests/unit/player/test_thinking.py`.
 - **Test plan (written before the code):** a scripted game defined in the test (a hazard every 20 frames that ducking avoids; running moves forward but only when not ducking): thinking two options deep picks run or duck correctly around a hazard; a player that thinks before each move runs a counted "reach position N with no damage" run that passes and is proven by replay; ties go to the earlier option; all futures dropped gives no choice; the number of futures matches the beam; the game is put back and no state is left behind (also when the evaluation raises); a frame hook that writes while thinking raises the error; scorer aims and guards, and its refusals; bad options, depth and beam refused. Gates as usual (both Pythons).
+- **Result (2026-12-01):** `player/thinking.py` built: a beam search over options, each future played from a save state with the recorder (no screen), scored by the evaluation on the whole imagined path from the current moment. Parent states are released as soon as their children exist and dropped children at once, so at most `beam` states are held between levels; everything is released and the game loaded back in a `finally`. A write while imagining is detected from the write log after the game is put back. In the counted-run test the thinking player ducked exactly before each hazard, finished the level unhurt with no rewinds, and the replay proof held. 24 new tests; 1227/1227 on Python 3.11 and 3.13, ruff, format and mypy strict clean on both.
 
 ## Session log
 

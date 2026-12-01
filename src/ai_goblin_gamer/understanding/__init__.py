@@ -23,6 +23,11 @@ from ai_goblin_gamer.understanding.notebook import (
     finding_from_record,
     finding_to_record,
 )
+from ai_goblin_gamer.understanding.relationships import (
+    RelationKind,
+    Relationship,
+    find_relationships,
+)
 
 __all__ = [
     "Candidate",
@@ -38,11 +43,14 @@ __all__ = [
     "Notebook",
     "Occurrence",
     "Press",
+    "RelationKind",
+    "Relationship",
     "Verdict",
     "allowed_confidence",
     "candidate_series",
     "find_candidates",
     "find_events",
+    "find_relationships",
     "finding_from_record",
     "finding_to_record",
     "learn_controls",

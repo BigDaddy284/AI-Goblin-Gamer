@@ -21,7 +21,9 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="a Windows batch
 def setup(tmp_path: Path) -> tuple[Path, Path]:
     build = tmp_path / "build"
     build.mkdir()
-    shutil.copy(LAUNCHER, build / LAUNCHER.name)
+    # Same file under a name without spaces, so the test's own command line stays simple;
+    # the launcher works from its own folder (%~dp0), whatever it is called.
+    shutil.copy(LAUNCHER, build / "launcher.bat")
     emu_dir = tmp_path / "Some BizHawk (copy)"
     emu_dir.mkdir()
     emu = emu_dir / "EmuHawk.exe"
@@ -31,7 +33,7 @@ def setup(tmp_path: Path) -> tuple[Path, Path]:
 
 def run(build: Path, *args: str, typed: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["cmd", "/c", str(build / LAUNCHER.name), *args],
+        ["cmd", "/c", str(build / "launcher.bat"), *args],
         input=typed,
         capture_output=True,
         text=True,

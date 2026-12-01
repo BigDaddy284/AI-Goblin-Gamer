@@ -192,7 +192,7 @@ def test_nothing_found_is_said_plainly() -> None:
     report = map_game(game, notebook, QUICK)
     assert report.watched == ()
     assert report.skipped == ("RAM", "ROM")
-    for subject in ("candidate values", "events", "relationships"):
+    for subject in ("candidate values", "events", "relationships", "finish: end of level"):
         finding = notebook.get(subject)
         assert finding is not None
         assert finding.confidence is Confidence.UNKNOWN

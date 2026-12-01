@@ -18,6 +18,14 @@ from ai_goblin_gamer.understanding.findings import (
     Verdict,
     allowed_confidence,
 )
+from ai_goblin_gamer.understanding.finish import (
+    END_OF_LEVEL,
+    Progress,
+    Rise,
+    end_of_level,
+    end_of_level_not_found,
+    find_progress,
+)
 from ai_goblin_gamer.understanding.mapping import (
     MappingReport,
     MappingSettings,
@@ -38,6 +46,7 @@ from ai_goblin_gamer.understanding.relationships import (
 )
 
 __all__ = [
+    "END_OF_LEVEL",
     "Candidate",
     "CandidateKind",
     "Change",
@@ -53,15 +62,20 @@ __all__ = [
     "Notebook",
     "Occurrence",
     "Press",
+    "Progress",
     "RelationKind",
     "Relationship",
+    "Rise",
     "Verdict",
     "allowed_confidence",
     "candidate_series",
+    "end_of_level",
+    "end_of_level_not_found",
     "evidence_from_record",
     "evidence_to_record",
     "find_candidates",
     "find_events",
+    "find_progress",
     "find_relationships",
     "finding_from_record",
     "finding_to_record",

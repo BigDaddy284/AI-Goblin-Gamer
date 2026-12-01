@@ -19,6 +19,13 @@ from ai_goblin_gamer.understanding.candidates import Candidate, find_candidates
 from ai_goblin_gamer.understanding.controls import ControlEffect, learn_controls
 from ai_goblin_gamer.understanding.events import EventKind, find_events
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
+from ai_goblin_gamer.understanding.finish import (
+    END_OF_LEVEL,
+    Progress,
+    end_of_level,
+    end_of_level_not_found,
+    find_progress,
+)
 from ai_goblin_gamer.understanding.notebook import Notebook
 from ai_goblin_gamer.understanding.relationships import Relationship, find_relationships
 
@@ -63,6 +70,7 @@ class MappingReport:
     events: tuple[EventKind, ...]
     relationships: tuple[Relationship, ...]
     controls: tuple[ControlEffect, ...]
+    progress: tuple[Progress, ...] = field(default=())
     recorded: tuple[str, ...] = field(default=())  # subjects written to the notebook
 
 
@@ -164,6 +172,7 @@ def _session(
     observations = [(p.recording, find_events(p.recording, candidates)) for p in plays]
     events = observations[0][1]
     relationships = find_relationships(observations, candidates)
+    progress = find_progress([p.recording for p in plays], candidates)
     explore.restore()
     controls = learn_controls(
         adapter, watched, frames=settings.control_frames, repeats=settings.control_repeats
@@ -171,10 +180,18 @@ def _session(
     cheats = cheats or not adapter.history.clean
     played = settings.probe_frames + settings.plays * settings.play_frames
     report = MappingReport(
-        watched, skipped, played, cheats, candidates, events, relationships, controls
+        watched, skipped, played, cheats, candidates, events, relationships, controls, progress
     )
     recorded = []
     for finding in _findings(report, settings):
+        held = notebook.get(finding.subject)
+        if (
+            finding.subject == END_OF_LEVEL
+            and finding.confidence is Confidence.UNKNOWN
+            and held is not None
+            and held.confidence > Confidence.UNKNOWN
+        ):
+            continue  # what was seen is never replaced by "not found this time"
         kept = notebook.record(finding.marked_with_cheats() if cheats else finding)
         recorded.append(kept.subject)
     return dataclasses.replace(report, recorded=tuple(recorded))
@@ -215,4 +232,7 @@ def _findings(report: MappingReport, settings: MappingSettings) -> list[Finding]
             )
         )
     findings += [c.to_finding() for c in report.controls]
+    findings += [p.to_finding() for p in report.progress]
+    level = end_of_level(report.progress)
+    findings.append(level if level is not None else end_of_level_not_found(frames))
     return findings

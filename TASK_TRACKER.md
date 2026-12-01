@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-301 (In progress). Phase 2 automated work complete. T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 3 does not depend on it.
+- **Current task:** T-300 (In progress), then T-301. Phase 2 automated work complete. T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 3 does not depend on it.
 - **Last approved checkpoint:** `main` after T-205
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -39,6 +39,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-203 | Screen change detection | 2 | Done (merged) | 11/11 new, 642/642 total + gates; CI 4/4 (run 46710580416) | a2c0494 |
 | T-204 | Save-state experiment harness (repeatable trials) | 2 | Done (merged) | 15/15 new, 657/657 total + gates; CI 4/4 (run 46711539031) | 89c8938 |
 | T-205 | Clean-history tracking: the session and every save state record whether anything was ever written | 2 | Done (merged) | 17/17 new (11 unit, 6 contract runs), 674/674 total + gates; CI 4/4 (run 46712192006) | 364dba5 |
+| T-300 | Layer import check and write chokepoint check (promised in ARCHITECTURE.md §1, missing) | 3 | – | – | – |
 | T-301 | Findings, confidence levels and evidence trails (a finding can't exist without evidence) | 3 | – | – | – |
 | T-302 | The notebook: one per game, saved locally by game hash, export and import (imported findings marked) | 3 | – | – | – |
 | T-303 | Candidate values: counters, bounded values and multi-byte numbers found in recordings | 3 | – | – | – |
@@ -472,6 +473,17 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Expected changes:** `src/ai_goblin_gamer/adapters/base.py`, `src/ai_goblin_gamer/adapters/__init__.py`, `tests/unit/adapters/test_history.py`, `tests/contract/adapter_contract.py`, ARCHITECTURE.md decision A-009.
 - **Test plan (written before the code):** fake adapter: fresh connection clean and not from power-on; write taints the timeline and the log; save before/after a write records clean/tainted; load clean state after writes gives clean timeline, session still tainted; load tainted state taints the timeline; chains (save A clean, write, save B, load A, save C → C clean); failed write (backend raises) still taints; failed load merges both histories without duplicates; unknown handle and handle from before a reconnect refused without a backend call; history needs a connection; `History` validation and `clean_start` truth table; histories are immutable snapshots (later writes don't change an earlier state's history). Contract: save, write, save, load first → clean; load second → tainted; skipped parts require the capability error as usual. Gates as usual.
 - **Result (2026-12-01):** 11 unit tests and the new contract check (run on all 6 contract adapters) pass; full suite 674/674. Decision A-009 recorded. CI run 46712192006 on 364dba5 green on all four jobs. No exclusions. Known limitation, by design: until power-on exists (E-5) no state has `clean_start`, so no challenge run can count yet; that is the honest answer, not a gap in the check.
+
+### T-300 – Layer import check and write chokepoint check
+- **Objective:** ARCHITECTURE.md §1 promised an automated import check "added with the first layer that has dependents"; observation and ui already depend on lower layers and the check was never added. Add it now, before the understanding layer exists, together with a check that nothing but the cheat system calls memory writes (CLAUDE.md §2b, §5).
+- **Scope:** `tests/unit/test_layers.py` (a static check over `src/ai_goblin_gamer` using `ast`); ARCHITECTURE.md §1 updated with the exact rules (storage may use only core; layers 3–8 may use storage; `cli`/`__main__` sit on top). No product code changes expected.
+- **Acceptance criteria:**
+  1. The build fails on any import from a lower layer to a higher one, any import of storage from layers 1–2, any storage import above core, any relative import, and any import of a subpackage the layer table doesn't know.
+  2. The build fails if anything outside `adapters/` (which defines it) and `cheats/` calls `write_memory`, or anything outside `adapters/` calls `_do_write_memory`.
+  3. Imports anywhere in a file count (inside functions, `TYPE_CHECKING` blocks, `import a.b as c`).
+  4. The current tree passes.
+- **Expected changes:** `tests/unit/test_layers.py`, `ARCHITECTURE.md`.
+- **Test plan (written before the code):** the checker is tested on synthetic sources: allowed downward and same-layer imports pass; an upward import, a function-level upward import, `import ai_goblin_gamer.ui as x` from observation, a relative import, an unknown subpackage, storage importing observation, adapters importing storage, a `write_memory` call in observation, `_do_write_memory` in cheats all fail with a message naming file and import; a `write_memory` call in cheats passes. Then the real tree is checked. Gates as usual.
 
 ## Session log
 

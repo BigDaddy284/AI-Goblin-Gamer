@@ -20,7 +20,14 @@ Dependencies point downward only. A layer may use the layers below it, never abo
 
 The practice game lives outside the lab package (`practice/practice_game/`, on the test path only, not shipped) so lab code cannot reach it by accident; only its adapter and the practice game's own tests may import it. `tests/practice_game/test_isolation.py` enforces this.
 
-An automated import check (added with the first layer that has dependents) fails the build on any upward import or any lab import of `practice_game`.
+Automated checks (`tests/unit/test_layers.py`, T-300, and `tests/practice_game/test_isolation.py`) fail the build on:
+- an import from a lower layer to a higher one (same layer is fine; `cli` and `__main__` sit above `ui`; the package root counts as core);
+- storage importing anything but core, or layers 1–2 importing storage;
+- a relative import, or an import of a subpackage the layer table doesn't list;
+- a call to `write_memory` anywhere but `adapters/` and `cheats/`, or to `_do_write_memory` outside `adapters/`;
+- any lab mention of `practice_game` or `practice_adapter`.
+
+Storage handles plain records (JSON-able values and bytes). The layer that owns a type converts it to and from those records, so storage never needs to know about findings, cheats or runs.
 
 ## 2. Key interfaces
 

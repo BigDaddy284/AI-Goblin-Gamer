@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-007 (In progress)
-- **Last approved checkpoint:** `main` after T-006
+- **Current task:** T-008 (In progress)
+- **Last approved checkpoint:** `main` after T-007
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -21,7 +21,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-004 | Practice game: small deterministic game with lives, health, score, levels and an ending, values hidden from lab code | 1 | Done (merged) | 37/37 new, 261/261 total + gates; CI 4/4 | 10734ce |
 | T-005 | Practice-game adapter implementing the full interface, with fault injection | 1 | Done (merged) | 31/31 new, 292/292 total + gates; CI 4/4 | ecde84d |
 | T-006 | Adapter contract test suite, reused by every real adapter | 1 | Done (merged) | 34/34 new, 326/326 total + gates; CI 4/4 (run 46695129747) | b650995 |
-| T-007 | Offline guard: the lab connects only to the local emulator, proven by a test | 1 | – | – | – |
+| T-007 | Offline guard: the lab connects only to the local emulator, proven by a test | 1 | Done (merged) | 31/31 new, 357/357 total + gates; CI 4/4 (run 46695855785) | dcef7ae |
 | T-008 | Main window shell: Game, Map, Cheats, Challenges, Notebook placeholders | 1 | – | – | – |
 | T-009 | Live game screen and connect / disconnect in the window | 1 | – | – | – |
 | T-110 | Spike: BizHawk Lua bridge route and message format | 1 | – | n/a (docs only) | – |
@@ -216,9 +216,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Fresh process: `python -c` that imports the package and tries an outside connection exits with the block message, never a network error.
   - Static scan: no forbidden client module imported anywhere under `src/ai_goblin_gamer`.
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+- **Result (2026-12-01):** 31 new tests pass; full suite 357/357, which now all run under the guard (any test that reached outside would fail). ruff, format check, mypy strict clean. CI run 46695855785 on dcef7ae green on Windows and Linux. No exclusions. Known limit, recorded honestly: the guard sees sockets opened through Python; native code that opens its own sockets (for example a GUI toolkit's networking classes) is outside Python's audit hooks, so such modules must not be used for networking. The import scan covers Python clients; T-008 adds the Qt network module to the scan when Qt arrives.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. End of session: 7 tasks done (T-000 to T-006), 326/326 tests, CI green; current task T-007; no blockers.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged.

@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-300 (In progress), then T-301. Phase 2 automated work complete. T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 3 does not depend on it.
-- **Last approved checkpoint:** `main` after T-205
+- **Current task:** T-301 (In progress). Phase 2 automated work complete. T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 3 does not depend on it.
+- **Last approved checkpoint:** `main` after T-300
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed for T-119).
@@ -39,7 +39,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-203 | Screen change detection | 2 | Done (merged) | 11/11 new, 642/642 total + gates; CI 4/4 (run 46710580416) | a2c0494 |
 | T-204 | Save-state experiment harness (repeatable trials) | 2 | Done (merged) | 15/15 new, 657/657 total + gates; CI 4/4 (run 46711539031) | 89c8938 |
 | T-205 | Clean-history tracking: the session and every save state record whether anything was ever written | 2 | Done (merged) | 17/17 new (11 unit, 6 contract runs), 674/674 total + gates; CI 4/4 (run 46712192006) | 364dba5 |
-| T-300 | Layer import check and write chokepoint check (promised in ARCHITECTURE.md §1, missing) | 3 | – | – | – |
+| T-300 | Layer import check and write chokepoint check (promised in ARCHITECTURE.md §1, missing) | 3 | Done (merged) | 23/23 new, 697/697 total + gates; CI 4/4 (run 46712831068) | bc5ab98 |
 | T-301 | Findings, confidence levels and evidence trails (a finding can't exist without evidence) | 3 | – | – | – |
 | T-302 | The notebook: one per game, saved locally by game hash, export and import (imported findings marked) | 3 | – | – | – |
 | T-303 | Candidate values: counters, bounded values and multi-byte numbers found in recordings | 3 | – | – | – |
@@ -484,9 +484,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   4. The current tree passes.
 - **Expected changes:** `tests/unit/test_layers.py`, `ARCHITECTURE.md`.
 - **Test plan (written before the code):** the checker is tested on synthetic sources: allowed downward and same-layer imports pass; an upward import, a function-level upward import, `import ai_goblin_gamer.ui as x` from observation, a relative import, an unknown subpackage, storage importing observation, adapters importing storage, a `write_memory` call in observation, `_do_write_memory` in cheats all fail with a message naming file and import; a `write_memory` call in cheats passes. Then the real tree is checked. Gates as usual.
+- **Result (2026-12-01):** 23 new tests pass (22 on the checker with synthetic sources, 1 on the real tree); full suite 697/697. A planted upward import in `observation/` was caught with a message naming the file and line, then removed. The current tree has no violations. CI run 46712831068 on bc5ab98 green on all four jobs. No exclusions.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged. T-118 built (1e9d364), all gates green, merged. Phase 1 automated work complete; T-119 needs the user's PC (asked). T-201 built (ba7198f), all gates green, merged. T-202 built (c74b7ee), all gates green after two CI fixes, merged. T-203 built (a2c0494), all gates green, merged. T-204 built (89c8938), all gates green after one CI flake fix, merged. T-205 built (364dba5), all gates green, merged. Phase 2 complete; E-3 split into T-301 to T-307.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged. T-118 built (1e9d364), all gates green, merged. Phase 1 automated work complete; T-119 needs the user's PC (asked). T-201 built (ba7198f), all gates green, merged. T-202 built (c74b7ee), all gates green after two CI fixes, merged. T-203 built (a2c0494), all gates green, merged. T-204 built (89c8938), all gates green after one CI flake fix, merged. T-205 built (364dba5), all gates green, merged. Phase 2 complete; E-3 split into T-301 to T-307. T-300 (the missing layer check) built (bc5ab98), all gates green, merged.

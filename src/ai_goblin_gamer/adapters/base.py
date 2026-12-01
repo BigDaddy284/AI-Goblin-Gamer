@@ -373,6 +373,20 @@ class EmulatorAdapter(ABC):
             raise
         self._history = target
 
+    def release_state(self, handle: StateHandle) -> None:
+        """Let the emulator free a save state the lab no longer needs.
+
+        The game, the timeline and the write log are untouched. Afterwards the state is
+        unknown: loading or releasing it again is refused. If the emulator fails, the lab
+        forgets the state anyway (it can't trust it any more) and the error is raised.
+        """
+        self._require(Capability.SAVE_STATES)
+        self._known_state(handle)
+        try:
+            self._call(lambda: self._do_release_state(handle))
+        finally:
+            del self._state_histories[handle.id]
+
     # --- power-on -------------------------------------------------------------------------
 
     def power_on(self) -> None:
@@ -436,6 +450,9 @@ class EmulatorAdapter(ABC):
 
     @abstractmethod
     def _do_load_state(self, handle: StateHandle) -> None: ...
+
+    def _do_release_state(self, handle: StateHandle) -> None:  # noqa: B027 (optional)
+        """Free the state. The default keeps it in the emulator (only the lab forgets it)."""
 
     def _do_power_on(self) -> None:
         """Restart the game. Adapters that report ``POWER_ON`` must override this."""

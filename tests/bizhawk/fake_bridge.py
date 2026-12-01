@@ -57,6 +57,7 @@ class FakeBridge:
         self.held: tuple[str, ...] = ()
         self.speed = 100
         self.states: dict[str, bytes] = {}
+        self.saved = 0
         self.sessions = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -220,12 +221,17 @@ class FakeBridge:
         return ""
 
     def _cmd_save(self, args: list[str]) -> str:
-        state_id = f"{{guid-{len(self.states)}}}"
+        self.saved += 1
+        state_id = f"{{guid-{self.saved}}}"
         self.states[state_id] = self.game.snapshot()
         return state_id.encode().hex()
 
     def _cmd_load(self, args: list[str]) -> str:
         self.game.restore(self.states[bytes.fromhex(args[0]).decode()])
+        return ""
+
+    def _cmd_drop(self, args: list[str]) -> str:
+        del self.states[bytes.fromhex(args[0]).decode()]
         return ""
 
     def _cmd_write(self, args: list[str]) -> str:

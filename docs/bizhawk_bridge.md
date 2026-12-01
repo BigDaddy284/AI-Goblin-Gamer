@@ -49,7 +49,7 @@ The lab sends commands: `<id> <COMMAND> [args...]`, where `id` is a counter. The
 | `SCREEN` | – | `<w> <h>` then a screenshot message | `comm.socketServerScreenShot` |
 | `SAVE` | – | state id | `memorysavestate.savecorestate` |
 | `LOAD` | id | – | `memorysavestate.loadcorestate` |
-| `DROP` | id | – | `memorysavestate.removestate` |
+| `DROP` | id | – | `memorysavestate.removestate` (added in T-510a: frees a state the lab no longer needs) |
 | `BYE` | – | – | bridge stops and unpauses |
 
 Notes:
@@ -61,6 +61,7 @@ Notes:
 - **Screen.** `comm.socketServerScreenShot()` sends the current frame as an image over the socket. **[verify T-114]** its format (expected PNG) and framing. The lab decodes PNG itself (zlib from the standard library, no new dependency) into the `ScreenImage` RGB format. Fallback if it isn't usable: `client.screenshot(path)` into a temporary folder the lab owns and deletes. That's a picture file, never a ROM or save file.
 - **Save states** are in-memory core states (`memorysavestate`). Nothing is written to disk, which matches CLAUDE.md §5.
 - **The lab hangs up.** The lab may close the connection at any moment (Disconnect, closing the window). EmuHawk should then just lose the connection: a send on the dead socket fails without a script error, and the bridge's next read sees the connection gone and ends the session as if it had received `BYE`. The mock EmuHawk models exactly that. **[verify T-119]** that a send after the lab hangs up doesn't stop the Lua script with an error on the user's BizHawk.
+- **Dropping states** (T-510a): thinking ahead makes a save state for every imagined future, so the lab drops each one when it's done with it. `DROP` calls `memorysavestate.removestate`. **[verify T-119]** that memory use stays flat over a long thinking-ahead session and that other states still load after one is dropped.
 - **Power-on** (needed for clean-start challenge runs) is `POWERON`, which calls `client.reboot_core()` and replies with `emu.framecount()` (added in T-501). **[verify T-119]** that it restarts the game as a power-on would, what the frame count is afterwards, that the Lua script keeps running across it, and that save states made before it can still be loaded.
 
 ## 4. Failure handling (T-118)

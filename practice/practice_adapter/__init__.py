@@ -37,6 +37,7 @@ OPERATIONS = (
     "save_state",
     "load_state",
     "power_on",
+    "release_state",
 )
 
 FaultKind = Literal["raise", "short_read", "bad_screen"]
@@ -174,6 +175,11 @@ class PracticeAdapter(EmulatorAdapter):
         if snapshot is None:
             raise InvalidValueError(f"no save state {handle.id!r} in this emulator")
         self._game.restore(snapshot)
+
+    def _do_release_state(self, handle: StateHandle) -> None:
+        self._fault("release_state")
+        if self._states.pop(handle.id, None) is None:
+            raise InvalidValueError(f"no save state {handle.id!r} in this emulator")
 
     def _do_power_on(self) -> None:
         self._fault("power_on")

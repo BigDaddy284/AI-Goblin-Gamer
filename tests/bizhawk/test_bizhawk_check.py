@@ -21,8 +21,10 @@ def test_every_check_passes_against_the_mock() -> None:
         lines: list[str] = []
         results = run_checks(adapter, lines.append)
         assert [r.outcome for r in results if r.outcome not in ("PASS", LOOK)] == []
-        assert len(lines) == len(results) == 10
+        assert len(lines) == len(results) == 11
         assert "power-on" in lines[-1]
+        assert any("dropping states" in line and "PASS" in line for line in lines)
+        assert len(emuhawk.states) < 10  # the 200 short-lived states were all dropped
         assert adapter.history.clean  # the one write was undone by loading back
         assert len(adapter.write_log) == 1
         emuhawk.reconnect = False
@@ -84,7 +86,7 @@ def test_command_line_check_writes_a_report(tmp_path: Path) -> None:
             emuhawk.stop()
     text = report.read_text(encoding="utf-8")
     assert code == 0, text
-    assert "Done: 11 of 11 checks without a failure." in text
+    assert "Done: 12 of 12 checks without a failure." in text
     assert "[FAIL]" not in text
 
 

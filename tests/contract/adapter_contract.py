@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
-from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.core import (
     AdapterError,
     Button,
@@ -194,6 +194,39 @@ class AdapterContract(ABC):
                 if memory:
                     assert snapshot_memory(adapter) == memory
             assert len(adapter.write_log) == log_length
+
+        self.check(adapter, Capability.SAVE_STATES, behaviour)
+
+    def test_release_frees_only_that_state(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            first = adapter.save_state()
+            if adapter.capabilities.supports(Capability.FRAME_ADVANCE):
+                adapter.advance_frames(ADVANCE)
+            second = adapter.save_state()
+            second_frame = adapter.current_frame()
+            reads = adapter.capabilities.supports(Capability.READ_MEMORY)
+            memory = snapshot_memory(adapter) if reads else {}
+            history, log_length = adapter.history, len(adapter.write_log)
+            adapter.release_state(first)
+            # Releasing never touches the game, the timeline or the write log.
+            assert adapter.current_frame() == second_frame
+            assert (snapshot_memory(adapter) if reads else {}) == memory
+            assert adapter.history == history
+            assert len(adapter.write_log) == log_length
+            for again in (adapter.load_state, adapter.release_state, adapter.state_history):
+                with pytest.raises(InvalidValueError):
+                    again(first)
+            # The emulator itself no longer holds it, not just the lab's records.
+            try:
+                adapter._do_load_state(first)
+            except (InvalidValueError, AdapterError):
+                pass
+            else:
+                raise AssertionError("the emulator still holds a released state")
+            adapter.load_state(second)
+            assert adapter.current_frame() == second_frame
+            with pytest.raises(InvalidValueError):
+                adapter.release_state(StateHandle("never-made-here"))
 
         self.check(adapter, Capability.SAVE_STATES, behaviour)
 

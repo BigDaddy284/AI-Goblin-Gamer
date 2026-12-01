@@ -414,6 +414,14 @@ class BizHawkAdapter(EmulatorAdapter):
             raise InvalidValueError(f"no save state {handle.id!r} in this EmuHawk session")
         self._request("LOAD", handle.id.encode("utf-8").hex())
 
+    def _do_release_state(self, handle: StateHandle) -> None:
+        if handle.id not in self._states:
+            raise InvalidValueError(f"no save state {handle.id!r} in this EmuHawk session")
+        try:
+            self._request("DROP", handle.id.encode("utf-8").hex())
+        finally:
+            self._states.discard(handle.id)
+
     def _do_power_on(self) -> None:
         reply = self._request("POWERON")
         if not reply.isdigit():

@@ -484,6 +484,40 @@ def test_counted_runs_round_trip(tmp_path: Path) -> None:
     assert not loaded["000002"].passed
 
 
+def test_rewinds_and_looking_ahead_are_kept_with_the_run(tmp_path: Path) -> None:
+    game = connected()
+    saved: list[StateHandle] = []
+
+    def player(record: FrameRecord) -> Iterable[Button]:
+        if record.frame == Frame(4):
+            here = game.save_state()
+            game.advance_frames(3)
+            game.load_state(here)  # thinking ahead: back to the same moment
+        if record.frame == Frame(8):
+            saved.append(game.save_state())
+        if record.frame == Frame(20):
+            game.load_state(saved[0])
+        return (DOWN,)
+
+    run = play(game, NO_REWINDS, player)
+    assert run.looked_ahead == (Frame(4), Frame(20))
+    assert run.rewinds == (Frame(20),)
+    with GameStore(tmp_path, GAME) as store:
+        key = save_counted_run(store, run)
+        loaded = load_counted_runs(store)[key]
+        assert (loaded.rewinds, loaded.looked_ahead) == (run.rewinds, run.looked_ahead)
+        replayed = prove_counted_run(game, CheatEngine(game), lab_notebook(), loaded)
+        assert replayed.proof is not None
+        assert replayed.proof.holds  # judged with the run's rewind, so the same failure
+        for bad in ("20", [-1], ["x"]):
+            record = store.get("challenge run", key)
+            assert record is not None
+            record["looked_ahead"] = bad
+            store.put("challenge run", key, record)
+            with pytest.raises(StorageError, match="damaged"):
+                load_counted_runs(store)
+
+
 def test_a_damaged_counted_run_is_refused(tmp_path: Path) -> None:
     with GameStore(tmp_path, GAME) as store:
         save_counted_run(store, play(connected()))

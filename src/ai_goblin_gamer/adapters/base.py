@@ -167,6 +167,7 @@ class EmulatorAdapter(ABC):
         self._history = History(from_power_on=False)
         self._state_histories: dict[str, History] = {}
         self._frame_hooks: list[Callable[[], None]] = []
+        self._state_loads = 0
 
     # --- connection -----------------------------------------------------------------------
 
@@ -187,6 +188,7 @@ class EmulatorAdapter(ABC):
         self._history = History(from_power_on=False)
         self._state_histories = {}
         self._frame_hooks = []  # nothing from an earlier connection keeps running
+        self._state_loads = 0
         return caps
 
     def disconnect(self) -> None:
@@ -372,6 +374,12 @@ class EmulatorAdapter(ABC):
             self._history = History(from_power_on=False, writes=merged)
             raise
         self._history = target
+        self._state_loads += 1
+
+    @property
+    def state_loads(self) -> int:
+        """How many save states have been loaded on this connection (thinking ahead counts)."""
+        return self._state_loads
 
     def release_state(self, handle: StateHandle) -> None:
         """Let the emulator free a save state the lab no longer needs.

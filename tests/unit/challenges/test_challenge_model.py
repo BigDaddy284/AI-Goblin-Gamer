@@ -31,7 +31,13 @@ from ai_goblin_gamer.understanding import (
 )
 
 GAME = GameId("TEST", "crc32", "00000503")
-ALWAYS = (RuleKind.NO_CHEATS, RuleKind.NO_REWINDS, RuleKind.TIME_LIMIT, RuleKind.FRESH_NOTEBOOK)
+ALWAYS = (
+    RuleKind.NO_CHEATS,
+    RuleKind.NO_REWINDS,
+    RuleKind.TIME_LIMIT,
+    RuleKind.FRESH_NOTEBOOK,
+    RuleKind.NO_THINKING_AHEAD,  # T-510b: checked from the emulator itself
+)
 
 
 def seen(subject: str, claim: str, level: Confidence, *, imported: bool = False) -> Finding:

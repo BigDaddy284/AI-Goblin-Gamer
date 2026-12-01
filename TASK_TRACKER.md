@@ -69,7 +69,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-509 | The AI's own rules of play, checked against what happens and fixed | 5 | Done (merged) | 24/24 new, 1189/1189 total + gates; CI 4/4 (run 46740042837) | 2318e01 |
 | T-510a | Releasing save states the lab no longer needs (every adapter; thinking ahead makes many) | 5 | Done (merged) | 14/14 new, 1203/1203 total + gates; CI 4/4 (run 46741245429) | f3d45bb |
 | T-510 | Thinking ahead with save states (never writes, never part of the run) | 5 | Done (merged) | 24/24 new, 1227/1227 total + gates; CI 4/4 (run 46741981055) | 035bb29 |
-| T-510b | The "no thinking ahead" rule: a challenge can turn thinking ahead off, and the referee checks it | 5 | In progress | – | – |
+| T-510b | The "no thinking ahead" rule: a challenge can turn thinking ahead off, and the referee checks it | 5 | Done (pending CI) | 5/5 new, 1232/1232 total + gates | – |
 | T-511 | The player AI: practising and attempting challenges | 5 | – | – | – |
 | T-512 | First working demonstration on the practice game (DESIGN.md §10) | 5 | – | – | – |
 | T-508a | Game setup rule: settings found in memory (difficulty, character, mode), fixed at the start and never changing (A-014: after T-512) | 5 | – | – | – |
@@ -853,6 +853,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   4. A run's looked-ahead frames and rewinds are kept with the run and in the store; its replay is judged with them, so a run that failed for thinking ahead replays to the same failure.
 - **Expected changes:** `src/ai_goblin_gamer/adapters/base.py`, `src/ai_goblin_gamer/challenges/model.py`, `src/ai_goblin_gamer/challenges/referee.py`, `src/ai_goblin_gamer/challenges/runs.py`, tests for each.
 - **Test plan (written before the code):** the load counter (successful, failed, save/release don't count, reset on reconnect); the referee with and without the rule, a looked-ahead frame after the finish ignored; offer_rules includes it; a counted run with a thinking player passes without the rule and fails with it at the first decision, and its replay reaches the same failure; storage round trip of looked-ahead frames and rewinds, damaged records refused. Gates as usual (both Pythons).
+- **Result (2026-12-01):** built as planned. The load counter lives in the base adapter beside the clean-history tracking, so every adapter has it. A counted run compares the counter before and after each call to the player. The challenge-model test's list of always-offered rules gained the new rule (new behaviour, not a weaker check). 5 new tests (plus the updated list); 1232/1232 on Python 3.11 and 3.13, ruff, format and mypy strict clean on both.
 
 ## Session log
 

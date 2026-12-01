@@ -15,6 +15,7 @@ from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.challenges import (
     Challenge,
     Finish,
+    Outcome,
     Rule,
     RuleKind,
     play_counted_run,
@@ -302,6 +303,28 @@ def test_a_counted_run_that_thinks_ahead_passes_and_its_replay_proves_it() -> No
     proven = prove_counted_run(game, engine, notebook, run)
     assert proven.proven
     assert len(game.states) == 0
+
+
+def test_a_challenge_can_turn_thinking_ahead_off() -> None:
+    game = connected()
+    engine = CheatEngine(game)
+    notebook = lab_notebook()
+    challenge = Challenge(
+        "finish the level unhurt, no thinking ahead",
+        Finish.LEVEL,
+        (Rule(RuleKind.NO_DAMAGE), Rule(RuleKind.NO_THINKING_AHEAD)),
+    )
+    run = play_counted_run(game, engine, notebook, challenge, Thinker(game), max_frames=200)
+    assert run.verdict.outcome is Outcome.FAILED
+    assert run.verdict.rule == "no thinking ahead"
+    assert run.verdict.frame == Frame(0)  # the first decision
+    assert run.looked_ahead[:3] == (Frame(0), Frame(5), Frame(10))  # every new move
+    assert run.record is not None
+    assert run.record.rewinds == ()  # it always came back, so it's not a rewind
+    replayed = prove_counted_run(game, engine, notebook, run)
+    assert replayed.proof is not None
+    assert replayed.proof.holds  # the replay reaches the same failure
+    assert not replayed.proven
 
 
 # --- the scorer ---------------------------------------------------------------------------

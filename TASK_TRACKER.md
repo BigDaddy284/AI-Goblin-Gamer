@@ -67,7 +67,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-506 | Replay proof: a pass stands only after the inputs replay to the same verdict | 5 | Done (merged) | 16/16 new, 1131/1131 total + gates; CI 4/4 (run 46737358199) | 146377e |
 | T-507 | Measurements and lab tests from save states | 5 | Done (merged) | 34/34 new, 1165/1165 total + gates; CI 4/4 (run 46738353973) | b3e5a4a |
 | T-509 | The AI's own rules of play, checked against what happens and fixed | 5 | Done (merged) | 24/24 new, 1189/1189 total + gates; CI 4/4 (run 46740042837) | 2318e01 |
-| T-510a | Releasing save states the lab no longer needs (every adapter; thinking ahead makes many) | 5 | In progress | – | – |
+| T-510a | Releasing save states the lab no longer needs (every adapter; thinking ahead makes many) | 5 | Done (pending CI) | 14/14 new, 1203/1203 total + gates | – |
 | T-510 | Thinking ahead with save states (never writes, never part of the run) | 5 | – | – | – |
 | T-510b | The "no thinking ahead" rule: a challenge can turn thinking ahead off, and the referee checks it | 5 | – | – | – |
 | T-511 | The player AI: practising and attempting challenges | 5 | – | – | – |
@@ -828,6 +828,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   4. Every adapter passes the same contract tests; the Lua handler is tested under the mock EmuHawk, and checking it on the real EmuHawk is a [verify T-119] item.
 - **Expected changes:** `src/ai_goblin_gamer/adapters/base.py`, `src/ai_goblin_gamer/adapters/bizhawk.py`, `src/ai_goblin_gamer/adapters/goblin_bridge.lua`, `practice/practice_adapter/__init__.py`, `tests/bizhawk/fake_bridge.py`, `tests/bizhawk/mock_emuhawk.py`, `tests/contract/adapter_contract.py`, `tests/contract/test_practice_contract.py`, `tests/unit/adapters/`, `docs/bizhawk_bridge.md`.
 - **Test plan (written before the code):** contract: release frees one state and leaves another loadable, the game and history unchanged, a second release and a load of the released state refused; a state from another connection refused; a broken adapter whose release does nothing is caught; base-class unit tests for failure handling (the state is forgotten, the error raised) and the capability check; BizHawk: the request on the wire, an error reply; Lua bridge under the mock EmuHawk removes the state. Gates as usual (both Pythons).
+- **Result (2026-12-01):** `release_state` built in the base adapter (the lab forgets the state even if the emulator fails, then raises), the practice adapter, and the BizHawk adapter with the bridge's planned `DROP` request, now implemented in the Lua script with `memorysavestate.removestate`. The fake bridge and mock EmuHawk number states with a counter so ids never repeat after a drop. The contract checks the backend itself no longer holds the state (a broken adapter that only forgets it is caught). The real-emulator check (T-119) gains a step that makes and drops 200 states and loads a kept one back; the test build picks it up next time it is rebuilt. Memory use on the real EmuHawk is a [verify T-119] item in `docs/bizhawk_bridge.md`. 14 new tests; 1203/1203 on Python 3.11 and 3.13, ruff, format and mypy strict clean on both.
 
 ## Session log
 

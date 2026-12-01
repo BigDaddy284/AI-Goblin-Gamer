@@ -58,6 +58,11 @@ class _PowerOnDoesNothing(PracticeAdapter):
         pass
 
 
+class _KeepsReleasedStates(PracticeAdapter):
+    def _do_release_state(self, handle: StateHandle) -> None:
+        pass
+
+
 class _Broken(AdapterContract):
     def __init__(self, factory: type[PracticeAdapter]) -> None:
         self.factory = factory
@@ -73,6 +78,7 @@ class _Broken(AdapterContract):
         (_ForgetfulStates, "test_save_and_load_restore"),
         (_WritesNothing, "test_write_reads_back_and_is_logged"),
         (_PowerOnDoesNothing, "test_power_on_gives_a_clean_start"),
+        (_KeepsReleasedStates, "test_release_frees_only_that_state"),
     ],
 )
 def test_contract_catches_broken_adapters(factory: type[PracticeAdapter], check: str) -> None:

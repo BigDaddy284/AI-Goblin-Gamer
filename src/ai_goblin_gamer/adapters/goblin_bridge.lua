@@ -133,6 +133,15 @@ handlers.LOAD = function(args)
   return ""
 end
 
+-- Let go of a state the lab no longer needs (thinking ahead makes many).
+handlers.DROP = function(args)
+  local id = fromhex(args[1])
+  if not states[id] then error("no such state") end
+  states[id] = nil
+  memorysavestate.removestate(id)
+  return ""
+end
+
 -- Power-on: the emulator's own reset of the game. Nothing on disk is touched.
 handlers.POWERON = function(args)
   client.reboot_core()

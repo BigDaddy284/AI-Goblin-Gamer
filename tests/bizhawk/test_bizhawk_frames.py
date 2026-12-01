@@ -94,6 +94,29 @@ def test_states_forgotten_after_disconnect(make_pair: MakePair) -> None:
         adapter.load_state(handle)
 
 
+def test_release_sends_drop_and_frees_the_bridges_state(make_pair: MakePair) -> None:
+    adapter, bridge = make_pair()
+    kept, dropped = adapter.save_state(), adapter.save_state()
+    adapter.release_state(dropped)
+    assert [m.split()[-1] for m in sent(bridge, "DROP")] == [dropped.id.encode().hex()]
+    assert dropped.id not in bridge.states
+    assert kept.id in bridge.states
+    adapter.load_state(kept)
+    with pytest.raises(InvalidValueError):
+        adapter.release_state(dropped)
+    assert len(sent(bridge, "DROP")) == 1  # refused before sending
+
+
+def test_a_failed_drop_still_forgets_the_state(make_pair: MakePair) -> None:
+    adapter, bridge = make_pair(Behaviour(error={"DROP"}))
+    handle = adapter.save_state()
+    with pytest.raises(AdapterError):
+        adapter.release_state(handle)
+    with pytest.raises(InvalidValueError):
+        adapter.load_state(handle)
+    assert sent(bridge, "LOAD") == []
+
+
 @pytest.mark.parametrize("command", ["ADVANCE", "SPEED", "SAVE", "LOAD"])
 def test_bridge_errors(make_pair: MakePair, command: str) -> None:
     adapter, _ = make_pair(Behaviour(error={command}))

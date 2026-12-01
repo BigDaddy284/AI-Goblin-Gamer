@@ -104,6 +104,19 @@ def _states(adapter: EmulatorAdapter) -> str:
     return "saving, playing 60 frames and loading twice restored the frame and all memory"
 
 
+def _release(adapter: EmulatorAdapter) -> str:
+    kept = adapter.save_state()
+    frame, memory = adapter.current_frame(), _memory(adapter)
+    for _ in range(200):  # many short-lived states, as thinking ahead makes
+        adapter.advance_frames(1)
+        adapter.release_state(adapter.save_state())
+    adapter.load_state(kept)
+    if adapter.current_frame() != frame or _memory(adapter) != memory:
+        raise AssertionError("after dropping other states, the kept state didn't load back")
+    adapter.release_state(kept)
+    return "made and dropped 200 states; the kept state still loaded back exactly"
+
+
 def _speed(adapter: EmulatorAdapter) -> str:
     for percent in (200, 100):
         adapter.set_speed(percent)
@@ -169,6 +182,7 @@ CHECKS: tuple[tuple[str, Callable[[EmulatorAdapter], str]], ...] = (
     ("exact frame advance [T-116]", _advance),
     ("held buttons act [T-112]", _buttons),
     ("save and load restore [T-115]", _states),
+    ("dropping states [T-510a]", _release),
     ("speed [T-116]", _speed),
     ("screen capture [T-114]", _screen),
     ("memory write is logged [T-117]", _write),

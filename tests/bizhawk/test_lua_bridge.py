@@ -93,6 +93,20 @@ def test_write_and_states(lua_pair: Callable[..., Pair]) -> None:
     assert emuhawk.calls.count("memory.write_bytes_as_array") == 1
 
 
+def test_drop_removes_the_state_in_emuhawk(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    kept = adapter.save_state()
+    adapter.advance_frames(3)
+    dropped = adapter.save_state()
+    assert len(emuhawk.states) == 2
+    adapter.release_state(dropped)
+    assert list(emuhawk.states) == [kept.id]
+    adapter.load_state(kept)
+    assert adapter.current_frame() == Frame(0)
+    with pytest.raises(AdapterError, match="no such state"):
+        adapter._request("DROP", dropped.id.encode().hex())
+
+
 def test_power_on_reboots_the_core(lua_pair: Callable[..., Pair]) -> None:
     adapter, emuhawk = lua_pair()
     adapter.advance_frames(4)

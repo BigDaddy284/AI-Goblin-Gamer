@@ -30,6 +30,7 @@ class MockEmuHawk:
         self.paused = False
         self.speed = 100
         self.states: dict[str, bytes] = {}
+        self.saved = 0
         self.errors: list[str] = []
         self.sessions = 0
         self._sock: socket.socket | None = None
@@ -130,7 +131,8 @@ class MockEmuHawk:
             self.game.step(tuple(name for name, down in self.pressed.items() if down))
 
         def save() -> str:
-            state_id = f"{{core-{len(self.states)}-{self.sessions}}}"
+            self.saved += 1
+            state_id = f"{{core-{self.saved}-{self.sessions}}}"
             self.states[state_id] = self.game.snapshot()
             return state_id
 

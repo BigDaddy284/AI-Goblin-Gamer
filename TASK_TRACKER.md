@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-009 (In progress)
-- **Last approved checkpoint:** `main` after T-008
+- **Current task:** T-110 (In progress)
+- **Last approved checkpoint:** `main` after T-009
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -23,7 +23,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-006 | Adapter contract test suite, reused by every real adapter | 1 | Done (merged) | 34/34 new, 326/326 total + gates; CI 4/4 (run 46695129747) | b650995 |
 | T-007 | Offline guard: the lab connects only to the local emulator, proven by a test | 1 | Done (merged) | 31/31 new, 357/357 total + gates; CI 4/4 (run 46695855785) | dcef7ae |
 | T-008 | Main window shell: Game, Map, Cheats, Challenges, Notebook placeholders | 1 | Done (merged) | 11/11 new, 368/368 total + gates; CI 4/4 (run 46696650485) | b7e7eda |
-| T-009 | Live game screen and connect / disconnect in the window | 1 | – | – | – |
+| T-009 | Live game screen and connect / disconnect in the window | 1 | Done (merged) | 11/11 new, 379/379 total + gates; CI 4/4 (run 46697464786) | 0353d93 |
 | T-110 | Spike: BizHawk Lua bridge route and message format | 1 | – | n/a (docs only) | – |
 | T-111 | BizHawk adapter: connect and handshake | 1 | – | – | – |
 | T-112 | BizHawk adapter: capabilities and game fingerprint | 1 | – | – | – |
@@ -264,9 +264,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Disconnect: image cleared, "Not connected", timer stopped.
   - Window: only the Connect and Disconnect buttons exist.
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+- **Result (2026-12-01):** 11 new tests pass (plus closing the window disconnects); two T-008 tests updated for the Game tab now being the live view (Connect/Disconnect are the only buttons allowed). Full suite 379/379. ruff, format check, mypy strict clean. CI run 46697464786 on 0353d93 green on all four jobs. No exclusions. Until the BizHawk adapter exists (T-111), `--window` has no adapter and the Game tab says so.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged.

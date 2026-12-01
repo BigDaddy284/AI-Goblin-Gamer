@@ -202,8 +202,20 @@ def name_values(notebook: Notebook) -> tuple[Finding, ...]:
     return tuple(named.get(role) or _not_found(role) for role in Role)
 
 
+def _rests_on_contradiction(notebook: Notebook, role: Finding) -> bool:
+    """True if a relationship this named role rests on has since been contradicted."""
+    for evidence in role.evidence:
+        via = evidence.details.get("via")
+        if isinstance(via, str):
+            link = notebook.get(via)
+            if link is not None and link.contradicted:
+                return True
+    return False
+
+
 def record_roles(notebook: Notebook, roles: tuple[Finding, ...] | None = None) -> tuple[str, ...]:
-    """Record role findings; a "not found" never replaces a role already named."""
+    """Record role findings. A "not found" never replaces a role already named, unless a
+    relationship that role rests on has since been contradicted: then it is withdrawn."""
     found = name_values(notebook) if roles is None else roles
     recorded = []
     for finding in found:
@@ -212,6 +224,7 @@ def record_roles(notebook: Notebook, roles: tuple[Finding, ...] | None = None) -
             finding.confidence is Confidence.UNKNOWN
             and held is not None
             and held.confidence > Confidence.UNKNOWN
+            and not _rests_on_contradiction(notebook, held)
         ):
             continue
         notebook.record(finding)

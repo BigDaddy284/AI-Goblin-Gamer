@@ -17,6 +17,7 @@ from ai_goblin_gamer.cheats.proposals import propose_cheats
 from ai_goblin_gamer.cheats.relationship_checks import (
     CheckOutcome,
     RelationshipCheck,
+    check_limits,
     check_relationship,
 )
 from ai_goblin_gamer.cheats.scouting import (
@@ -45,6 +46,7 @@ __all__ = [
     "ScoutingRun",
     "cheat_from_record",
     "cheat_to_record",
+    "check_limits",
     "check_relationship",
     "explore_with_cheats",
     "load_cheats",

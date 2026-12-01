@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-001 (In progress)
-- **Last approved checkpoint:** none yet
+- **Current task:** T-001 complete on branch `t-001-scaffold`, waiting for the user's approval to merge; next is T-002
+- **Last approved checkpoint:** `main` @ 9748467 (T-000)
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
 
@@ -13,8 +13,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 | ID | Title | Phase | Status | Tests (pass/total) | Commit |
 |---|---|---|---|---|---|
-| T-000 | Governing documents: DESIGN, CLAUDE, TASK_TRACKER, TESTING_STRATEGY, ARCHITECTURE | 0 | Done | n/a (docs only; manual review passed) | initial commit |
-| T-001 | Python project scaffold, tooling and CI (Windows + Linux) | 1 | Ready | – | – |
+| T-000 | Governing documents: DESIGN, CLAUDE, TASK_TRACKER, TESTING_STRATEGY, ARCHITECTURE | 0 | Done | n/a (docs only; manual review passed) | 9748467 |
+| T-001 | Python project scaffold, tooling and CI (Windows + Linux) | 1 | Done (awaiting merge) | 10/10 + gates; CI 4/4 | 83015c0 |
 | T-002 | Core types and errors (Button, Frame, MemoryRegion, GameId, Capabilities) | 1 | – | – | – |
 | T-003 | Emulator adapter interface with capability checks, including memory write and a write log | 1 | – | – | – |
 | T-004 | Practice game: small deterministic game with lives, health, score, levels and an ending, values hidden from lab code | 1 | – | – | – |
@@ -69,7 +69,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   10. `test_cli_rejects_positional` – an unexpected positional argument exits 2 with a message.
   11. Gates: `ruff check .`, `ruff format --check .`, `mypy` (strict) clean.
   12. CI matrix (ubuntu-latest, windows-latest × Python 3.11, 3.13) green.
+- **Result (2026-12-01):** tests 1–10 pass locally (10/10, Python 3.13, Linux). Gate 11: ruff check, ruff format --check and mypy strict all clean. Gate 12: CI run 46687435846 on 83015c0 green on all four jobs (ubuntu and windows × 3.11 and 3.13). No exclusions.
 
 ## Session log
 
-(empty)
+- **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

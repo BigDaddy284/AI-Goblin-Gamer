@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-115 (In progress)
-- **Last approved checkpoint:** `main` after T-114
+- **Current task:** T-116 (In progress)
+- **Last approved checkpoint:** `main` after T-115
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
@@ -29,7 +29,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-112 | BizHawk adapter: capabilities (memory domains, buttons) | 1 | Done (merged) | 22/22 new, 466/466 total + gates; CI 4/4 (run 46699750072) | b970029 |
 | T-113 | BizHawk adapter: memory reads | 1 | Done (merged) | 11/11 new, 477/477 total + gates; CI 4/4 (run 46700442107) | cfa4d47 |
 | T-114 | BizHawk adapter: screen capture | 1 | Done (merged) | 55/55 new, 532/532 total + gates; CI 4/4 (run 46701401963) | 5444403 |
-| T-115 | BizHawk adapter: button input | 1 | – | – | – |
+| T-115 | BizHawk adapter: button input | 1 | Done (merged) | 7/7 new, 539/539 total + gates; CI 4/4 (run 46702146541) | 6f23421 |
 | T-116 | BizHawk adapter: frame advance, speed, save states | 1 | – | – | – |
 | T-117 | BizHawk adapter: memory writes | 1 | – | – | – |
 | T-118 | BizHawk adapter: disconnect handling and real-emulator check on the user's PC | 1 | – | – | – |
@@ -345,9 +345,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Acceptance criteria:** the held set sent is exactly the requested buttons (hex names, sorted for a stable message), the empty set releases everything, unreported buttons are refused before sending (base class), and bridge errors become `AdapterError`. In Lua, held buttons are applied with `joypad.set` before each `emu.frameadvance`, and only reported buttons can be set.
 - **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_input}.py`.
 - **Test plan (written before the code):** setting one, several and no buttons reaches the bridge as the exact set (names with spaces included); repeated sets replace, not add; unreported button sends nothing; `ERR` gives `AdapterError`; contract `test_buttons` passes; Lua static check that `BUTTONS` stores the set and `joypad.set` is used. Gates as usual.
+- **Result (2026-12-01):** 7 new tests pass; full suite 539/539. ruff, format check, mypy strict clean. CI run 46702146541 on 6f23421 green on all four jobs. No exclusions. Whether `joypad.get()` lists every button (not only pressed ones) stays **[verify T-118]**; the Lua builds its known-button list from it.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged.

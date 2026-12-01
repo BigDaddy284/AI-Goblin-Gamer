@@ -1,0 +1,61 @@
+# Task Tracker
+
+Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Phases 1 and 2 are split into small tasks now; later phases are epics, split into tasks before work on them starts. Each task's full acceptance criteria and test plan are written here before it begins (CLAUDE.md §7).
+
+## Status
+
+- **Current task:** T-001 (In progress)
+- **Last approved checkpoint:** none yet
+- **Open blockers:** none
+- **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
+
+## Summary
+
+| ID | Title | Phase | Status | Tests (pass/total) | Commit |
+|---|---|---|---|---|---|
+| T-000 | Governing documents: DESIGN, CLAUDE, TASK_TRACKER, TESTING_STRATEGY, ARCHITECTURE | 0 | Done | n/a (docs only; manual review passed) | initial commit |
+| T-001 | Python project scaffold, tooling and CI (Windows + Linux) | 1 | Ready | – | – |
+| T-002 | Core types and errors (Button, Frame, MemoryRegion, GameId, Capabilities) | 1 | – | – | – |
+| T-003 | Emulator adapter interface with capability checks, including memory write and a write log | 1 | – | – | – |
+| T-004 | Practice game: small deterministic game with lives, health, score, levels and an ending, values hidden from lab code | 1 | – | – | – |
+| T-005 | Practice-game adapter implementing the full interface, with fault injection | 1 | – | – | – |
+| T-006 | Adapter contract test suite, reused by every real adapter | 1 | – | – | – |
+| T-007 | Offline guard: the lab connects only to the local emulator, proven by a test | 1 | – | – | – |
+| T-008 | Main window shell: Game, Map, Cheats, Challenges, Notebook placeholders | 1 | – | – | – |
+| T-009 | Live game screen and connect / disconnect in the window | 1 | – | – | – |
+| T-110 | Spike: BizHawk Lua bridge route and message format | 1 | – | n/a (docs only) | – |
+| T-111 | BizHawk adapter: connect and handshake | 1 | – | – | – |
+| T-112 | BizHawk adapter: capabilities and game fingerprint | 1 | – | – | – |
+| T-113 | BizHawk adapter: memory reads | 1 | – | – | – |
+| T-114 | BizHawk adapter: screen capture | 1 | – | – | – |
+| T-115 | BizHawk adapter: button input | 1 | – | – | – |
+| T-116 | BizHawk adapter: frame advance, speed, save states | 1 | – | – | – |
+| T-117 | BizHawk adapter: memory writes | 1 | – | – | – |
+| T-118 | BizHawk adapter: disconnect handling and real-emulator check on the user's PC | 1 | – | – | – |
+| T-201 | Per-frame recording of memory, screen and inputs | 2 | – | – | – |
+| T-202 | Memory change detection | 2 | – | – | – |
+| T-203 | Screen change detection | 2 | – | – | – |
+| T-204 | Save-state experiment harness (repeatable trials) | 2 | – | – | – |
+| T-205 | Clean-history tracking: the session and every save state record whether anything was ever written | 2 | – | – | – |
+| E-3 | Map and confidence: values, game setup, controls and special moves, measurements, events, relationships, evidence trails, the notebook | 3 | Epic | – | – |
+| E-4 | Cheats: model, engine, proposals, testing, exploring with cheats, the scouting run, finish signals | 4 | Epic | – | – |
+| E-5 | Challenges: model and rules, referee, lab tests and the AI's own rules, thinking ahead, replay proof, player AI | 5 | Epic | – | – |
+| E-6 | Interface and polish: Map, Cheats, Challenges, Notebook views; show mode and video recording; packaging; real-game demo (DESIGN.md §10) | 6 | Epic | – | – |
+
+## Task details
+
+### T-000 – Governing documents
+- **Objective:** The five governing documents exist and agree with each other.
+- **Scope:** DESIGN.md, CLAUDE.md (as approved by the user), TASK_TRACKER.md, TESTING_STRATEGY.md, ARCHITECTURE.md, README.md, .gitignore. **Out of scope:** any code.
+- **Acceptance criteria:** documents present and consistent; the golden rule (DESIGN.md §2, CLAUDE.md §3) appears unchanged in both; decisions needing the user are marked *Proposed*.
+- **Test plan:** manual review against DESIGN.md and CLAUDE.md.
+- **Result (2026-12-01):** all five documents plus README.md and .gitignore present. Golden rule text unchanged in DESIGN.md §2 and CLAUDE.md §3. DESIGN.md §9 aligned with this tracker's phase order (memory writes and the write log in Phase 1, clean history in Phase 2), approved by the user. The only pending decision (BizHawk route, A-005) is marked *Proposed* in ARCHITECTURE.md. The reference video file is not committed (size; .gitignore excludes *.mp4); REFERENCE_VIDEO.md describes it.
+
+### T-001 – Python project scaffold, tooling and CI
+- **Objective:** an installable package with tests, lint and type checks running in CI on Windows and Linux.
+- **Acceptance criteria:** `pip install -e .[dev]` works on Python 3.11+; pytest, ruff and mypy pass; CI is green on both systems; the package reports a valid version.
+- **Test plan:** package imports; version string valid; `python -m <package> --version` exits 0; an unknown argument exits non-zero with a message; CI matrix green.
+
+## Session log
+
+(empty)

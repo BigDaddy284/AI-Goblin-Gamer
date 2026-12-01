@@ -1,0 +1,49 @@
+# Architecture
+
+Structure, interfaces and decisions for AI Goblin Gamer. DESIGN.md says what the product does; this file says how the code is organised. Decisions marked *Proposed* need the user's approval.
+
+## 1. Layers
+
+Dependencies point downward only. A layer may use the layers below it, never above.
+
+| # | Layer | Package (under `src/ai_goblin_gamer/`) | Responsibility |
+|---|---|---|---|
+| 8 | Interface | `ui/` | PySide6 window: Game, Map, Cheats, Challenges, Notebook; show mode |
+| 7 | Player AI | `player/` | practises and plays challenges; thinking ahead |
+| 6 | Challenges | `challenges/` | challenge model, referee, verdicts, recorded runs, replay proof |
+| 5 | Cheats | `cheats/` | cheat model and engine; the only caller of adapter memory writes |
+| 4 | Understanding | `understanding/` | map, confidence, events, relationships, measurements, the AI's own rules |
+| 3 | Observation | `observation/` | per-frame recording, change detection, experiment harness, clean-history tracking |
+| 2 | Emulator adapters | `adapters/` | one common interface; BizHawk and practice-game adapters |
+| 1 | Core | `core/` | shared types and errors |
+| – | Storage | `storage/` | notebooks and recordings (SQLite / JSON); used by layers 3–8 through its own interface |
+
+The practice game lives outside the lab package (`practice_game/`) so lab code cannot reach it by accident; only its adapter may import it.
+
+An automated import check (added with the first layer that has dependents) fails the build on any upward import or any lab import of `practice_game`.
+
+## 2. Key interfaces
+
+### Emulator adapter (DESIGN.md §5, T-003)
+Connect / disconnect; capabilities; game fingerprint (hash, system); read memory; write memory; capture screen; set buttons; advance frames and set speed; save and load states. Callers check capabilities before use. Every write goes into the adapter-level write log (frame, address, value, cheat id).
+
+### Write path
+`cheats` → adapter `write_memory` → write log. Nothing else calls `write_memory`. Clean-history state for the session and each save state is derived from the write log. The referee reads it; any write during a counted run fails the run.
+
+### Findings and evidence
+A finding cannot be constructed without an evidence trail (experiment, frames, save state). Confidence levels and verdicts are enums, not strings.
+
+## 3. Runtime connections
+
+The only network connection the lab may open is to the emulator bridge on the local machine (loopback). T-007 adds a guard and a test that prove this.
+
+## 4. Decision log
+
+| ID | Date | Decision | Status | Reason |
+|---|---|---|---|---|
+| A-001 | 2026-12-01 | Python 3.11+, src layout, package `ai_goblin_gamer`, setuptools build | Accepted | DESIGN.md §7 direction; src layout stops tests importing an uninstalled copy |
+| A-002 | 2026-12-01 | Tooling: pytest, ruff (lint and format), mypy strict | Accepted | one fast linter/formatter; strict typing catches interface drift between layers |
+| A-003 | 2026-12-01 | CI: GitHub Actions, Windows and Linux, Python 3.11 and 3.13 | Accepted | target platform is Windows; Linux keeps the core portable |
+| A-004 | 2026-12-01 | Practice game outside the lab package | Accepted | enforces DESIGN.md §5 "never read its values from source" structurally |
+| A-005 | 2026-12-01 | First emulator BizHawk via Lua over a loopback socket | Proposed (route confirmed in spike T-110) | DESIGN.md §5 |
+| A-006 | 2026-12-01 | GUI PySide6; NumPy for analysis; SQLite + JSON for storage | Accepted | DESIGN.md §7 |

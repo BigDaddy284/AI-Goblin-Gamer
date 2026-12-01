@@ -26,18 +26,30 @@ DEFAULT_RARE = 0.1
 DEFAULT_SCREEN_CUT = 0.5
 
 
+def value_series(
+    recording: Recording, region: str, address: int, size: int = 1, order: str | None = None
+) -> npt.NDArray[np.int64]:
+    """A value's number at every record of the recording (little end first unless "big")."""
+    values = MemoryChanges(recording, region).values
+    if address < 0 or size < 1 or address + size > values.shape[1]:
+        raise InvalidValueError(f"{region} 0x{address:04X} is outside the recorded region")
+    series: npt.NDArray[np.int64] = np.zeros(len(values), dtype=np.int64)
+    for k in range(size):
+        shift = 8 * k if order != "big" else 8 * (size - 1 - k)
+        series += values[:, address + k].astype(np.int64) << shift
+    return series
+
+
 def candidate_series(recording: Recording, candidate: Candidate) -> npt.NDArray[np.int64]:
     """The candidate's value at every record of the recording."""
     if not isinstance(candidate, Candidate):
         raise InvalidValueError(f"expected a Candidate, got {candidate!r}")
-    values = MemoryChanges(recording, candidate.region).values
-    if candidate.address + candidate.size > values.shape[1]:
-        raise InvalidValueError(f"{candidate.subject} is outside the recorded region")
-    series: npt.NDArray[np.int64] = np.zeros(len(values), dtype=np.int64)
-    for k in range(candidate.size):
-        shift = 8 * k if candidate.order != "big" else 8 * (candidate.size - 1 - k)
-        series += values[:, candidate.address + k].astype(np.int64) << shift
-    return series
+    try:
+        return value_series(
+            recording, candidate.region, candidate.address, candidate.size, candidate.order
+        )
+    except InvalidValueError as exc:
+        raise InvalidValueError(f"{candidate.subject} is outside the recorded region") from exc
 
 
 @dataclass(frozen=True, slots=True)

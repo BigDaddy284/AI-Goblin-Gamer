@@ -9,6 +9,7 @@ from ai_goblin_gamer.understanding.events import (
     Occurrence,
     candidate_series,
     find_events,
+    value_series,
 )
 from ai_goblin_gamer.understanding.findings import (
     Confidence,
@@ -90,4 +91,5 @@ __all__ = [
     "learn_controls",
     "look_for_ending",
     "map_game",
+    "value_series",
 ]

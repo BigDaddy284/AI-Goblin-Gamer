@@ -23,7 +23,6 @@ from ai_goblin_gamer.cheats.proposals import value_places
 from ai_goblin_gamer.cheats.testing import DEFAULT_FRAMES, DEFAULT_REPEATS
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.experiments import Experiment
-from ai_goblin_gamer.observation.memory_changes import MemoryChanges
 from ai_goblin_gamer.observation.recording import Recorder, Recording
 from ai_goblin_gamer.observation.screen_changes import ScreenChanges
 from ai_goblin_gamer.understanding import (
@@ -34,7 +33,12 @@ from ai_goblin_gamer.understanding import (
     RelationKind,
     allowed_confidence,
 )
-from ai_goblin_gamer.understanding.events import DEFAULT_SCREEN_CUT, DEFAULT_WINDOW, SCREEN
+from ai_goblin_gamer.understanding.events import (
+    DEFAULT_SCREEN_CUT,
+    DEFAULT_WINDOW,
+    SCREEN,
+    value_series,
+)
 
 Part = tuple[str, str]
 Place = Mapping[str, Any]
@@ -126,13 +130,13 @@ def _check_numbers(frames: int, repeats: int) -> None:
 
 
 def _series(recording: Recording, place: Place) -> npt.NDArray[np.int64]:
-    values = MemoryChanges(recording, str(place["region"])).values
-    address, size = int(place["address"]), int(place.get("size", 1))
-    series: npt.NDArray[np.int64] = np.zeros(len(values), dtype=np.int64)
-    for k in range(size):
-        shift = 8 * k if place.get("order") != "big" else 8 * (size - 1 - k)
-        series += values[:, address + k].astype(np.int64) << shift
-    return series
+    return value_series(
+        recording,
+        str(place["region"]),
+        int(place["address"]),
+        int(place.get("size", 1)),
+        place.get("order") if isinstance(place.get("order"), str) else None,
+    )
 
 
 def _part_moments(recording: Recording, part: Part, places: Mapping[str, Place]) -> set[int]:

@@ -19,6 +19,13 @@ from ai_goblin_gamer.cheats.relationship_checks import (
     RelationshipCheck,
     check_relationship,
 )
+from ai_goblin_gamer.cheats.scouting import (
+    ScoutingRun,
+    ScoutSettings,
+    load_scouting_runs,
+    save_scouting_run,
+    scout,
+)
 from ai_goblin_gamer.cheats.testing import CheatTest, try_cheat
 
 __all__ = [
@@ -33,15 +40,20 @@ __all__ = [
     "CheckOutcome",
     "Recheck",
     "RelationshipCheck",
+    "ScoutSettings",
+    "ScoutingRun",
     "cheat_from_record",
     "cheat_to_record",
     "check_relationship",
     "explore_with_cheats",
     "load_cheats",
+    "load_scouting_runs",
     "make_cheat",
     "propose_cheats",
     "recheck_without_cheats",
     "save_cheats",
+    "save_scouting_run",
+    "scout",
     "try_cheat",
     "value_places",
 ]

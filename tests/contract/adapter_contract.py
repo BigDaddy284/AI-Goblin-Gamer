@@ -222,3 +222,16 @@ class AdapterContract(ABC):
             assert adapter.state_history(dirty).writes == (record,)
 
         self.check(adapter, Capability.SAVE_STATES, behaviour)
+
+    # --- frame hooks (T-402) --------------------------------------------------------------
+
+    def test_frame_hooks_run_before_each_frame(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            seen: list[int] = []
+            start = adapter.current_frame().number
+            adapter.add_frame_hook(lambda: seen.append(adapter.current_frame().number))
+            adapter.advance_frames(ADVANCE)
+            assert seen == list(range(start, start + ADVANCE))
+            assert adapter.current_frame().number == start + ADVANCE
+
+        self.check(adapter, Capability.FRAME_ADVANCE, behaviour)

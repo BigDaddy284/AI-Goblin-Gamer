@@ -166,6 +166,7 @@ class EmulatorAdapter(ABC):
         self._write_log = WriteLog()
         self._history = History(from_power_on=False)
         self._state_histories: dict[str, History] = {}
+        self._frame_hooks: list[Callable[[], None]] = []
 
     # --- connection -----------------------------------------------------------------------
 
@@ -185,6 +186,7 @@ class EmulatorAdapter(ABC):
         # connection can't be vouched for.
         self._history = History(from_power_on=False)
         self._state_histories = {}
+        self._frame_hooks = []  # nothing from an earlier connection keeps running
         return caps
 
     def disconnect(self) -> None:
@@ -221,10 +223,39 @@ class EmulatorAdapter(ABC):
         return frame
 
     def advance_frames(self, count: int = 1) -> Frame:
+        """Advance ``count`` frames. With frame hooks, each frame runs its hooks first."""
         self._require(Capability.FRAME_ADVANCE)
         count = _require_positive_int(count, "frame count")
-        self._call(lambda: self._do_advance_frames(count))
+        if not self._frame_hooks:
+            self._call(lambda: self._do_advance_frames(count))
+            return self.current_frame()
+        for _ in range(count):
+            for hook in tuple(self._frame_hooks):
+                hook()
+            self._call(lambda: self._do_advance_frames(1))
         return self.current_frame()
+
+    # --- frame hooks ----------------------------------------------------------------------
+
+    @property
+    def frame_hooks(self) -> tuple[Callable[[], None], ...]:
+        """What runs before every frame (the cheat engine, while cheats are on)."""
+        return tuple(self._frame_hooks)
+
+    def add_frame_hook(self, hook: Callable[[], None]) -> None:
+        self.capabilities  # noqa: B018 - raises NotConnectedError when not connected
+        if not callable(hook):
+            raise InvalidValueError(f"a frame hook must be callable, got {hook!r}")
+        if hook in self._frame_hooks:
+            raise InvalidValueError("that frame hook is already registered")
+        self._frame_hooks.append(hook)
+
+    def remove_frame_hook(self, hook: Callable[[], None]) -> bool:
+        """Remove a hook; False if it wasn't registered."""
+        if hook in self._frame_hooks:
+            self._frame_hooks.remove(hook)
+            return True
+        return False
 
     def set_speed(self, percent: int) -> None:
         self._require(Capability.SPEED)

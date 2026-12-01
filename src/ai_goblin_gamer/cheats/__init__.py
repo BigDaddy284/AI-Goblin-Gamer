@@ -1,5 +1,6 @@
 """Cheats: made from the lab's own findings, tested before they are trusted."""
 
+from ai_goblin_gamer.cheats.engine import CheatEngine, CheatsOff, CheatsOnError
 from ai_goblin_gamer.cheats.model import (
     MAX_CHEAT_BYTES,
     Cheat,
@@ -15,8 +16,11 @@ from ai_goblin_gamer.cheats.model import (
 __all__ = [
     "MAX_CHEAT_BYTES",
     "Cheat",
+    "CheatEngine",
     "CheatKind",
     "CheatStatus",
+    "CheatsOff",
+    "CheatsOnError",
     "cheat_from_record",
     "cheat_to_record",
     "load_cheats",

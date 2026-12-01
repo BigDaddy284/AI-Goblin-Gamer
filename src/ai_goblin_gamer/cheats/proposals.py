@@ -19,7 +19,7 @@ from ai_goblin_gamer.understanding.places import value_places
 COUNTER, NUMBER, BOUNDED = "counter", "multi-byte number", "bounded value"
 
 
-def _encode(value: int, size: int, order: str | None) -> bytes | None:
+def encode(value: int, size: int, order: str | None) -> bytes | None:
     if not 1 <= size <= MAX_CHEAT_BYTES or not 0 <= value < 256**size:
         return None
     return value.to_bytes(size, "big" if order == "big" else "little")
@@ -45,7 +45,7 @@ class _Builder:
         size, order = place.get("size", 1), place.get("order")
         if not isinstance(region, str) or not isinstance(address, int) or not isinstance(size, int):
             return
-        data = _encode(value, size, order if isinstance(order, str) else None)
+        data = encode(value, size, order if isinstance(order, str) else None)
         if data is None:
             return
         prefix = {CheatKind.HOLD: "hold", CheatKind.SET_ONCE: "set", CheatKind.LOCK: "lock"}[kind]

@@ -2,6 +2,7 @@
 
 from ai_goblin_gamer.cheats.engine import CheatEngine, CheatsOff, CheatsOnError
 from ai_goblin_gamer.cheats.exploring import Recheck, explore_with_cheats, recheck_without_cheats
+from ai_goblin_gamer.cheats.lives import INFINITE_LIVES, infinite_lives
 from ai_goblin_gamer.cheats.model import (
     MAX_CHEAT_BYTES,
     Cheat,
@@ -32,6 +33,7 @@ from ai_goblin_gamer.cheats.testing import CheatTest, try_cheat
 from ai_goblin_gamer.understanding.places import value_places
 
 __all__ = [
+    "INFINITE_LIVES",
     "MAX_CHEAT_BYTES",
     "Cheat",
     "CheatEngine",
@@ -53,6 +55,7 @@ __all__ = [
     "check_relationship",
     "explore_with_cheats",
     "find_running_out_costs",
+    "infinite_lives",
     "load_cheats",
     "load_scouting_runs",
     "make_cheat",

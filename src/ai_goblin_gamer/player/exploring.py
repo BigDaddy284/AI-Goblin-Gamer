@@ -23,20 +23,41 @@ from ai_goblin_gamer.understanding import Notebook
 _EXPLORING = Challenge("exploring", Finish.LEVEL, (Rule(RuleKind.NO_DAMAGE),))
 
 
+def explorer_for(
+    adapter: EmulatorAdapter, notebook: Notebook, *, settings: PlayerSettings | None = None
+) -> PlayerAI:
+    """A player that only explores: no guards, nothing to keep, novelty and progress."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError("explore_inputs needs the lab's Notebook")
+    aims = replace(aims_for(_EXPLORING, notebook), guards=(), keep=())
+    return PlayerAI(adapter, notebook, _EXPLORING, settings=settings, aims=aims)
+
+
 def explore_inputs(
     adapter: EmulatorAdapter,
     notebook: Notebook,
     frames: int,
     *,
     settings: PlayerSettings | None = None,
+    explorer: PlayerAI | None = None,
 ) -> list[list[Button]]:
-    """Play ``frames`` frames toward unseen memory values; return the inputs, game put back."""
+    """Play ``frames`` frames toward unseen memory values; return the inputs, game put back.
+
+    Pass the ``explorer`` from ``explorer_for`` to carry on from an earlier call: what it has
+    seen then still counts as seen.
+    """
     if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
         raise InvalidValueError("frames must be a whole number of at least 1")
     if not isinstance(notebook, Notebook):
         raise InvalidValueError("explore_inputs needs the lab's Notebook")
-    aims = replace(aims_for(_EXPLORING, notebook), guards=(), keep=())
-    player = PlayerAI(adapter, notebook, _EXPLORING, settings=settings, aims=aims)
+    if explorer is None:
+        player = explorer_for(adapter, notebook, settings=settings)
+    elif not isinstance(explorer, PlayerAI) or explorer.adapter is not adapter:
+        raise InvalidValueError("the explorer must be one made for this adapter")
+    else:
+        player = explorer
+    player.queue.clear()  # a fresh start: nothing half-played from before
+    aims = player.aims
     regions = sorted(
         {region for region, _ in aims.explore}
         | ({aims.progress.region} if aims.progress is not None else set())

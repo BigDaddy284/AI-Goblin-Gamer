@@ -1,6 +1,6 @@
 """The player AI (layer 7): thinking ahead, practising and attempting challenges."""
 
-from ai_goblin_gamer.player.exploring import explore_inputs
+from ai_goblin_gamer.player.exploring import explore_inputs, explorer_for
 from ai_goblin_gamer.player.player import (
     Aims,
     AttemptReport,
@@ -38,6 +38,7 @@ __all__ = [
     "aims_for",
     "attempt",
     "explore_inputs",
+    "explorer_for",
     "moves",
     "think_ahead",
 ]

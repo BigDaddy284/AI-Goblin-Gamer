@@ -7,13 +7,18 @@ worth a little, so it explores forward when progress is far off. A value wider t
 carries into the byte beside it (a position past 255, say), so the bytes beside the ones the
 buttons moved are explored too, and novelty is judged on each explored byte together with the
 next one: a low byte that wraps round to values already seen still counts as new while the
-byte above it is new. Its own rules of play add
-the moves they recommend. Attempts are counted runs; a pass stands only after its replay.
+byte above it is new. Novelty is also judged stage by stage (by the lab's progress values,
+when it knows any), so places seen in one level are new again in the next. On a long
+exploration (``revisits``), a situation seen before still counts a little, less the more
+often it has been seen, so the player heads for the least-visited ways rather than standing
+still when nothing in reach is new. Its own rules of play add the moves they recommend.
+Attempts are counted runs; a pass stands only after its replay.
 """
 
 from __future__ import annotations
 
 import itertools
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
@@ -41,11 +46,12 @@ from ai_goblin_gamer.understanding import (
     watch_role,
     watched_at,
 )
-from ai_goblin_gamer.understanding.places import first_details, usable
+from ai_goblin_gamer.understanding.places import first_details, usable, value_places
 
 PROGRESS_WEIGHT = 1000.0
 KEEP_WEIGHT = 50.0
 NEW_VALUE_WEIGHT = 1.0
+REVISIT_SHARE = 0.5  # at most what seen situations add together: less than one new one
 
 _GUARDED = {
     RuleKind.NO_DAMAGE: (Role.HEALTH, Guard.NEVER_DOWN),
@@ -60,6 +66,7 @@ class PlayerSettings:
     depth: int = 2  # moves looked ahead
     beam: int = 3  # futures kept at each level
     pairs: bool = True  # also try every pair of buttons together
+    revisits: bool = False  # when nothing in reach is new, head for the least-visited way
 
     def __post_init__(self) -> None:
         for value, name in (
@@ -71,6 +78,8 @@ class PlayerSettings:
                 raise InvalidValueError(f"{name} must be a whole number of at least 1")
         if not isinstance(self.pairs, bool):
             raise InvalidValueError("pairs must be True or False")
+        if not isinstance(self.revisits, bool):
+            raise InvalidValueError("revisits must be True or False")
 
     def deeper(self) -> PlayerSettings:
         """More thought for the next attempt."""
@@ -100,6 +109,7 @@ class Aims:
     progress: Watched | None  # the end-of-level value
     keep: tuple[Watched, ...]  # values it tries not to lose though no rule protects them
     explore: tuple[tuple[str, int], ...]  # (region, address) moved by buttons, and beside them
+    stages: tuple[Watched, ...] = ()  # progress values: novelty is judged stage by stage
 
     def describe(self) -> tuple[str, ...]:
         verbs = {Guard.NEVER_DOWN: "go down", Guard.NEVER_CHANGES: "change"}
@@ -154,7 +164,17 @@ def aims_for(challenge: Challenge, notebook: Notebook) -> Aims:
                         for a in (int(address) - 1, int(address), int(address) + 1)
                         if a >= 0
                     )
-    return Aims(tuple(guards), progress, keep, tuple(sorted(explore)))
+    places = value_places(notebook)
+    stages = tuple(
+        watched_at(subject, places[subject])
+        for subject in sorted(
+            f.subject.removeprefix("progress: ")
+            for f in notebook
+            if f.subject.startswith("progress: ") and usable(f)
+        )
+        if subject in places
+    )
+    return Aims(tuple(guards), progress, keep, tuple(sorted(explore)), stages)
 
 
 def _value(record: FrameRecord, watched: Watched) -> int | None:
@@ -192,7 +212,9 @@ class PlayerAI:
             adapter.capabilities.buttons, self.settings.move_frames, pairs=self.settings.pairs
         )
         self._explored = frozenset(self.aims.explore)
-        self.seen: set[tuple[str, int, int, int]] = set()
+        self.seen: Counter[tuple[str, int, int, int, tuple[int, ...]]] = (
+            Counter()
+        )  # how often each was seen
         self.queue: list[frozenset[Button]] = []
         self.thoughts = 0
         self.stopped: str | None = None
@@ -218,17 +240,19 @@ class PlayerAI:
     def _see(self, record: FrameRecord) -> None:
         self.seen.update(self._situation(record))
 
-    def _situation(self, record: FrameRecord) -> set[tuple[str, int, int, int]]:
-        """Each explored byte with the explored byte after it (-1 if that one isn't explored)."""
+    def _situation(self, record: FrameRecord) -> set[tuple[str, int, int, int, tuple[int, ...]]]:
+        """Each explored byte with the explored byte after it (-1 if that one isn't explored),
+        and the stage: the progress values (empty if none is known)."""
         keys = set()
         explored = self._explored
+        stage = tuple(-1 if (v := _value(record, w)) is None else v for w in self.aims.stages)
         for region, address in self.aims.explore:
             data = record.memory.get(region)
             if data is None or address >= len(data):
                 continue
             after = address + 1
             pair = data[after] if (region, after) in explored and after < len(data) else -1
-            keys.add((region, address, data[address], pair))
+            keys.add((region, address, data[address], pair, stage))
         return keys
 
     def _rule_moves(self, record: FrameRecord) -> tuple[Option, ...]:
@@ -262,13 +286,22 @@ class PlayerAI:
         for watched in aims.keep:
             values = _values(records, watched)
             score -= KEEP_WEIGHT * sum(max(a - b, 0) for a, b in itertools.pairwise(values))
-        return score + NEW_VALUE_WEIGHT * len(self._new_values(records))
+        return score + NEW_VALUE_WEIGHT * self._novelty(records)
 
-    def _new_values(self, records: Sequence[FrameRecord]) -> set[tuple[str, int, int, int]]:
-        new: set[tuple[str, int, int, int]] = set()
+    def _novelty(self, records: Sequence[FrameRecord]) -> float:
+        """One for each situation a future reaches that has never been seen. With ``revisits``
+        on, situations seen before add a little, less the more often they have been (all of
+        them together less than one new one), so when nothing in reach is new the least-visited
+        way still wins: a long exploration doesn't stand still where everything has been seen.
+        """
+        reached: set[tuple[str, int, int, int, tuple[int, ...]]] = set()
         for record in records[1:]:
-            new.update(self._situation(record) - self.seen)
-        return new
+            reached.update(self._situation(record))
+        new = sum(1 for k in reached if k not in self.seen)
+        if not self.settings.revisits:
+            return new
+        old = [1 / (1 + self.seen[k]) for k in reached if k in self.seen]
+        return new + (sum(old) / len(old) if old else 0.0) * REVISIT_SHARE
 
 
 def _values(records: Sequence[FrameRecord], watched: Watched) -> list[int]:

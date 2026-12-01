@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
@@ -14,8 +16,15 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
-from ai_goblin_gamer.player import PlayerSettings, explore_inputs
+from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.player import PlayerSettings, explore_inputs, explorer_for
 from ai_goblin_gamer.understanding import (
+    Candidate,
+    CandidateKind,
+    Confidence,
+    Evidence,
+    EvidenceKind,
+    Finding,
     MappingSettings,
     Notebook,
     lab_inputs,
@@ -23,6 +32,7 @@ from ai_goblin_gamer.understanding import (
     map_game,
     reach_play,
 )
+from ai_goblin_gamer.understanding.measuring import Watched
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "0000512b")
@@ -251,3 +261,89 @@ def test_practice_game_steered_plays_see_more(seed: int) -> None:
         adapter, random_steps, touched
     )
     assert adapter.history.clean
+
+
+# --- a long exploration (T-512c1) -------------------------------------------------------------
+
+
+def test_an_explorer_remembers_what_it_saw_between_calls() -> None:
+    game, notebook = prepared()
+    explorer = explorer_for(game, notebook)
+    explore_inputs(game, notebook, 40, explorer=explorer)
+    first = dict(explorer.seen)
+    assert first
+    explore_inputs(game, notebook, 40, explorer=explorer)
+    assert all(explorer.seen[k] >= n for k, n in first.items())
+    assert sum(explorer.seen.values()) > sum(first.values())
+
+
+def test_an_explorer_for_another_adapter_is_refused() -> None:
+    game, notebook = prepared()
+    other, _ = prepared()
+    with pytest.raises(InvalidValueError):
+        explore_inputs(game, notebook, 10, explorer=explorer_for(other, notebook))
+    with pytest.raises(InvalidValueError):
+        explore_inputs(game, notebook, 10, explorer="explorer")  # type: ignore[arg-type]
+
+
+def record(pos: int, stage: int = 0) -> FrameRecord:
+    ram = bytearray(8)
+    ram[POS_LO], ram[NOISE] = pos, stage
+    return FrameRecord(Frame(0), frozenset(), {"RAM": bytes(ram)})
+
+
+def test_revisits_only_break_ties_between_seen_ways() -> None:
+    game, notebook = prepared()
+    for revisits in (False, True):
+        explorer = explorer_for(game, notebook, settings=PlayerSettings(revisits=revisits))
+        for _ in range(9):
+            explorer._see(record(5))  # stood here a long time
+        explorer._see(record(6))  # been here once
+        stay = explorer._evaluate([record(5), record(5)])
+        step = explorer._evaluate([record(5), record(6)])
+        new = explorer._evaluate([record(5), record(7)])
+        assert stay is not None
+        assert step is not None
+        assert new is not None
+        if revisits:
+            assert stay < step < new  # the least-visited way wins; a new one wins outright
+            assert new >= 1
+        else:
+            assert stay == step == 0
+            assert new == 1
+
+
+def test_revisits_must_be_true_or_false() -> None:
+    with pytest.raises(InvalidValueError):
+        PlayerSettings(revisits="yes")  # type: ignore[arg-type]
+
+
+def test_novelty_is_judged_stage_by_stage() -> None:
+    game, notebook = prepared()
+    explorer = explorer_for(game, notebook)
+    stage = Watched("RAM 0x0003", "RAM", NOISE, 1, None)
+    explorer.aims = replace(explorer.aims, stages=(stage,))
+    explorer._see(record(5, stage=0))
+    assert explorer._evaluate([record(5), record(5, stage=0)]) == 0
+    # The same place in a new level: every explored byte's situation is new again.
+    again = explorer._evaluate([record(5), record(5, stage=1)])
+    assert again == len(explorer._situation(record(5, stage=1))) > 0
+
+
+def test_progress_values_become_stages() -> None:
+    game, notebook = prepared()
+    notebook.record(
+        Candidate(
+            CandidateKind.BOUNDED, "RAM", NOISE, 1, None, "moves", (), 100, {"min": 0, "max": 1}
+        ).to_finding()
+    )
+    notebook.record(
+        Finding(
+            "progress: RAM 0x0003",
+            "goes up only when the screen changes scene",
+            Confidence.MEDIUM,
+            (Evidence(EvidenceKind.RECORDING, "went up", frames=(Frame(5),)),),
+        )
+    )
+    stages = explorer_for(game, notebook).aims.stages
+    assert [(w.subject, w.address) for w in stages] == [("RAM 0x0003", NOISE)]

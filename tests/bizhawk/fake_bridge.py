@@ -54,6 +54,8 @@ class FakeBridge:
         self.reconnect = reconnect
         self.received: list[str] = []
         self.held: tuple[str, ...] = ()
+        self.speed = 100
+        self.states: dict[str, bytes] = {}
         self.sessions = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -205,6 +207,24 @@ class FakeBridge:
         if unknown:
             raise ValueError(f"unknown button {unknown[0]}")
         self.held = tuple(names)
+        return ""
+
+    def _cmd_advance(self, args: list[str]) -> str:
+        for _ in range(int(args[0])):
+            self.game.step(self.held)
+        return str(self.game.frame)
+
+    def _cmd_speed(self, args: list[str]) -> str:
+        self.speed = int(args[0])
+        return ""
+
+    def _cmd_save(self, args: list[str]) -> str:
+        state_id = f"{{guid-{len(self.states)}}}"
+        self.states[state_id] = self.game.snapshot()
+        return state_id.encode().hex()
+
+    def _cmd_load(self, args: list[str]) -> str:
+        self.game.restore(self.states[bytes.fromhex(args[0]).decode()])
         return ""
 
     def _cmd_frame(self, args: list[str]) -> str:

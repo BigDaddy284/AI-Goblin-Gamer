@@ -203,5 +203,7 @@ def test_bridge_script_ships_with_the_package() -> None:
     assert "HELLO goblin-bridge" in script
     for command in ("GAME", "FRAME", "BYE"):
         assert command in script
-    for forbidden in ("io.open", "os.execute", "os.remove", "savestate.save", "client.openrom"):
+    on_disk_states = script.replace("memorysavestate.", "")
+    assert "savestate.save" not in on_disk_states
+    for forbidden in ("io.open", "os.execute", "os.remove", "client.openrom"):
         assert forbidden not in script

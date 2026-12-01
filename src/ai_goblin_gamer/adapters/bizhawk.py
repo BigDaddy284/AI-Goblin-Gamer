@@ -156,11 +156,21 @@ class BizHawkAdapter(EmulatorAdapter):
         self._bridge: socket.socket | None = None
         self._reader = FrameReader()
         self._next_id = 0
+        self._states: set[str] = set()
 
     # Capabilities implemented so far; each BizHawk task adds its own.
     SUPPORTED: frozenset[Capability] = frozenset(
-        {Capability.READ_MEMORY, Capability.SCREEN, Capability.INPUT}
+        {
+            Capability.READ_MEMORY,
+            Capability.SCREEN,
+            Capability.INPUT,
+            Capability.FRAME_ADVANCE,
+            Capability.SPEED,
+            Capability.SAVE_STATES,
+        }
     )
+    # Extra reply time per advanced frame, on top of the normal reply timeout.
+    seconds_per_frame = 0.05
     read_chunk = READ_CHUNK
 
     # --- listening ------------------------------------------------------------------------
@@ -193,6 +203,7 @@ class BizHawkAdapter(EmulatorAdapter):
         self._bridge = None
         self._server = None
         self._reader = FrameReader()
+        self._states = set()
 
     # --- messaging ------------------------------------------------------------------------
 
@@ -228,10 +239,14 @@ class BizHawkAdapter(EmulatorAdapter):
                 raise AdapterError("EmuHawk closed the connection")
             self._reader.feed(chunk)
 
-    def _request(self, command: str, *args: str) -> str:
+    def advance_timeout(self, count: int) -> float:
+        return self._reply_timeout + count * self.seconds_per_frame
+
+    def _request(self, command: str, *args: str, timeout: float | None = None) -> str:
         bridge = self._bridge
         if bridge is None:
             raise AdapterError("no bridge connected")
+        bridge.settimeout(self._reply_timeout if timeout is None else timeout)
         self._next_id += 1
         request_id = self._next_id
         text = " ".join((str(request_id), command, *args))
@@ -315,10 +330,12 @@ class BizHawkAdapter(EmulatorAdapter):
         return AdapterError(f"{what} is not available in this version of the BizHawk adapter")
 
     def _do_advance_frames(self, count: int) -> None:
-        raise self._not_yet("frame advance")
+        reply = self._request("ADVANCE", str(count), timeout=self.advance_timeout(count))
+        if not reply.isdigit():
+            raise AdapterError(f"protocol error: bad ADVANCE reply {reply!r}")
 
     def _do_set_speed(self, percent: int) -> None:
-        raise self._not_yet("speed control")
+        self._request("SPEED", str(percent))
 
     def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
         domain = region.encode("utf-8").hex()
@@ -353,7 +370,17 @@ class BizHawkAdapter(EmulatorAdapter):
         self._request("BUTTONS", *args)
 
     def _do_save_state(self) -> StateHandle:
-        raise self._not_yet("save states")
+        reply = self._request("SAVE")
+        try:
+            state_id = bytes.fromhex(reply).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            raise AdapterError(f"protocol error: bad SAVE reply {reply[:40]!r}") from None
+        if not state_id.strip():
+            raise AdapterError("protocol error: empty save state id")
+        self._states.add(state_id)
+        return StateHandle(state_id)
 
     def _do_load_state(self, handle: StateHandle) -> None:
-        raise self._not_yet("save states")
+        if handle.id not in self._states:
+            raise InvalidValueError(f"no save state {handle.id!r} in this EmuHawk session")
+        self._request("LOAD", handle.id.encode("utf-8").hex())

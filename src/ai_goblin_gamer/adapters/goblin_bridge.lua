@@ -92,6 +92,41 @@ handlers.FRAME = function(args)
   return tostring(emu.framecount())
 end
 
+handlers.ADVANCE = function(args)
+  local count = tonumber(args[1])
+  for _ = 1, count do
+    apply_held()
+    emu.frameadvance()
+  end
+  return tostring(emu.framecount())
+end
+
+handlers.SPEED = function(args)
+  client.speedmode(tonumber(args[1]))
+  return ""
+end
+
+-- Save states live only in EmuHawk's memory; nothing is written to disk.
+local states = {}
+
+handlers.SAVE = function(args)
+  local id = memorysavestate.savecorestate()
+  states[id] = true
+  return tohex(id)
+end
+
+handlers.LOAD = function(args)
+  local id = fromhex(args[1])
+  if not states[id] then error("no such state") end
+  memorysavestate.loadcorestate(id)
+  return ""
+end
+
+local function drop_states()
+  for id, _ in pairs(states) do memorysavestate.removestate(id) end
+  states = {}
+end
+
 local function split(text)
   local parts = {}
   for word in string.gmatch(text, "%S+") do parts[#parts + 1] = word end
@@ -105,6 +140,7 @@ local function handle(message)
   local id, command = parts[1], parts[2]
   if id == nil or command == nil then return end
   if command == "BYE" then
+    drop_states()
     running = false
     return
   end

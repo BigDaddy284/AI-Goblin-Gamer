@@ -347,6 +347,17 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Test plan (written before the code):** setting one, several and no buttons reaches the bridge as the exact set (names with spaces included); repeated sets replace, not add; unreported button sends nothing; `ERR` gives `AdapterError`; contract `test_buttons` passes; Lua static check that `BUTTONS` stores the set and `joypad.set` is used. Gates as usual.
 - **Result (2026-12-01):** 7 new tests pass; full suite 539/539. ruff, format check, mypy strict clean. CI run 46702146541 on 6f23421 green on all four jobs. No exclusions. Whether `joypad.get()` lists every button (not only pressed ones) stays **[verify T-118]**; the Lua builds its known-button list from it.
 
+### T-116 – BizHawk adapter: frame advance, speed, save states
+- **Objective:** step the game exactly n frames with the held buttons, set the speed, and save and load in-memory states.
+- **Scope:** `ADVANCE`, `SPEED`, `SAVE`, `LOAD` in the adapter, Lua bridge and fake bridge; `FRAME_ADVANCE`, `SPEED`, `SAVE_STATES` turned on.
+- **Acceptance criteria:**
+  1. `advance_frames(n)` moves the frame counter by exactly n and applies the held buttons on every one of those frames; the reply timeout grows with n so long advances are not mistaken for a hang.
+  2. `set_speed` reaches the bridge as the percentage.
+  3. Save states are in-memory (`memorysavestate`), identified by hex-encoded ids; loading restores memory and frame; a handle not issued by this connection is refused with `InvalidValueError` before anything is sent; states made by the bridge are removed when the lab says goodbye.
+  4. Bridge errors become `AdapterError`.
+- **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_frames}.py`.
+- **Test plan (written before the code):** advance by 1 and by 30 returns the right frames; holding Start then advancing changes the game exactly as stepping the practice game directly with the same inputs (byte-identical RAM); a long advance uses a longer timeout (unit check on the computed timeout); speed recorded by the bridge; save, play, load restores RAM and frame read back through the adapter; two states coexist; a foreign handle and an unknown handle are refused before sending; `ERR` on each command gives `AdapterError`; full contract passes now that every capability except writes is on; Lua static checks (`emu.frameadvance` after `apply_held`, `client.speedmode`, `memorysavestate.savecorestate`/`loadcorestate`/`removestate`, no `savestate.save` to disk). Gates as usual.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

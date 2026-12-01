@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-205 (In progress). T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 2 does not depend on it.
-- **Last approved checkpoint:** `main` after T-204
+- **Current task:** T-301 (In progress). Phase 2 automated work complete. T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 3 does not depend on it.
+- **Last approved checkpoint:** `main` after T-205
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed for T-119).
@@ -38,7 +38,14 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-202 | Memory change detection | 2 | Done (merged) | 18/18 new, 631/631 total + gates; CI 4/4 (run 46709487600) | c74b7ee |
 | T-203 | Screen change detection | 2 | Done (merged) | 11/11 new, 642/642 total + gates; CI 4/4 (run 46710580416) | a2c0494 |
 | T-204 | Save-state experiment harness (repeatable trials) | 2 | Done (merged) | 15/15 new, 657/657 total + gates; CI 4/4 (run 46711539031) | 89c8938 |
-| T-205 | Clean-history tracking: the session and every save state record whether anything was ever written | 2 | – | – | – |
+| T-205 | Clean-history tracking: the session and every save state record whether anything was ever written | 2 | Done (merged) | 17/17 new (11 unit, 6 contract runs), 674/674 total + gates; CI 4/4 (run 46712192006) | 364dba5 |
+| T-301 | Findings, confidence levels and evidence trails (a finding can't exist without evidence) | 3 | – | – | – |
+| T-302 | The notebook: one per game, saved locally by game hash, export and import (imported findings marked) | 3 | – | – | – |
+| T-303 | Candidate values: counters, bounded values and multi-byte numbers found in recordings | 3 | – | – | – |
+| T-304 | Controls: link each button to its effects by experiment from save states | 3 | – | – | – |
+| T-305 | Events: sudden changes in candidate values and on screen, found and repeated | 3 | – | – | – |
+| T-306 | Relationships: which events cause which changes, checked by experiment | 3 | – | – | – |
+| T-307 | Mapping session: drives T-303 to T-306 on a connected game and fills the notebook | 3 | – | – | – |
 | E-3 | Map and confidence: values, game setup, controls and special moves, measurements, events, relationships, evidence trails, the notebook | 3 | Epic | – | – |
 | E-4 | Cheats: model, engine, proposals, testing, exploring with cheats, the scouting run, finish signals | 4 | Epic | – | – |
 | E-5 | Challenges: model and rules, referee, lab tests and the AI's own rules, thinking ahead, replay proof, player AI | 5 | Epic | – | – |
@@ -464,9 +471,10 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   7. The contract suite checks the behaviour on every adapter (practice, fake bridge, real Lua under mock EmuHawk).
 - **Expected changes:** `src/ai_goblin_gamer/adapters/base.py`, `src/ai_goblin_gamer/adapters/__init__.py`, `tests/unit/adapters/test_history.py`, `tests/contract/adapter_contract.py`, ARCHITECTURE.md decision A-009.
 - **Test plan (written before the code):** fake adapter: fresh connection clean and not from power-on; write taints the timeline and the log; save before/after a write records clean/tainted; load clean state after writes gives clean timeline, session still tainted; load tainted state taints the timeline; chains (save A clean, write, save B, load A, save C → C clean); failed write (backend raises) still taints; failed load merges both histories without duplicates; unknown handle and handle from before a reconnect refused without a backend call; history needs a connection; `History` validation and `clean_start` truth table; histories are immutable snapshots (later writes don't change an earlier state's history). Contract: save, write, save, load first → clean; load second → tainted; skipped parts require the capability error as usual. Gates as usual.
+- **Result (2026-12-01):** 11 unit tests and the new contract check (run on all 6 contract adapters) pass; full suite 674/674. Decision A-009 recorded. CI run 46712192006 on 364dba5 green on all four jobs. No exclusions. Known limitation, by design: until power-on exists (E-5) no state has `clean_start`, so no challenge run can count yet; that is the honest answer, not a gap in the check.
 
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged. T-118 built (1e9d364), all gates green, merged. Phase 1 automated work complete; T-119 needs the user's PC (asked). T-201 built (ba7198f), all gates green, merged. T-202 built (c74b7ee), all gates green after two CI fixes, merged. T-203 built (a2c0494), all gates green, merged. T-204 built (89c8938), all gates green after one CI flake fix, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged. T-118 built (1e9d364), all gates green, merged. Phase 1 automated work complete; T-119 needs the user's PC (asked). T-201 built (ba7198f), all gates green, merged. T-202 built (c74b7ee), all gates green after two CI fixes, merged. T-203 built (a2c0494), all gates green, merged. T-204 built (89c8938), all gates green after one CI flake fix, merged. T-205 built (364dba5), all gates green, merged. Phase 2 complete; E-3 split into T-301 to T-307.

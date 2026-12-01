@@ -4,8 +4,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-118 (In progress)
-- **Last approved checkpoint:** `main` after T-117
+- **Current task:** T-119 (waiting on the user: BizHawk on their PC and a game they own, D-1)
+- **Last approved checkpoint:** `main` after T-118
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
 - **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed for T-119).
@@ -32,7 +32,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-115 | BizHawk adapter: button input | 1 | Done (merged) | 7/7 new, 539/539 total + gates; CI 4/4 (run 46702146541) | 6f23421 |
 | T-116 | BizHawk adapter: frame advance, speed, save states | 1 | Done (merged) | 16/16 new, 555/555 total + gates; CI 4/4 (run 46702947753) | 1cc0a5d |
 | T-117 | BizHawk adapter: memory writes | 1 | Done (merged) | 8/8 new, 563/563 total + gates; CI 4/4 (run 46704271586) | 163ba3c |
-| T-118 | BizHawk adapter: disconnect handling, window hookup, bridge script tested under a mock EmuHawk | 1 | – | – | – |
+| T-118 | BizHawk adapter: disconnect handling, window hookup, bridge script tested under a mock EmuHawk | 1 | Done (merged) | 32/32 new, 595/595 total + gates; CI 4/4 (run 46706365193) | 1e9d364 |
 | T-119 | BizHawk real-emulator check on the user's PC (manual; all [verify] items) | 1 | – | manual | – |
 | T-201 | Per-frame recording of memory, screen and inputs | 2 | – | – | – |
 | T-202 | Memory change detection | 2 | – | – | – |
@@ -393,6 +393,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - GUI: with a BizHawk factory, Connect shows the port and script name and starts waiting (no block: returns at once); a bridge dialling in completes the connection and shows the live screen; Disconnect while waiting stops waiting and closes the port; losing EmuHawk shows "Lost connection".
   - CLI: `--export-bridge` writes the script byte-identical to the packaged one and prints the launch flags; bad `--port` exits 2.
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+- **Result (2026-12-01):** 32 new tests pass, including the full adapter contract with the real Lua script running under the mock EmuHawk; full suite 595/595. ruff, format check, mypy strict clean. CI run 46706365193 on 1e9d364 green on all four jobs. No exclusions. One intermittent teardown error appeared once in ~45 local runs; cause found (the mock EmuHawk read its socket field twice while its script thread could clear it) and fixed; 25 further runs clean. Existing tests updated for the new behaviour that a timed-out wait keeps the port open (teardowns now call `close()`).
 
 ### T-119 – BizHawk real-emulator check on the user's PC
 - **Objective:** confirm the whole bridge works with a real EmuHawk and settle every **[verify]** item in `docs/bizhawk_bridge.md`.
@@ -403,4 +404,4 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.
 - **2026-12-01:** T-001 merged to `main` with the user's approval. T-002 built on `t-002-core-types` (4c95cc4), all gates green locally and in CI.
-- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged.
+- **2026-12-01:** user approved merging each task once all gates pass. T-002 merged. T-003 built (c305565), all gates green, merged. T-004 built (10734ce), all gates green, merged. T-005 built (ecde84d), all gates green, merged. T-006 built (b650995), all gates green, merged. T-007 built (dcef7ae), all gates green, merged. T-008 built (b7e7eda), all gates green, merged. T-009 built (0353d93), all gates green, merged. T-110 spike written and merged. T-111 built (0eb9818), all gates green, merged. T-112 built (b970029), all gates green, merged. T-113 built (cfa4d47), all gates green, merged. T-114 built (5444403), all gates green, merged. T-115 built (6f23421), all gates green, merged. T-116 built (1cc0a5d), all gates green, merged. T-117 built (163ba3c), all gates green, merged. T-118 built (1e9d364), all gates green, merged. Phase 1 automated work complete; T-119 needs the user's PC.

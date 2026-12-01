@@ -168,6 +168,12 @@ FORBIDDEN = {
     "telnetlib",
     "xmlrpc.client",
     "webbrowser",
+    "PySide6.QtNetwork",
+    "PySide6.QtNetworkAuth",
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebEngineWidgets",
+    "PySide6.QtWebSockets",
+    "PySide6.QtWebChannel",
 }
 
 

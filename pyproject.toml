@@ -14,7 +14,9 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Private :: Do Not Upload",
 ]
-dependencies = []
+dependencies = [
+    "PySide6-Essentials>=6.7",
+]
 
 [project.optional-dependencies]
 dev = [

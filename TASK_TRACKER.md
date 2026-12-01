@@ -218,6 +218,28 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** 31 new tests pass; full suite 357/357, which now all run under the guard (any test that reached outside would fail). ruff, format check, mypy strict clean. CI run 46695855785 on dcef7ae green on Windows and Linux. No exclusions. Known limit, recorded honestly: the guard sees sockets opened through Python; native code that opens its own sockets (for example a GUI toolkit's networking classes) is outside Python's audit hooks, so such modules must not be used for networking. The import scan covers Python clients; T-008 adds the Qt network module to the scan when Qt arrives.
 
+### T-008 – Main window shell
+- **Objective:** the app's main window (DESIGN.md §6) with its five areas in place, ready for later tasks to fill.
+- **Scope:** `ai_goblin_gamer.ui`: `MainWindow` with tabs Game, Map, Cheats, Challenges, Notebook, each a placeholder that says in plain language what will appear there; a status bar showing the connection state; the "CHEATS ARE ON" banner (hidden, with a switch for the cheat system to drive later); `--window` on the command line opens it. PySide6 added as a dependency. **Out of scope:** live screen and connect/disconnect (T-009), every view's content (E-6), manual game controls (never, CLAUDE.md §6).
+- **Acceptance criteria:**
+  1. The window opens with title "AI Goblin Gamer" and the five tabs in DESIGN.md order, Game first and selected.
+  2. Each placeholder explains its future content in plain language, with no addresses or raw values.
+  3. The status bar says "Not connected" at start.
+  4. The cheats banner is hidden at start, shows "CHEATS ARE ON" when cheats are reported active, hides again when reported off, and is visible whatever tab is selected.
+  5. The window has no controls that press game buttons.
+  6. `python -m ai_goblin_gamer --window` builds and shows the window (tested headless with an auto-close).
+  7. The offline import scan also forbids Qt's network and web modules.
+- **Expected changes:** `pyproject.toml`, `src/ai_goblin_gamer/ui/{__init__,main_window,app}.py`, `cli.py`, `tests/gui/{conftest,test_main_window}.py`, `tests/unit/core/test_offline.py`, CI (Linux needs Qt's system libraries).
+- **Test plan (written before the code):**
+  - Window title; tab names and order; Game selected first.
+  - Each tab has non-empty placeholder text; none contains hex-looking addresses.
+  - Status bar text "Not connected".
+  - Banner hidden at start; `set_cheats_active(True)` shows it with the exact text; `False` hides it; shown on every tab; type check on the argument.
+  - No `QPushButton`, `QToolButton` or key shortcuts named after game buttons anywhere in the window (only placeholders exist at this stage).
+  - CLI: `--window` with a test-only auto-close timer exits 0 in a fresh offscreen process; `--help` lists `--window`.
+  - Offline scan: `PySide6.QtNetwork`, `PySide6.QtWebEngine*`, `PySide6.QtWebSockets` forbidden.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

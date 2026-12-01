@@ -26,6 +26,8 @@ from ai_goblin_gamer.understanding.mapping import (
 )
 from ai_goblin_gamer.understanding.notebook import (
     Notebook,
+    evidence_from_record,
+    evidence_to_record,
     finding_from_record,
     finding_to_record,
 )
@@ -56,6 +58,8 @@ __all__ = [
     "Verdict",
     "allowed_confidence",
     "candidate_series",
+    "evidence_from_record",
+    "evidence_to_record",
     "find_candidates",
     "find_events",
     "find_relationships",

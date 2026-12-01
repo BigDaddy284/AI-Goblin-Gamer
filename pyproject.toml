@@ -59,6 +59,10 @@ src = ["src", "practice", "tests"]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PL", "PT", "N"]
 ignore = ["PLR2004"]
 
+[tool.ruff.lint.pylint]
+# Keyword-only options count towards max-args; positional arguments stay at 5 (PLR0917).
+max-args = 8
+
 [tool.mypy]
 python_version = "3.11"
 strict = true

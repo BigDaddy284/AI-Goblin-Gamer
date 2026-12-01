@@ -83,7 +83,7 @@ def differences(a: Trial, b: Trial, step: int = -1) -> tuple[ByteChange, ...]:
 class Experiment:
     """Repeatable trials from one start state."""
 
-    def __init__(  # noqa: PLR0913 - everything after ``regions`` is keyword-only
+    def __init__(
         self,
         adapter: EmulatorAdapter,
         regions: Iterable[str] | None = None,

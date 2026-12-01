@@ -20,7 +20,7 @@ def _paeth(a: int, b: int, c: int) -> int:
     return b if pb <= pc else c
 
 
-def encode_png(  # noqa: PLR0913
+def encode_png(
     width: int,
     height: int,
     rgb: bytes,

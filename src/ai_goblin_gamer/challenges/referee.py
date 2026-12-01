@@ -1,0 +1,251 @@
+"""The referee: every rule on every frame of a recorded run (DESIGN.md §3.5).
+
+Passed only when every rule held on every frame and the finish was reached. Failed names the
+first frame where a rule broke. Can't be judged when a rule needs something the lab hasn't
+confirmed. A run with any write, or one that didn't begin at a clean start, can never pass.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+
+from ai_goblin_gamer.adapters import WriteRecord
+from ai_goblin_gamer.challenges.model import Challenge, Finish, Rule, RuleKind, needs
+from ai_goblin_gamer.core import Frame, InvalidValueError
+from ai_goblin_gamer.observation.recording import Recording
+from ai_goblin_gamer.understanding import (
+    END_OF_LEVEL,
+    Notebook,
+    Role,
+    role_place,
+    value_series,
+)
+from ai_goblin_gamer.understanding.places import first_details
+
+_ROLE_OF = {
+    RuleKind.NO_DAMAGE: Role.HEALTH,
+    RuleKind.NO_LIVES_LOST: Role.LIVES,
+    RuleKind.NO_CONTINUES: Role.CONTINUES,
+}
+
+
+class Outcome(Enum):
+    PASSED = "passed"
+    FAILED = "failed"
+    CANT_BE_JUDGED = "can't be judged"
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    outcome: Outcome
+    reason: str
+    frame: Frame | None = None  # the first broken frame, or the finish for a pass
+    rule: str | None = None  # the rule that broke
+    unmet: tuple[str, ...] = ()  # why it can't be judged
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.outcome, Outcome):
+            raise InvalidValueError(f"outcome must be an Outcome, got {self.outcome!r}")
+        if self.outcome is Outcome.FAILED and (self.frame is None or self.rule is None):
+            raise InvalidValueError("a failed verdict names the frame and the rule")
+        if self.outcome is Outcome.PASSED and self.frame is None:
+            raise InvalidValueError("a pass names the frame the finish was reached")
+        if self.outcome is Outcome.CANT_BE_JUDGED and not self.unmet:
+            raise InvalidValueError("a verdict that can't be judged says why")
+
+
+@dataclass(frozen=True, slots=True)
+class RunRecord:
+    """What the referee needs about one run on the real timeline."""
+
+    recording: Recording
+    writes: tuple[WriteRecord, ...]  # every write made during the run
+    clean_start: bool  # began at power-on, or a state with nothing ever written on the way
+    fresh_notebook: bool = False  # the lab started this run knowing nothing of the game
+    ending_frame: Frame | None = None  # where the ending was seen during the run, if it was
+    # Where the real timeline was taken back (a save state loaded and kept). A recording is
+    # always unbroken, so the run itself says where this happened.
+    rewinds: tuple[Frame, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.recording, Recording) or len(self.recording) < 1:
+            raise InvalidValueError("a run needs a recording with at least its first frame")
+        if not isinstance(self.writes, tuple) or not all(
+            isinstance(w, WriteRecord) for w in self.writes
+        ):
+            raise InvalidValueError("writes must be a tuple of WriteRecord")
+        for flag, name in ((self.clean_start, "clean_start"), (self.fresh_notebook, "fresh")):
+            if not isinstance(flag, bool):
+                raise InvalidValueError(f"{name} must be True or False")
+        if self.ending_frame is not None and not isinstance(self.ending_frame, Frame):
+            raise InvalidValueError("ending_frame must be a Frame or None")
+        if not isinstance(self.rewinds, tuple) or not all(
+            isinstance(f, Frame) for f in self.rewinds
+        ):
+            raise InvalidValueError("rewinds must be a tuple of Frame")
+
+
+@dataclass(frozen=True, slots=True)
+class _Break:
+    index: int  # record index
+    rule: str
+    reason: str
+    first: bool = False  # cheats and clean start come first among equals
+
+
+def _series(recording: Recording, place: Mapping[str, Any]) -> npt.NDArray[np.int64] | None:
+    region = place.get("region")
+    if region not in recording.regions:
+        return None
+    return value_series(
+        recording,
+        str(region),
+        int(place["address"]),
+        int(place.get("size", 1)),
+        place.get("order") if isinstance(place.get("order"), str) else None,
+    )
+
+
+def _index_of(recording: Recording, frame: Frame) -> int | None:
+    for i, record in enumerate(recording.records):
+        if record.frame.number >= frame.number:
+            return i
+    return None
+
+
+def _finish(
+    challenge: Challenge, notebook: Notebook, run: RunRecord
+) -> tuple[int | None, str | None]:
+    """The record index where the finish was reached, or why it can't be seen."""
+    recording = run.recording
+    if challenge.finish is Finish.GAME:
+        if run.ending_frame is None:
+            return None, None
+        return _index_of(recording, run.ending_frame), None
+    level = notebook.get(END_OF_LEVEL)
+    details = first_details(level) if level is not None else None
+    if details is None:
+        return None, "where the progress value is isn't known"
+    series = _series(recording, details)
+    if series is None:
+        return None, f"the progress value's memory ({details.get('region')}) wasn't recorded"
+    risen = np.flatnonzero(series > series[0])
+    return (int(risen[0]) if len(risen) else None), None
+
+
+def _value_breaks(
+    rule: Rule, notebook: Notebook, recording: Recording, end: int
+) -> tuple[_Break | None, str | None]:
+    role = _ROLE_OF[rule.kind]
+    named = role_place(notebook, role)
+    if named is None:
+        return None, None  # reported by the needs
+    subject, place, _ = named
+    series = _series(recording, place)
+    if series is None:
+        return None, f"{role.value}'s memory ({place.get('region')}) wasn't recorded"
+    steps = np.diff(series[: end + 1])
+    broke = steps != 0 if rule.kind is RuleKind.NO_CONTINUES else steps < 0
+    where = np.flatnonzero(broke)
+    if not len(where):
+        return None, None
+    i = int(where[0]) + 1
+    before, after = int(series[i - 1]), int(series[i])
+    verb = "changed" if rule.kind is RuleKind.NO_CONTINUES else "went down"
+    reason = f"{role.value} ({subject}) {verb} from {before} to {after}"
+    return _Break(i, rule.describe(), reason), None
+
+
+def _breaks(
+    challenge: Challenge, notebook: Notebook, run: RunRecord, end: int, unmet: set[str]
+) -> tuple[list[_Break], list[str]]:
+    recording = run.recording
+    breaks: list[_Break] = []
+    unseen: list[str] = []
+    cheats = challenge.rule(RuleKind.NO_CHEATS)
+    assert cheats is not None  # every challenge has it
+    if not run.clean_start:
+        reason = "the run didn't begin at power-on or at a state with a clean history"
+        breaks.append(_Break(0, cheats.describe(), reason, first=True))
+    if run.writes:
+        write = min(run.writes, key=lambda w: w.frame.number)
+        i = _index_of(recording, write.frame)
+        reason = f"memory was written ({write.region} 0x{write.address:04X}, by {write.source})"
+        breaks.append(_Break(0 if i is None else i, cheats.describe(), reason, first=True))
+    for rule in challenge.rules:
+        if rule.kind is RuleKind.NO_REWINDS and run.rewinds:
+            back = min(run.rewinds, key=lambda f: f.number)
+            i = _index_of(recording, back)
+            if i is not None and i <= end:  # after the finish nothing counts
+                reason = f"the real timeline was taken back at frame {back.number}"
+                breaks.append(_Break(i, rule.describe(), reason))
+        elif rule.kind is RuleKind.FRESH_NOTEBOOK and not run.fresh_notebook:
+            reason = "the lab already knew this game before the run"
+            breaks.append(_Break(0, rule.describe(), reason))
+        elif rule.kind in _ROLE_OF and rule.describe() not in unmet:
+            found, missing = _value_breaks(rule, notebook, recording, end)
+            if found is not None:
+                breaks.append(found)
+            if missing is not None:
+                unseen.append(missing)
+    return breaks, unseen
+
+
+def judge(challenge: Challenge, notebook: Notebook, run: RunRecord) -> Verdict:
+    """The verdict on one recorded run."""
+    if not isinstance(challenge, Challenge):
+        raise InvalidValueError(f"expected a Challenge, got {challenge!r}")
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    if not isinstance(run, RunRecord):
+        raise InvalidValueError(f"expected a RunRecord, got {run!r}")
+    recording = run.recording
+    records = recording.records
+    last = len(records) - 1
+    missing = [n for n in needs(challenge, notebook) if not n.met]
+    unmet = [f"{n.part}: {n.reason}" for n in missing]
+    finished, unseen_finish = _finish(challenge, notebook, run)
+    if unseen_finish is not None and not any(n.part == challenge.finish.value for n in missing):
+        unmet.append(f"{challenge.finish.value}: {unseen_finish}")
+    end = last if finished is None else finished
+    breaks, unseen = _breaks(challenge, notebook, run, end, {n.part for n in missing})
+    unmet += unseen
+    limit = challenge.rule(RuleKind.TIME_LIMIT)
+    if limit is not None and limit.frames is not None:
+        start = records[0].frame.number
+        over = next(
+            (i for i, r in enumerate(records) if r.frame.number - start > limit.frames), None
+        )
+        if over is not None and (finished is None or over <= finished):
+            reason = f"{limit.frames} frames passed without the finish"
+            breaks.append(_Break(over, limit.describe(), reason))
+    finish_known = not any(u.startswith(challenge.finish.value) for u in unmet)
+    if finished is None and finish_known:
+        breaks.append(_Break(last, challenge.finish.value, "the finish wasn't reached"))
+    if not finish_known:
+        # Without the finish, where the run ended isn't known: only a write or an unclean
+        # start can be judged, because nothing makes those right.
+        breaks = [b for b in breaks if b.first]
+    if breaks:
+        first = min(breaks, key=lambda b: (b.index, not b.first))
+        return Verdict(
+            Outcome.FAILED,
+            f"at frame {records[first.index].frame.number}: {first.reason}",
+            records[first.index].frame,
+            first.rule,
+        )
+    if unmet:
+        return Verdict(Outcome.CANT_BE_JUDGED, "; ".join(unmet), unmet=tuple(unmet))
+    assert finished is not None
+    frame = records[finished].frame
+    return Verdict(
+        Outcome.PASSED,
+        f"{challenge.finish.value} at frame {frame.number}; every rule held on every frame",
+        frame,
+    )

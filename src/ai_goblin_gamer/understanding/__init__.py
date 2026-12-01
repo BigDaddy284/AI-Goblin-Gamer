@@ -36,6 +36,15 @@ from ai_goblin_gamer.understanding.mapping import (
     lab_inputs,
     map_game,
 )
+from ai_goblin_gamer.understanding.measuring import (
+    ActionResult,
+    LabTest,
+    MomentResult,
+    Watched,
+    run_lab_test,
+    watch_role,
+    watched_at,
+)
 from ai_goblin_gamer.understanding.notebook import (
     Notebook,
     evidence_from_record,
@@ -54,6 +63,7 @@ from ai_goblin_gamer.understanding.roles import Role, name_values, record_roles,
 __all__ = [
     "END_OF_GAME",
     "END_OF_LEVEL",
+    "ActionResult",
     "Candidate",
     "CandidateKind",
     "Change",
@@ -66,8 +76,10 @@ __all__ = [
     "EvidenceKind",
     "Finding",
     "Judgement",
+    "LabTest",
     "MappingReport",
     "MappingSettings",
+    "MomentResult",
     "Notebook",
     "Occurrence",
     "Press",
@@ -77,6 +89,7 @@ __all__ = [
     "Rise",
     "Role",
     "Verdict",
+    "Watched",
     "allowed_confidence",
     "candidate_series",
     "end_of_game_not_seen",
@@ -97,6 +110,9 @@ __all__ = [
     "name_values",
     "record_roles",
     "role_place",
+    "run_lab_test",
     "value_places",
     "value_series",
+    "watch_role",
+    "watched_at",
 ]

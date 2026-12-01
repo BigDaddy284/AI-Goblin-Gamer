@@ -91,6 +91,42 @@ class WriteLog:
 
 
 @dataclass(frozen=True, slots=True)
+class History:
+    """What is known about how the game reached its current state (DESIGN.md §4.4, clean start).
+
+    ``writes`` are the memory writes made on the way to this state: on the live timeline since
+    the adapter connected, carried into a save state when it is saved, and brought back when
+    it is loaded. ``from_power_on`` says the timeline starts at a power-on the lab performed;
+    a state the game was already in when the lab connected has an unknown past, so it is
+    False until power-on exists (E-5).
+    """
+
+    from_power_on: bool
+    writes: tuple[WriteRecord, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.from_power_on, bool):
+            raise InvalidValueError("from_power_on must be True or False")
+        if not isinstance(self.writes, tuple) or not all(
+            isinstance(w, WriteRecord) for w in self.writes
+        ):
+            raise InvalidValueError("writes must be a tuple of WriteRecord")
+
+    @property
+    def clean(self) -> bool:
+        """True if nothing was ever written into the game on the way to this state."""
+        return not self.writes
+
+    @property
+    def clean_start(self) -> bool:
+        """True only if a counted challenge run may start here: from power-on, never written."""
+        return self.from_power_on and self.clean
+
+    def with_write(self, record: WriteRecord) -> History:
+        return History(self.from_power_on, (*self.writes, record))
+
+
+@dataclass(frozen=True, slots=True)
 class ScreenImage:
     """A captured frame of the game screen, as packed 8-bit RGB rows."""
 
@@ -128,6 +164,8 @@ class EmulatorAdapter(ABC):
     def __init__(self) -> None:
         self._capabilities: Capabilities | None = None
         self._write_log = WriteLog()
+        self._history = History(from_power_on=False)
+        self._state_histories: dict[str, History] = {}
 
     # --- connection -----------------------------------------------------------------------
 
@@ -143,6 +181,10 @@ class EmulatorAdapter(ABC):
             self._call(self._do_disconnect)
             raise AdapterError(f"emulator reported invalid capabilities: {caps!r}")
         self._capabilities = caps
+        # Whatever happened before this connection is unknown, and states from an earlier
+        # connection can't be vouched for.
+        self._history = History(from_power_on=False)
+        self._state_histories = {}
         return caps
 
     def disconnect(self) -> None:
@@ -224,12 +266,36 @@ class EmulatorAdapter(ABC):
         mem.check_range(address, len(payload))
         record = WriteRecord(self.current_frame(), region, address, payload, source)
         self._write_log._append(record)
+        self._history = self._history.with_write(record)
         self._call(lambda: self._do_write_memory(region, address, payload))
         return record
 
     @property
     def write_log(self) -> WriteLog:
+        """Every write of this session. ``write_log.is_clean`` is the session's clean history."""
         return self._write_log
+
+    @property
+    def history(self) -> History:
+        """The history of the game's current state: the live timeline's writes."""
+        self.capabilities  # noqa: B018 - raises NotConnectedError when not connected
+        return self._history
+
+    def state_history(self, handle: StateHandle) -> History:
+        """The history recorded with a save state made during this connection."""
+        self.capabilities  # noqa: B018 - raises NotConnectedError when not connected
+        return self._known_state(handle)
+
+    def _known_state(self, handle: StateHandle) -> History:
+        if not isinstance(handle, StateHandle):
+            raise InvalidValueError(f"expected a StateHandle, got {handle!r}")
+        history = self._state_histories.get(handle.id)
+        if history is None:
+            raise InvalidValueError(
+                f"save state {handle.id!r} was not made during this connection, "
+                "so its history is unknown"
+            )
+        return history
 
     # --- screen and input -----------------------------------------------------------------
 
@@ -258,13 +324,23 @@ class EmulatorAdapter(ABC):
         handle = self._call(self._do_save_state)
         if not isinstance(handle, StateHandle):
             raise AdapterError(f"emulator returned an invalid state handle: {handle!r}")
+        self._state_histories[handle.id] = self._history
         return handle
 
     def load_state(self, handle: StateHandle) -> None:
         self._require(Capability.SAVE_STATES)
-        if not isinstance(handle, StateHandle):
-            raise InvalidValueError(f"expected a StateHandle, got {handle!r}")
-        self._call(lambda: self._do_load_state(handle))
+        target = self._known_state(handle)
+        try:
+            self._call(lambda: self._do_load_state(handle))
+        except BaseException:
+            # A failed load may have left the game anywhere between the two states, so it
+            # carries both histories' writes and no claim to a power-on start.
+            merged = self._history.writes + tuple(
+                w for w in target.writes if not any(w is mine for mine in self._history.writes)
+            )
+            self._history = History(from_power_on=False, writes=merged)
+            raise
+        self._history = target
 
     # --- backend --------------------------------------------------------------------------
 

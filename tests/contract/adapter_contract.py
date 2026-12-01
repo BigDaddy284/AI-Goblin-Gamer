@@ -196,3 +196,29 @@ class AdapterContract(ABC):
             assert len(adapter.write_log) == log_length
 
         self.check(adapter, Capability.SAVE_STATES, behaviour)
+
+    # --- clean history (T-205) ------------------------------------------------------------
+
+    def test_save_states_keep_clean_history(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            assert adapter.history.clean
+            assert not adapter.history.clean_start  # unknown past before connecting
+            clean = adapter.save_state()
+            writable = [r for r in adapter.capabilities.regions if r.writable]
+            if not adapter.capabilities.supports(Capability.WRITE_MEMORY) or not writable:
+                assert adapter.state_history(clean).clean
+                return
+            region = writable[0]
+            value = adapter.read_memory(region.name, 0, 1)
+            record = adapter.write_memory(region.name, 0, value, source="contract")
+            dirty = adapter.save_state()
+            assert adapter.history.writes == (record,)
+            adapter.load_state(clean)
+            assert adapter.history.clean
+            assert not adapter.write_log.is_clean
+            adapter.load_state(dirty)
+            assert adapter.history.writes == (record,)
+            assert adapter.state_history(clean).clean
+            assert adapter.state_history(dirty).writes == (record,)
+
+        self.check(adapter, Capability.SAVE_STATES, behaviour)

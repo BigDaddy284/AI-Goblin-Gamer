@@ -30,6 +30,7 @@ from ai_goblin_gamer.understanding.finish import (
 )
 from ai_goblin_gamer.understanding.notebook import Notebook
 from ai_goblin_gamer.understanding.relationships import Relationship, find_relationships
+from ai_goblin_gamer.understanding.roles import name_values, record_roles
 
 
 def _positive(value: object, name: str, minimum: int = 1) -> None:
@@ -196,6 +197,8 @@ def _session(
             continue  # what was seen is never replaced by "not found this time"
         kept = notebook.record(finding.marked_with_cheats() if cheats else finding)
         recorded.append(kept.subject)
+    roles = tuple(f.marked_with_cheats() if cheats else f for f in name_values(notebook))
+    recorded += [s for s in record_roles(notebook, roles) if s not in recorded]
     return dataclasses.replace(report, recorded=tuple(recorded))
 
 

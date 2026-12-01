@@ -19,7 +19,6 @@ import numpy.typing as npt
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.cheats.engine import CheatEngine
 from ai_goblin_gamer.cheats.model import Cheat, CheatKind, CheatStatus
-from ai_goblin_gamer.cheats.proposals import value_places
 from ai_goblin_gamer.cheats.testing import DEFAULT_FRAMES, DEFAULT_REPEATS
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.experiments import Experiment
@@ -39,6 +38,7 @@ from ai_goblin_gamer.understanding.events import (
     SCREEN,
     value_series,
 )
+from ai_goblin_gamer.understanding.places import value_places
 
 Part = tuple[str, str]
 Place = Mapping[str, Any]

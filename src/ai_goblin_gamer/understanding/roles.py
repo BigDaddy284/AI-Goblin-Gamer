@@ -1,0 +1,218 @@
+"""Naming values by what running out of them does (DESIGN.md §3.2, §3.5).
+
+The lab knows no game's meanings. It names a value only from its own "at its limit"
+relationships: when a value X at its lowest is followed by another value Y going down, X is
+spent to protect Y; when it is followed by the progress value dropping back to its start, the
+game started over. Chains of such links give health, lives and continues.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
+from ai_goblin_gamer.understanding.finish import END_OF_LEVEL
+from ai_goblin_gamer.understanding.notebook import Notebook
+from ai_goblin_gamer.understanding.places import first_details, usable, value_places
+
+GAME_OVER = "the game starting over"
+
+
+class Role(Enum):
+    HEALTH = "health"
+    LIVES = "lives"
+    CONTINUES = "continues"
+
+    @property
+    def subject(self) -> str:
+        return f"role: {self.value}"
+
+
+_SHAPES: dict[tuple[int, bool], tuple[Role, ...]] = {
+    (1, True): (Role.LIVES,),
+    (2, False): (Role.HEALTH, Role.LIVES),
+    (2, True): (Role.HEALTH, Role.LIVES),
+    (3, False): (Role.HEALTH, Role.LIVES, Role.CONTINUES),
+    (3, True): (Role.HEALTH, Role.LIVES, Role.CONTINUES),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _Link:
+    source: str  # the value that runs out
+    target: str  # the value that goes down, or GAME_OVER
+    finding: Finding
+
+
+def _progress_values(notebook: Notebook) -> set[str]:
+    found = {
+        f.subject.removeprefix("progress: ")
+        for f in notebook
+        if f.subject.startswith("progress: ") and usable(f)
+    }
+    level = notebook.get(END_OF_LEVEL)
+    if level is not None and usable(level):
+        details = first_details(level)
+        if details is not None and isinstance(details.get("value_subject"), str):
+            found.add(str(details["value_subject"]))
+    return found
+
+
+def _links(notebook: Notebook, places: Mapping[str, Any]) -> list[_Link]:
+    progress = _progress_values(notebook)
+    links: list[_Link] = []
+    for finding in notebook:
+        if not finding.subject.startswith("relationship: ") or not usable(finding):
+            continue
+        if finding.contradicted:
+            continue  # setting the value didn't bring the event: a coincidence
+        details = first_details(finding)
+        if details is None or details.get("relation") != "at limit":
+            continue
+        source = details.get("value_subject")
+        effect = details.get("effect")
+        if details.get("limit") != "lowest" or not isinstance(source, str) or source not in places:
+            continue
+        if not isinstance(effect, tuple):
+            continue
+        downs = {
+            str(part[0])
+            for part in effect
+            if isinstance(part, tuple) and len(part) == 2 and part[1] == "goes down"
+        } - {source}
+        if downs & progress:
+            links.append(_Link(source, GAME_OVER, finding))
+        for target in sorted(downs - progress):
+            if target in places:
+                links.append(_Link(source, target, finding))
+    return links
+
+
+def _chains(links: list[_Link]) -> list[list[_Link]]:
+    """Chains of links, each value spent to protect the next, from start to end."""
+    by_source: dict[str, set[str]] = {}
+    for link in links:
+        by_source.setdefault(link.source, set()).add(link.target)
+    # When health runs out at the very end, the game also starts over; but that is because
+    # the last life went with it. A target that another target leads to is not a target.
+    reduced = {
+        s: {t for t in ts if not any(t in by_source.get(u, set()) for u in ts - {t})}
+        for s, ts in by_source.items()
+    }
+    clear = {s: next(iter(t)) for s, t in reduced.items() if len(t) == 1}
+    first: dict[str, _Link] = {}
+    for link in links:
+        if clear.get(link.source) == link.target:
+            first.setdefault(link.source, link)
+    targets = set(clear.values())
+    chains = []
+    for start in sorted(s for s in clear if s not in targets):
+        chain: list[_Link] = []
+        at = start
+        while at in first and len(chain) <= len(first):
+            chain.append(first[at])
+            at = first[at].target
+        chains.append(chain)
+    return chains
+
+
+def _role_finding(role: Role, value: str, chain: list[_Link], place: Mapping[str, Any]) -> Finding:
+    rests_on = [link for link in chain if value in (link.source, link.target)]
+    level = min(link.finding.confidence for link in rests_on)
+    out = [link for link in chain if link.source == value]
+    if not out:
+        claim = f"{value} is {role.value}: it goes down when {rests_on[0].source} runs out"
+    elif out[0].target == GAME_OVER:
+        claim = f"{value} is {role.value}: when it runs out, the game starts over"
+    else:
+        claim = f"{value} is {role.value}: when it runs out, {out[0].target} goes down"
+    evidence = tuple(
+        Evidence(
+            e.kind,
+            e.summary,
+            frames=e.frames,
+            trials=e.trials,
+            state=e.state,
+            supports=e.supports,
+            with_cheats=e.with_cheats,
+            details={
+                **e.details,
+                "role": role.value,
+                "named": value,
+                "via": link.finding.subject,
+                "region": place.get("region"),
+                "address": place.get("address"),
+                "size": place.get("size", 1),
+                "order": place.get("order"),
+            },
+        )
+        for link in rests_on
+        for e in link.finding.evidence
+    )
+    return Finding(role.subject, claim, level, evidence)
+
+
+def _not_found(role: Role) -> Finding:
+    search = Evidence(
+        EvidenceKind.RECORDING,
+        f"looked for a value whose running out costs something, in the lab's own relationships; "
+        f"none fits {role.value}",
+        supports=False,
+    )
+    return Finding(
+        role.subject, f"not found: no value seen to be {role.value}", Confidence.UNKNOWN, (search,)
+    )
+
+
+def name_values(notebook: Notebook) -> tuple[Finding, ...]:
+    """Role findings (or "not found" ones) from the notebook's own relationships.
+
+    Nothing is recorded here; ``record_roles`` keeps them without losing a named role.
+    """
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    places = value_places(notebook)
+    named: dict[Role, Finding] = {}
+    for chain in _chains(_links(notebook, places)):
+        values = [link.source for link in chain]
+        if chain and chain[-1].target != GAME_OVER:
+            values.append(chain[-1].target)
+        shape = _SHAPES.get((len(values), chain[-1].target == GAME_OVER if chain else False))
+        if shape is None:
+            continue  # a shape the lab can't name with any certainty
+        for role, value in zip(shape, values, strict=True):
+            if role not in named:
+                named[role] = _role_finding(role, value, chain, places[value])
+    return tuple(named.get(role) or _not_found(role) for role in Role)
+
+
+def record_roles(notebook: Notebook, roles: tuple[Finding, ...] | None = None) -> tuple[str, ...]:
+    """Record role findings; a "not found" never replaces a role already named."""
+    found = name_values(notebook) if roles is None else roles
+    recorded = []
+    for finding in found:
+        held = notebook.get(finding.subject)
+        if (
+            finding.confidence is Confidence.UNKNOWN
+            and held is not None
+            and held.confidence > Confidence.UNKNOWN
+        ):
+            continue
+        notebook.record(finding)
+        recorded.append(finding.subject)
+    return tuple(recorded)
+
+
+def role_place(notebook: Notebook, role: Role) -> tuple[str, Mapping[str, Any], Confidence] | None:
+    """The named value, where it is, and how sure the lab is; None if not named."""
+    finding = notebook.get(role.subject)
+    if finding is None or finding.confidence <= Confidence.GUESS:
+        return None
+    details = first_details(finding)
+    if details is None or not isinstance(details.get("named"), str):
+        return None
+    return str(details["named"]), details, finding.confidence

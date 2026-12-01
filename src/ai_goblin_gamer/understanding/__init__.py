@@ -43,11 +43,13 @@ from ai_goblin_gamer.understanding.notebook import (
     finding_from_record,
     finding_to_record,
 )
+from ai_goblin_gamer.understanding.places import value_places
 from ai_goblin_gamer.understanding.relationships import (
     RelationKind,
     Relationship,
     find_relationships,
 )
+from ai_goblin_gamer.understanding.roles import Role, name_values, record_roles, role_place
 
 __all__ = [
     "END_OF_GAME",
@@ -73,6 +75,7 @@ __all__ = [
     "RelationKind",
     "Relationship",
     "Rise",
+    "Role",
     "Verdict",
     "allowed_confidence",
     "candidate_series",
@@ -91,5 +94,9 @@ __all__ = [
     "learn_controls",
     "look_for_ending",
     "map_game",
+    "name_values",
+    "record_roles",
+    "role_place",
+    "value_places",
     "value_series",
 ]

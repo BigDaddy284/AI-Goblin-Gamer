@@ -11,25 +11,12 @@ from typing import Any
 
 from ai_goblin_gamer.cheats.model import MAX_CHEAT_BYTES, Cheat, CheatKind, make_cheat
 from ai_goblin_gamer.core import InvalidValueError
-from ai_goblin_gamer.understanding import Confidence, Finding
+from ai_goblin_gamer.understanding import Finding
+from ai_goblin_gamer.understanding.places import first_details as _details
+from ai_goblin_gamer.understanding.places import usable as _usable
+from ai_goblin_gamer.understanding.places import value_places
 
 COUNTER, NUMBER, BOUNDED = "counter", "multi-byte number", "bounded value"
-
-
-def _usable(finding: Finding) -> bool:
-    return (
-        not finding.imported
-        and finding.confidence >= Confidence.MEDIUM
-        and not finding.found_with_cheats
-    )
-
-
-def _details(finding: Finding) -> Mapping[str, Any] | None:
-    """The raw details of the finding's first supporting evidence, if any."""
-    for evidence in finding.evidence:
-        if evidence.supports:
-            return evidence.details
-    return None
 
 
 def _encode(value: int, size: int, order: str | None) -> bytes | None:
@@ -111,18 +98,6 @@ def _from_relationship(
     if place is None or not isinstance(value, int):
         return
     builder.add(finding, CheatKind.SET_ONCE, place, value, "the value at which the event happened")
-
-
-def value_places(findings: Iterable[Finding]) -> dict[str, Mapping[str, Any]]:
-    """Where each value is (region, address, size, order), from the lab's own usable findings."""
-    places: dict[str, Mapping[str, Any]] = {}
-    for finding in findings:
-        if not isinstance(finding, Finding) or not _usable(finding):
-            continue
-        details = _details(finding)
-        if details is not None and details.get("kind") in (COUNTER, NUMBER, BOUNDED):
-            places[finding.subject] = details
-    return places
 
 
 def propose_cheats(findings: Iterable[Finding]) -> tuple[Cheat, ...]:

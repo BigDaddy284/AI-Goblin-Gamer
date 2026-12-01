@@ -13,7 +13,7 @@ from ai_goblin_gamer.cheats.model import (
     make_cheat,
     save_cheats,
 )
-from ai_goblin_gamer.cheats.proposals import propose_cheats, value_places
+from ai_goblin_gamer.cheats.proposals import propose_cheats
 from ai_goblin_gamer.cheats.relationship_checks import (
     CheckOutcome,
     RelationshipCheck,
@@ -27,6 +27,7 @@ from ai_goblin_gamer.cheats.scouting import (
     scout,
 )
 from ai_goblin_gamer.cheats.testing import CheatTest, try_cheat
+from ai_goblin_gamer.understanding.places import value_places
 
 __all__ = [
     "MAX_CHEAT_BYTES",

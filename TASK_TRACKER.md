@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-007 (Ready, not started)
+- **Current task:** T-007 (In progress)
 - **Last approved checkpoint:** `main` after T-006
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -194,6 +194,28 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
   - Meta-test: the contract module contains no `pytest.skip` and no `practice_` names.
   - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 - **Result (2026-12-01):** contract (10 checks) green on the full, read-only and minimal practice adapters (30 cases) plus the neutrality meta-test. Added during the loop: three broken adapters (skips frames, forgets save states, ignores writes) each fail the matching contract check, proving the contract has teeth. 34 new tests; full suite 326/326. ruff, format check, mypy strict clean. CI: see commit row. No exclusions. `tests/contract` is on the pytest and mypy path so future adapter test modules can import `AdapterContract`.
+
+### T-007 – Offline guard
+- **Objective:** the lab can make no network connection except to the local machine, enforced at runtime and proven by tests (DESIGN.md §2, §8; CLAUDE.md §3).
+- **Scope:** `ai_goblin_gamer.core.offline` (a Python audit hook that vets every socket connect, send-to and name lookup), installed when the `ai_goblin_gamer` package is imported; `NetworkBlockedError`; a static check that lab code imports no internet client modules. **Out of scope:** the BizHawk bridge itself (T-111).
+- **Design:** an audit hook (`sys.addaudithook`) sees `socket.connect`, `socket.sendto`, `socket.getaddrinfo` and `socket.gethostbyname`-family events for every Python socket, whatever library opens it. Loopback addresses (127.0.0.0/8, ::1, IPv4-mapped loopback, the name `localhost`) and Unix-domain sockets are allowed; anything else raises `NetworkBlockedError` before any packet leaves and is recorded. Audit hooks cannot be removed, so the guard cannot be switched off at runtime. Because the package installs it on import, the whole test suite also runs under the guard.
+- **Acceptance criteria:**
+  1. Importing `ai_goblin_gamer` installs the guard (once, idempotent).
+  2. Connections, UDP sends and name lookups to anything but loopback are refused with `NetworkBlockedError` and recorded; loopback works normally.
+  3. Higher-level clients (`urllib`) are blocked the same way.
+  4. The guard is active in a fresh process started through the real entry point.
+  5. Lab source imports no internet client modules (`urllib.request`, `http.client`, `requests`, `ftplib`, `smtplib`, and similar).
+- **Expected changes:** `src/ai_goblin_gamer/core/offline.py`, `core/errors.py`, `core/__init__.py`, `__init__.py`, `tests/unit/core/test_offline.py`.
+- **Test plan (written before the code):**
+  - `is_local_address`: accepts 127.0.0.1, 127.5.6.7, ::1, ::ffff:127.0.0.1, `localhost` (any case); rejects public and private IPs, `0.0.0.0`, empty string, other host names, link-local with scope id, non-strings.
+  - Installed on import; installing twice adds no second hook.
+  - TCP connect to a local listening socket succeeds and exchanges bytes; TCP connect to a non-local address (documentation range 203.0.113.0/24) raises `NetworkBlockedError` immediately (no timeout) and is recorded; connect by host name other than `localhost` blocked; `localhost` by name allowed.
+  - UDP `sendto` to a non-local address blocked; to loopback allowed.
+  - `socket.getaddrinfo` and `socket.gethostbyname` for a non-local name blocked; for `localhost` allowed.
+  - `urllib.request.urlopen` of an outside URL blocked with `NetworkBlockedError` in the cause chain or directly.
+  - Fresh process: `python -c` that imports the package and tries an outside connection exits with the block message, never a network error.
+  - Static scan: no forbidden client module imported anywhere under `src/ai_goblin_gamer`.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
 
 ## Session log
 

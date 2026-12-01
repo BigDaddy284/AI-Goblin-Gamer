@@ -5,6 +5,7 @@ from ai_goblin_gamer.core.errors import (
     CapabilityError,
     GoblinError,
     InvalidValueError,
+    NetworkBlockedError,
     NotConnectedError,
 )
 from ai_goblin_gamer.core.types import (
@@ -29,5 +30,6 @@ __all__ = [
     "GoblinError",
     "InvalidValueError",
     "MemoryRegion",
+    "NetworkBlockedError",
     "NotConnectedError",
 ]

@@ -24,6 +24,10 @@ class NotConnectedError(AdapterError):
     """An operation needed a connected emulator, and there was none."""
 
 
+class NetworkBlockedError(GoblinError):
+    """The lab tried to reach something other than this computer. Always a defect."""
+
+
 class CapabilityError(GoblinError):
     """The connected emulator cannot do something the lab asked for."""
 

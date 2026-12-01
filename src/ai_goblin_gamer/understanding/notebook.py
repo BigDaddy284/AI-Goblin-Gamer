@@ -104,6 +104,13 @@ class Notebook:
             raise InvalidValueError(f"expected a GameId, got {game!r}")
         self.game = game
         self._findings: dict[str, Finding] = {}
+        # True only for a notebook made empty in this session (DESIGN.md §3.5 "first time
+        # seeing the game"); loading or importing makes it False for good.
+        self._started_empty = True
+
+    @property
+    def started_empty(self) -> bool:
+        return self._started_empty
 
     def __len__(self) -> int:
         return len(self._findings)
@@ -149,6 +156,7 @@ class Notebook:
     @classmethod
     def load(cls, store: GameStore) -> Notebook:
         notebook = cls(store.game)
+        notebook._started_empty = False
         for subject, record in store.all(FINDINGS).items():
             try:
                 finding = finding_from_record(record)
@@ -232,4 +240,5 @@ class Notebook:
                 imported=True,
             )
             added += 1
+        self._started_empty = False  # what it knows now came partly from elsewhere
         return added

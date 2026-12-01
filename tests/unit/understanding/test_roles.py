@@ -102,7 +102,8 @@ def test_health_then_lives_then_game_over() -> None:
 
 def test_health_lives_continues() -> None:
     found = roles(notebook(link(HEALTH, LIVES), link(LIVES, CONTINUES), link(CONTINUES, LEVEL)))
-    assert [found[r].claim.split(" is ")[0] for r in Role] == [HEALTH, LIVES, CONTINUES]
+    chain = (Role.HEALTH, Role.LIVES, Role.CONTINUES)
+    assert [found[r].claim.split(" is ")[0] for r in chain] == [HEALTH, LIVES, CONTINUES]
 
 
 def test_health_also_at_its_lowest_when_the_game_starts_over() -> None:

@@ -3,7 +3,8 @@
 The lab knows no game's meanings. It names a value only from its own "at its limit"
 relationships: when a value X at its lowest is followed by another value Y going down, X is
 spent to protect Y; when it is followed by the progress value dropping back to its start, the
-game started over. Chains of such links give health, lives and continues.
+game started over. Chains of such links give health, lives and continues. Position comes
+from the lab's own control experiments instead (see ``positions``).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from ai_goblin_gamer.understanding.findings import Confidence, Evidence, Evidenc
 from ai_goblin_gamer.understanding.finish import END_OF_LEVEL
 from ai_goblin_gamer.understanding.notebook import Notebook
 from ai_goblin_gamer.understanding.places import first_details, usable, value_places
+from ai_goblin_gamer.understanding.positions import PositionReading, find_positions
 
 GAME_OVER = "the game starting over"
 
@@ -28,6 +30,7 @@ class Role(Enum):
     HEALTH = "health"
     LIVES = "lives"
     CONTINUES = "continues"
+    POSITION = "position"
 
     @property
     def subject(self) -> str:
@@ -179,12 +182,13 @@ def _role_finding(role: Role, value: str, chain: list[_Link], place: Mapping[str
 
 
 def _not_found(role: Role) -> Finding:
-    search = Evidence(
-        EvidenceKind.RECORDING,
-        f"looked for a value whose running out costs something, in the lab's own relationships; "
-        f"none fits {role.value}",
-        supports=False,
+    looked = (
+        "looked for a value that one held button moves up and another moves down, in the "
+        "lab's own control experiments"
+        if role is Role.POSITION
+        else "looked for a value whose running out costs something, in the lab's own relationships"
     )
+    search = Evidence(EvidenceKind.RECORDING, f"{looked}; none fits {role.value}", supports=False)
     return Finding(
         role.subject, f"not found: no value seen to be {role.value}", Confidence.UNKNOWN, (search,)
     )
@@ -216,7 +220,68 @@ def name_values(notebook: Notebook) -> tuple[Finding, ...]:
         for role, value in zip(shape, values, strict=True):
             if role not in named:
                 named[role] = _role_finding(role, value, chain, places[value])
+    position = _position(notebook, places)
+    if position is not None:
+        named[Role.POSITION] = position
     return tuple(named.get(role) or _not_found(role) for role in Role)
+
+
+def _position(notebook: Notebook, places: Mapping[str, Mapping[str, Any]]) -> Finding | None:
+    excluded = _input_copies(notebook) | _progress_values(notebook)
+    readings = find_positions(notebook, places, excluded)
+    if len(readings) == 1:
+        return _position_finding(readings[0])
+    if not readings:
+        return None
+    names = ", ".join(r.value for r in readings)
+    search = Evidence(
+        EvidenceKind.RECORDING,
+        f"{len(readings)} values move up with one held button and down with another: {names}; "
+        "the lab can't tell which is the position",
+        supports=False,
+        details={"candidates": tuple(r.value for r in readings)},
+    )
+    return Finding(
+        Role.POSITION.subject,
+        f"not sure: {names} could each be the position",
+        Confidence.UNKNOWN,
+        (search,),
+    )
+
+
+def _position_finding(reading: PositionReading) -> Finding:
+    place = reading.place
+    claim = (
+        f"{reading.value} is {Role.POSITION.value}: holding {' or '.join(reading.up)} moves it "
+        f"up and holding {' or '.join(reading.down)} moves it down"
+    )
+    evidence = tuple(
+        Evidence(
+            e.kind,
+            e.summary,
+            frames=e.frames,
+            trials=e.trials,
+            state=e.state,
+            supports=e.supports,
+            with_cheats=e.with_cheats,
+            details={
+                **e.details,
+                "role": Role.POSITION.value,
+                "named": reading.value,
+                "via": finding.subject,
+                "up": reading.up,
+                "down": reading.down,
+                "region": place.get("region"),
+                "address": place.get("address"),
+                "size": place.get("size", 1),
+                "order": place.get("order"),
+            },
+        )
+        for finding in reading.findings
+        for e in finding.evidence
+    )
+    # The experiments are confirmed; calling the value the position is the lab's reading.
+    return Finding(Role.POSITION.subject, claim, Confidence.HIGH, evidence)
 
 
 def _rests_on_contradiction(notebook: Notebook, role: Finding) -> bool:

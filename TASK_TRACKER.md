@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-119 (waiting on the user: BizHawk on their PC and a game they own, D-1)
+- **Current task:** T-201 (In progress). T-119 is waiting on the user (BizHawk on their PC and a game they own, D-1); Phase 2 does not depend on it.
 - **Last approved checkpoint:** `main` after T-118
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -399,6 +399,20 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Objective:** confirm the whole bridge works with a real EmuHawk and settle every **[verify]** item in `docs/bizhawk_bridge.md`.
 - **Needs from the user:** BizHawk installed on the Windows PC, and one game they legally own (decision D-1). No game facts are needed or recorded; the check only uses emulator mechanics.
 - **Manual check (to be run and recorded):** start the app, Connect, start EmuHawk with the shown flags, load the exported script; then confirm: connects and shows the game identity; live screen appears and matches EmuHawk; memory domains and buttons listed; reads of a whole domain larger than 4096 bytes succeed; advancing frames moves exactly n; held buttons act; save and load restore; speed changes; a test write to a RAM domain reads back and appears in the write log; closing EmuHawk shows "Lost connection".
+
+### T-201 – Per-frame recording of memory, screen and inputs
+- **Objective:** record, frame by frame, the inputs the lab applied and the memory and screen that followed (DESIGN.md §3.1), as the raw material for everything the lab learns.
+- **Scope:** `ai_goblin_gamer.observation.recording`: `FrameRecord`, `Recording`, `Recorder`. In memory only; saving recordings is storage work (E-3 notebook). **Out of scope:** change detection (T-202/T-203), experiments (T-204).
+- **Acceptance criteria:**
+  1. `Recorder.start()` records the current state as the baseline; each `step(buttons)` holds the buttons for exactly one frame, advances, and records frame number, inputs, memory of the chosen regions and (if wanted and supported) the screen.
+  2. Frames in a recording are contiguous; if the emulator's frame counter jumps (for example a state was loaded behind the recorder's back) the recorder refuses with `AdapterError` instead of recording a false timeline.
+  3. Recording never writes memory (the write log stays clean).
+  4. Capabilities are checked: frame advance and input are required, memory reads are required when regions are recorded, and the screen is recorded only when supported (asking for it explicitly on an emulator without it is a `CapabilityError`). Unknown regions are refused.
+  5. Screens can be recorded every n-th frame to bound memory use.
+  6. Replaying a recording's inputs from the same start on a fresh copy of the game reproduces every recorded memory snapshot (determinism, the basis of replay proof later).
+  7. Records are immutable; the recording exposes them as a tuple.
+- **Expected changes:** `src/ai_goblin_gamer/observation/{__init__,recording}.py`, `tests/unit/observation/test_recording.py`.
+- **Test plan (written before the code):** baseline then 50 steps gives 51 contiguous records; inputs stored per frame; each memory snapshot equals a direct adapter read at that moment; screen every frame and every 5th frame; subset of regions; unknown region; adapter without frame advance or input refused; without screen: screen omitted by default and refused when asked; write log clean after recording; frame jump after `load_state` refused; step before start refused; replay of inputs on a fresh practice adapter reproduces every memory snapshot; records immutable; 600 frames with screens record in reasonable time (under 10 s on CI). Gates as usual.
 
 ## Session log
 

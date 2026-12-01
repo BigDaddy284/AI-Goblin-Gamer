@@ -87,7 +87,8 @@ class MemoryChanges:
 
     def change_counts(self) -> npt.NDArray[np.int64]:
         """How many steps changed each byte."""
-        return self._changed.sum(axis=0).astype(np.int64)
+        counts: npt.NDArray[np.int64] = self._changed.sum(axis=0).astype(np.int64)
+        return counts
 
     def never_changed(self) -> list[int]:
         return [int(a) for a in np.flatnonzero(self.change_counts() == 0)]

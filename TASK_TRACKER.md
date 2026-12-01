@@ -77,7 +77,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-512 | First working demonstration on the practice game (DESIGN.md §10) | 5 | Split into T-512a to T-512e | – | – |
 | T-512a | Start mapping from play: the lab finds the button that leaves the opening screen and maps from a moment where the direction buttons move memory | 5 | Done (merged) | 14/14 new, 1268/1268 total + gates | efe27db |
 | T-512a2 | Fix found while planning T-512b: on the practice game `reach_play` stopped on the opening menu (its Left and Right change a choice), because it counted buttons that change memory; it now counts buttons that steer (holding one ends somewhere different from tapping it) | 5 | Done (merged) | 1/1 new, 1269/1269 total + gates | 50a20c5 |
-| T-512b | Explore by seeking the new: the lab maps from plays where it steers toward memory values it hasn't seen (the player's novelty aim, unguarded) instead of random buttons | 5 | – | – | – |
+| T-512b | Explore by seeking the new: the lab maps from plays where it steers toward memory values it hasn't seen (the player's novelty aim, unguarded) instead of random buttons | 5 | Done (pending CI) | 17/17 new, 1286/1286 total + gates | – |
 | T-512b2 | Running out: hold each value at its lowest (a tested cheat) and compare the same play without it, to see what running out costs; name health and lives on the practice game | 5 | – | – | – |
 | T-512b3 | Name the position value from the lab's own control tests (the value Right moves up and Left moves down) | 5 | – | – | – |
 | T-512c | Infinite-lives cheat from the named lives value: tested, then used to reach a part of the game not reached before | 5 | – | – | – |
@@ -921,6 +921,7 @@ A spike on the practice game (seed 13) showed what the first demonstration still
   3. On a scripted game where something happens only far to the right, steered exploration reaches it and random exploration of the same length doesn't.
   4. On the practice game (seeds 13 and 99), mapping with steered plays sees more distinct values in the bytes the buttons move than mapping with random plays of the same length (no practice-game constants read).
 - **Test plan (written before the code):** scripted adapters in the test files for 1 to 3; the practice game through `PracticeAdapter` for 4; invalid arguments parametrized.
+- **Result (2026-12-01):** built as planned; 17 new tests, 1286/1286 on Python 3.11 and 3.13 (3 Windows-only launcher tests skipped on Linux), gates clean. `PlayerAI` takes `aims=` so an explorer can drop the guards. Tests are in `tests/unit/player/test_steered_exploring.py` (a unique module name; mypy needs one). Mapping keeps checking that its plays repeat, so steered inputs are replayed exactly.
 
 ### T-512a2 – Play is where buttons steer
 - **Found while planning T-512b:** on the practice game `reach_play` stopped on the opening menu, where Left and Right change a choice and Start begins, because three buttons change memory there and three do in play too. The player's exploration then learned its controls on the menu and never saw where the position is kept.

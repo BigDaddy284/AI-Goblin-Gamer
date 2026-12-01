@@ -176,6 +176,7 @@ class PlayerAI:
         *,
         settings: PlayerSettings | None = None,
         book: RuleBook | None = None,
+        aims: Aims | None = None,
     ) -> None:
         self.settings = PlayerSettings() if settings is None else settings
         if not isinstance(self.settings, PlayerSettings):
@@ -183,7 +184,9 @@ class PlayerAI:
         if book is not None and (not isinstance(book, RuleBook) or book.game != notebook.game):
             raise InvalidValueError("the rule book must be this game's")
         self.adapter = adapter
-        self.aims = aims_for(challenge, notebook)
+        if aims is not None and not isinstance(aims, Aims):
+            raise InvalidValueError("aims must be Aims")
+        self.aims = aims_for(challenge, notebook) if aims is None else aims
         self.book = book
         self.options = moves(
             adapter.capabilities.buttons, self.settings.move_frames, pairs=self.settings.pairs

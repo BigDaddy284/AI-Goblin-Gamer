@@ -57,6 +57,8 @@ def test_no_bridge_times_out_quickly() -> None:
         adapter.connect()
     assert time.monotonic() - started < 3
     assert not adapter.is_connected
+    assert adapter.poll_bridge() is False  # still listening on the same port
+    adapter.close()
 
 
 # --- framing ------------------------------------------------------------------------------

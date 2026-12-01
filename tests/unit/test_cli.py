@@ -1,9 +1,11 @@
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from ai_goblin_gamer import __version__
+from ai_goblin_gamer.adapters.bizhawk import bridge_script
 from ai_goblin_gamer.cli import PROG, main
 
 
@@ -69,3 +71,26 @@ def test_cli_rejects_positional(capsys: pytest.CaptureFixture[str]) -> None:
         main(["play"])
     assert exc.value.code == 2
     assert "play" in capsys.readouterr().err
+
+
+def test_export_bridge(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--export-bridge", str(tmp_path), "--port", "40001"]) == 0
+    written = (tmp_path / "goblin_bridge.lua").read_text(encoding="utf-8")
+    assert written == bridge_script()
+    out = capsys.readouterr().out
+    assert "--socket_ip=127.0.0.1 --socket_port=40001" in out
+
+
+def test_export_bridge_needs_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--export-bridge", str(tmp_path / "missing")])
+    assert exc.value.code == 2
+    assert "not a folder" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("port", ["0", "70000", "abc", "-5"])
+def test_bad_port(port: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--port", port])
+    assert exc.value.code == 2
+    assert "port" in capsys.readouterr().err

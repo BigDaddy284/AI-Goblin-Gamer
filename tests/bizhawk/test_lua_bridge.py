@@ -1,0 +1,119 @@
+"""The real goblin_bridge.lua, run under a mock EmuHawk, driven by the real adapter."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Iterator
+
+import pytest
+from adapter_contract import AdapterContract
+from mock_emuhawk import MockEmuHawk
+
+from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
+from ai_goblin_gamer.core import AdapterError, Button, Capability, Frame
+from practice_game import BUTTONS, PracticeGame
+
+Pair = tuple[BizHawkAdapter, MockEmuHawk]
+
+
+@pytest.fixture
+def lua_pair() -> Iterator[Callable[..., Pair]]:
+    made: list[Pair] = []
+
+    def make(seed: int = 0) -> Pair:
+        adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+        emuhawk = MockEmuHawk(adapter.start_listening(), seed=seed).start()
+        made.append((adapter, emuhawk))
+        adapter.connect()
+        return adapter, emuhawk
+
+    yield make
+    for adapter, emuhawk in made:
+        adapter.close()
+        emuhawk.stop()
+        assert emuhawk.errors == []
+
+
+class TestLuaBridgeContract(AdapterContract):
+    @pytest.fixture(autouse=True)
+    def _emuhawks(self) -> Iterator[None]:
+        self._made: list[Pair] = []
+        yield
+        for adapter, emuhawk in self._made:
+            adapter.close()
+            emuhawk.stop()
+            assert emuhawk.errors == []
+
+    def make_adapter(self) -> EmulatorAdapter:
+        adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+        self._made.append((adapter, MockEmuHawk(adapter.start_listening()).start()))
+        return adapter
+
+
+def ram(adapter: BizHawkAdapter) -> bytes:
+    return adapter.read_memory("RAM", 0, adapter.capabilities.region("RAM").size)
+
+
+def test_pauses_before_greeting_and_reports_everything(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    assert emuhawk.calls.index("client.pause") < emuhawk.calls.index("comm.socketServerSend")
+    caps = adapter.capabilities
+    assert caps.supported == frozenset(Capability)
+    assert [r.name for r in caps.regions] == ["RAM", "Cartridge ROM"]
+    assert sorted(b.name for b in caps.buttons) == sorted(BUTTONS)
+    game = adapter.game_id()
+    assert (game.system, game.digest) == ("PRACTICE", emuhawk.game.rom_sha1())
+
+
+def test_play_matches_the_game_stepped_directly(lua_pair: Callable[..., Pair]) -> None:
+    adapter, _emuhawk = lua_pair(seed=6)
+    reference = PracticeGame(6)
+    plan = [(("Start",), 1), ((), 1), (("Right",), 30), (("Right", "Jump"), 2), (("Right",), 40)]
+    for buttons, frames in plan:
+        adapter.set_buttons([Button(b) for b in buttons])
+        assert adapter.advance_frames(frames).number == reference.frame + frames
+        for _ in range(frames):
+            reference.step(buttons)
+    assert ram(adapter) == bytes(reference.ram)
+    assert adapter.screen().pixels == reference.render()
+
+
+def test_write_and_states(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    handle = adapter.save_state()
+    adapter.write_memory("RAM", 5, b"\x77\x66", source="cheat-1")
+    assert adapter.read_memory("RAM", 5, 2) == b"\x77\x66"
+    adapter.load_state(handle)
+    assert adapter.read_memory("RAM", 5, 2) == bytes(PracticeGame(0).ram[5:7])
+    assert len(adapter.write_log) == 1
+    assert emuhawk.calls.count("memory.write_bytes_as_array") == 1
+
+
+def test_unknown_command_and_button_are_errors(lua_pair: Callable[..., Pair]) -> None:
+    adapter, _ = lua_pair()
+    with pytest.raises(AdapterError, match="unknown command"):
+        adapter._request("DANCE")
+    with pytest.raises(AdapterError, match="unknown button"):
+        adapter._request("BUTTONS", b"Turbo".hex())
+
+
+def test_bye_frees_states_and_unpauses(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    adapter.save_state()
+    adapter.save_state()
+    assert len(emuhawk.states) == 2
+    emuhawk.reconnect = False
+    adapter.disconnect()
+    deadline = time.monotonic() + 3
+    while emuhawk.paused and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert emuhawk.states == {}
+    assert not emuhawk.paused
+
+
+def test_advance_counts_exactly(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    assert adapter.advance_frames(17) == Frame(17)
+    assert emuhawk.calls.count("emu.frameadvance") == 17
+    assert emuhawk.calls.count("joypad.set") == 17

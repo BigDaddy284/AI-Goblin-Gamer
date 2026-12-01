@@ -20,8 +20,7 @@ class _BizHawkContract(AdapterContract):
         self._made: list[tuple[BizHawkAdapter, FakeBridge]] = []
         yield
         for adapter, bridge in self._made:
-            adapter.disconnect()
-            adapter._close_sockets()
+            adapter.close()
             bridge.stop()
 
     def make_adapter(self) -> EmulatorAdapter:

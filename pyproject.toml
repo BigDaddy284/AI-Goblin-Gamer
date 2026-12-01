@@ -23,6 +23,7 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
     "mypy>=1.10",
+    "lupa>=2.0",
 ]
 
 [project.scripts]
@@ -62,3 +63,7 @@ python_version = "3.11"
 strict = true
 files = ["src", "practice", "tests"]
 mypy_path = "src:practice:tests/contract:tests/bizhawk"
+
+[[tool.mypy.overrides]]
+module = ["lupa", "lupa.*"]
+ignore_missing_imports = true

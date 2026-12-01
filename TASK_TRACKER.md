@@ -8,7 +8,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Last approved checkpoint:** `main` after T-117
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
-- **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed from T-115 onward).
+- **Decisions waiting on the user:** D-1 first real test game (the user picks one they own; needed for T-119).
 
 ## Summary
 
@@ -32,7 +32,8 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-115 | BizHawk adapter: button input | 1 | Done (merged) | 7/7 new, 539/539 total + gates; CI 4/4 (run 46702146541) | 6f23421 |
 | T-116 | BizHawk adapter: frame advance, speed, save states | 1 | Done (merged) | 16/16 new, 555/555 total + gates; CI 4/4 (run 46702947753) | 1cc0a5d |
 | T-117 | BizHawk adapter: memory writes | 1 | Done (merged) | 8/8 new, 563/563 total + gates; CI 4/4 (run 46704271586) | 163ba3c |
-| T-118 | BizHawk adapter: disconnect handling and real-emulator check on the user's PC | 1 | – | – | – |
+| T-118 | BizHawk adapter: disconnect handling, window hookup, bridge script tested under a mock EmuHawk | 1 | – | – | – |
+| T-119 | BizHawk real-emulator check on the user's PC (manual; all [verify] items) | 1 | – | manual | – |
 | T-201 | Per-frame recording of memory, screen and inputs | 2 | – | – | – |
 | T-202 | Memory change detection | 2 | – | – | – |
 | T-203 | Screen change detection | 2 | – | – | – |
@@ -371,6 +372,32 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 - **Expected changes:** `adapters/bizhawk.py`, `adapters/goblin_bridge.lua`, `tests/bizhawk/{fake_bridge,test_bizhawk_write}.py`.
 - **Test plan (written before the code):** capability on and every capability now reported; RAM writable, ROM read-only; write then read back through the adapter and directly in the practice game; the write log record; a write that really changes play (more lives survive more hits, using the practice game's own test knowledge only inside the fake-bridge test); chunked write (chunk lowered) sends the right offsets; ROM write refused with nothing sent or logged; `ERR` and hang-up mid-write still logged; full contract passes with all capabilities; Lua static check that `memory.write` appears only inside `handlers.WRITE`. Gates as usual.
 - **Result (2026-12-01):** 8 new tests pass; the full contract now runs on the BizHawk adapter with every capability. Full suite 563/563. ruff, format check, mypy strict clean. CI run 46704271586 on 163ba3c green on all four jobs. No exclusions. A T-116 test that asserted writes were still missing was updated to assert all capabilities, since this task adds the last one. The writable-domain rule stays **[verify T-118]** on the user's cores.
+
+### T-118 – BizHawk: disconnect handling, window hookup, bridge script under a mock EmuHawk
+- **Objective:** make the BizHawk adapter usable from the window and robust when EmuHawk goes away, and test the real Lua script before it ever meets EmuHawk. Scope note: the original T-118 held two independent things; the manual check on the user's PC is now T-119 (CLAUDE.md §7: split independent work).
+- **Scope:**
+  - Adapter: waiting for EmuHawk without blocking (`poll_bridge`), keeping the port open while waiting, and closing the link on any transport or protocol failure so later calls fail fast.
+  - Window: `--window` uses the BizHawk adapter. Connect starts listening and shows plain instructions (port, which script to load); the Game tab waits without freezing and connects when EmuHawk dials in; Disconnect cancels waiting. `--port` chooses the port; `--export-bridge FOLDER` writes `goblin_bridge.lua` there.
+  - Mock EmuHawk: the real `goblin_bridge.lua` runs in an embedded Lua 5.4 (BizHawk's Lua version) with Python stand-ins for the BizHawk functions it uses, backed by the practice game, talking to the real adapter over a real loopback socket. New dev dependency: `lupa`.
+- **Acceptance criteria:**
+  1. The full adapter contract passes with the real Lua script under the mock EmuHawk.
+  2. The script answers every protocol command correctly, errors on unknown commands and unknown buttons, writes memory only on `WRITE`, frees its save states on `BYE`, pauses on start and unpauses on exit.
+  3. After EmuHawk vanishes (socket closed or silent), the next call raises `AdapterError`, every later call fails fast, and disconnect works.
+  4. Waiting: the port stays open across a timed-out accept; `poll_bridge` is false until EmuHawk dials in, then true; the window never blocks while waiting.
+  5. `--export-bridge` writes the exact packaged script; `--port` validates its value.
+- **Expected changes:** `adapters/bizhawk.py`, `ui/{game_view,app}.py`, `cli.py`, `pyproject.toml`, `tests/bizhawk/{mock_emuhawk,test_lua_bridge,test_bizhawk_disconnect}.py`, `tests/gui/test_game_view.py`, `tests/unit/test_cli.py`.
+- **Test plan (written before the code):**
+  - Lua under mock: contract (all checks); HELLO first; CAPS lists the mock's domains and every button; READ/WRITE round trip; ADVANCE applies held buttons each frame (RAM identical to stepping the practice game directly); SCREEN pixels equal; SAVE/LOAD; unknown command and unknown button give `ERR`; `BYE` removes every state it created and unpauses; the script calls `client.pause` before greeting.
+  - Disconnect: mock closes the socket mid-session gives `AdapterError` then fast failures; a silent bridge times out then fast failures; disconnect afterwards works and the adapter can wait again.
+  - Waiting: accept timeout leaves the port listening; `poll_bridge` false then true after a bridge dials in.
+  - GUI: with a BizHawk factory, Connect shows the port and script name and starts waiting (no block: returns at once); a bridge dialling in completes the connection and shows the live screen; Disconnect while waiting stops waiting and closes the port; losing EmuHawk shows "Lost connection".
+  - CLI: `--export-bridge` writes the script byte-identical to the packaged one and prints the launch flags; bad `--port` exits 2.
+  - Gates: ruff check, ruff format --check, mypy strict, full regression `pytest`, CI matrix.
+
+### T-119 – BizHawk real-emulator check on the user's PC
+- **Objective:** confirm the whole bridge works with a real EmuHawk and settle every **[verify]** item in `docs/bizhawk_bridge.md`.
+- **Needs from the user:** BizHawk installed on the Windows PC, and one game they legally own (decision D-1). No game facts are needed or recorded; the check only uses emulator mechanics.
+- **Manual check (to be run and recorded):** start the app, Connect, start EmuHawk with the shown flags, load the exported script; then confirm: connects and shows the game identity; live screen appears and matches EmuHawk; memory domains and buttons listed; reads of a whole domain larger than 4096 bytes succeed; advancing frames moves exactly n; held buttons act; save and load restore; speed changes; a test write to a RAM domain reads back and appears in the write log; closing EmuHawk shows "Lost connection".
 
 ## Session log
 

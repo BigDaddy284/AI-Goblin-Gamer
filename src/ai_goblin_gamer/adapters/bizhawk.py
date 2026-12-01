@@ -8,6 +8,7 @@ starting with ``R<id>``, with or without BizHawk's own length prefix.
 from __future__ import annotations
 
 import re
+import select
 import socket
 from importlib import resources
 
@@ -198,6 +199,20 @@ class BizHawkAdapter(EmulatorAdapter):
             self._port = server.getsockname()[1]
         return self._port
 
+    def poll_bridge(self) -> bool:
+        """True if EmuHawk has dialled in and ``connect`` will not wait. Never blocks."""
+        server = self._server
+        if server is None:
+            return False
+        readable, _, _ = select.select([server], [], [], 0)
+        return bool(readable)
+
+    def close(self) -> None:
+        """Stop listening (and drop any link) without the goodbye a disconnect sends."""
+        if self.is_connected:
+            self.disconnect()
+        self._close_sockets()
+
     def _close_sockets(self) -> None:
         for sock in (self._bridge, self._server):
             if sock is not None:
@@ -209,37 +224,42 @@ class BizHawkAdapter(EmulatorAdapter):
 
     # --- messaging ------------------------------------------------------------------------
 
-    def _receive_line(self) -> str:
+    def _lose_bridge(self, reason: str) -> AdapterError:
+        """The link to EmuHawk is unusable: close it so every later call fails fast."""
+        if self._bridge is not None:
+            self._bridge.close()
+            self._bridge = None
+        self._reader = FrameReader()
+        self._states = set()
+        return AdapterError(reason)
+
+    def _fill(self) -> None:
         bridge = self._bridge
         if bridge is None:
-            raise AdapterError("no bridge connected")
+            raise AdapterError("no bridge connected (the link to EmuHawk was lost)")
+        try:
+            chunk = bridge.recv(65536)
+        except TimeoutError:
+            raise self._lose_bridge("EmuHawk stopped answering (timed out)") from None
+        except OSError as exc:
+            raise self._lose_bridge(f"the link to EmuHawk failed: {exc}") from None
+        if not chunk:
+            raise self._lose_bridge("EmuHawk closed the connection")
+        self._reader.feed(chunk)
+
+    def _receive_line(self) -> str:
         while True:
             message = self._reader.next_message()
             if message is not None:
                 return message
-            try:
-                chunk = bridge.recv(65536)
-            except TimeoutError:
-                raise AdapterError("EmuHawk stopped answering (timed out)") from None
-            if not chunk:
-                raise AdapterError("EmuHawk closed the connection")
-            self._reader.feed(chunk)
+            self._fill()
 
     def _receive_binary(self) -> bytes:
-        bridge = self._bridge
-        if bridge is None:
-            raise AdapterError("no bridge connected")
         while True:
             payload = self._reader.next_binary()
             if payload is not None:
                 return payload
-            try:
-                chunk = bridge.recv(65536)
-            except TimeoutError:
-                raise AdapterError("EmuHawk stopped answering (timed out)") from None
-            if not chunk:
-                raise AdapterError("EmuHawk closed the connection")
-            self._reader.feed(chunk)
+            self._fill()
 
     def advance_timeout(self, count: int) -> float:
         return self._reply_timeout + count * self.seconds_per_frame
@@ -247,18 +267,21 @@ class BizHawkAdapter(EmulatorAdapter):
     def _request(self, command: str, *args: str, timeout: float | None = None) -> str:
         bridge = self._bridge
         if bridge is None:
-            raise AdapterError("no bridge connected")
+            raise AdapterError("no bridge connected (the link to EmuHawk was lost)")
         bridge.settimeout(self._reply_timeout if timeout is None else timeout)
         self._next_id += 1
         request_id = self._next_id
         text = " ".join((str(request_id), command, *args))
-        bridge.sendall(frame_command(text))
+        try:
+            bridge.sendall(frame_command(text))
+        except OSError as exc:
+            raise self._lose_bridge(f"the link to EmuHawk failed: {exc}") from None
         line = self._receive_line()
         match = _REPLY.fullmatch(line)
         if match is None:
-            raise AdapterError(f"protocol error: unexpected reply {line[:80]!r}")
+            raise self._lose_bridge(f"protocol error: unexpected reply {line[:80]!r}")
         if int(match.group(1)) != request_id:
-            raise AdapterError(
+            raise self._lose_bridge(
                 f"protocol error: reply to request {match.group(1)}, expected {request_id}"
             )
         payload = match.group(3) or ""
@@ -280,7 +303,7 @@ class BizHawkAdapter(EmulatorAdapter):
         try:
             bridge, _address = server.accept()
         except TimeoutError:
-            self._close_sockets()
+            # Keep listening: EmuHawk may still dial in, and the port must not change.
             raise AdapterError(
                 "EmuHawk did not connect. Start EmuHawk with "
                 f"--socket_ip={self._host} --socket_port={self._port} "

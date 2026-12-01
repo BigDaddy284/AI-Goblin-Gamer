@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
+from typing import Protocol, runtime_checkable
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
@@ -13,8 +14,29 @@ from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import Capability, GoblinError
 
 REFRESH_MS = 50
+WAIT_POLL_MS = 100
+BRIDGE_SCRIPT = "goblin_bridge.lua"
 NO_ADAPTER_TEXT = "No emulator connection is available yet."
 NO_SCREEN_TEXT = "This emulator can't capture the screen."
+
+
+@runtime_checkable
+class WaitsForEmulator(Protocol):
+    """An adapter the emulator dials into (BizHawk): the lab listens, then waits."""
+
+    def start_listening(self) -> int: ...
+
+    def poll_bridge(self) -> bool: ...
+
+    def close(self) -> None: ...
+
+
+def waiting_text(port: int) -> str:
+    return (
+        f"Waiting for EmuHawk on port {port}.\n"
+        f"Start EmuHawk with --socket_ip=127.0.0.1 --socket_port={port}, "
+        f"then open {BRIDGE_SCRIPT} in its Lua Console (Tools > Lua Console)."
+    )
 
 
 def to_qimage(image: ScreenImage) -> QImage:
@@ -37,6 +59,7 @@ class GameView(QWidget):
         self._factory = adapter_factory
         self._on_status = on_status or (lambda _message: None)
         self.adapter: EmulatorAdapter | None = None
+        self.waiting: EmulatorAdapter | None = None
         self.last_image: QImage | None = None
 
         self.connect_button = QPushButton("Connect")
@@ -64,6 +87,9 @@ class GameView(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(REFRESH_MS)
         self.timer.timeout.connect(self.refresh)
+        self.wait_timer = QTimer(self)
+        self.wait_timer.setInterval(WAIT_POLL_MS)
+        self.wait_timer.timeout.connect(self.check_waiting)
 
         self._show_disconnected("Not connected")
         if self._factory is None:
@@ -72,14 +98,44 @@ class GameView(QWidget):
     # --- actions --------------------------------------------------------------------------
 
     def connect_emulator(self) -> None:
-        if self._factory is None or self.adapter is not None:
+        if self._factory is None or self.adapter is not None or self.waiting is not None:
             return
         adapter = self._factory()
+        if isinstance(adapter, WaitsForEmulator):
+            try:
+                port = adapter.start_listening()
+            except OSError as exc:
+                adapter.close()
+                self._show_disconnected(f"Couldn't listen for the emulator: {exc}")
+                return
+            self.waiting = adapter
+            self.info_label.setText(waiting_text(port))
+            self.connect_button.setEnabled(False)
+            self.disconnect_button.setEnabled(True)
+            self._on_status("Waiting for EmuHawk")
+            self.wait_timer.start()
+            return
+        self._finish_connect(adapter)
+
+    def check_waiting(self) -> None:
+        """Called by the wait timer: connect once the emulator has dialled in. Never blocks."""
+        adapter = self.waiting
+        if adapter is None or not isinstance(adapter, WaitsForEmulator):
+            self.wait_timer.stop()
+            return
+        if adapter.poll_bridge():
+            self.wait_timer.stop()
+            self.waiting = None
+            self._finish_connect(adapter)
+
+    def _finish_connect(self, adapter: EmulatorAdapter) -> None:
         try:
             caps = adapter.connect()
             game = adapter.game_id()
         except GoblinError as exc:
             adapter.disconnect()
+            if isinstance(adapter, WaitsForEmulator):
+                adapter.close()
             self._show_disconnected(f"Couldn't connect: {exc}")
             return
         self.adapter = adapter
@@ -129,10 +185,16 @@ class GameView(QWidget):
 
     def _release(self) -> None:
         self.timer.stop()
-        adapter, self.adapter = self.adapter, None
-        if adapter is not None:
+        self.wait_timer.stop()
+        for adapter in (self.adapter, self.waiting):
+            if adapter is None:
+                continue
             with contextlib.suppress(GoblinError):  # already gone; nothing more to release
                 adapter.disconnect()
+            if isinstance(adapter, WaitsForEmulator):
+                adapter.close()
+        self.adapter = None
+        self.waiting = None
 
     def _show_disconnected(self, message: str) -> None:
         self.last_image = None

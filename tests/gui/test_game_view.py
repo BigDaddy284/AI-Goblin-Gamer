@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import socket
+import time
 from collections.abc import Callable, Iterator
 
 import pytest
+from mock_emuhawk import MockEmuHawk
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
 from ai_goblin_gamer.core import Button, Capability
 from ai_goblin_gamer.ui.game_view import NO_ADAPTER_TEXT, NO_SCREEN_TEXT, GameView, to_qimage
 from ai_goblin_gamer.ui.main_window import MainWindow
@@ -200,3 +204,98 @@ def test_window_closes_connection(qapp: QApplication, made: list[PracticeAdapter
     assert window.statusBar().currentMessage() == "Connected to PRACTICE game"
     window.close()
     assert not made[0].is_connected
+
+
+# --- BizHawk: waiting for EmuHawk to dial in ----------------------------------------------
+
+
+def _bizhawk_factory(made: list[BizHawkAdapter]) -> Callable[[], EmulatorAdapter]:
+    def make() -> EmulatorAdapter:
+        adapter = BizHawkAdapter(port=0, accept_timeout=2, reply_timeout=2)
+        made.append(adapter)
+        return adapter
+
+    return make
+
+
+def _pump_until(qapp: QApplication, view: GameView, condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 5
+    while not condition() and time.monotonic() < deadline:
+        view.check_waiting()
+        qapp.processEvents()
+        time.sleep(0.01)
+
+
+def test_waits_without_blocking_then_connects(
+    qapp: QApplication, view_with: Callable[..., GameView], statuses: list[str]
+) -> None:
+    made: list[BizHawkAdapter] = []
+    view = view_with(_bizhawk_factory(made))
+    started = time.monotonic()
+    view.connect_emulator()
+    assert time.monotonic() - started < 0.5
+    adapter = made[0]
+    assert view.adapter is None
+    assert view.waiting is adapter
+    assert statuses[-1] == "Waiting for EmuHawk"
+    assert f"--socket_port={adapter.port}" in view.info_label.text()
+    assert "goblin_bridge.lua" in view.info_label.text()
+    assert view.wait_timer.isActive()
+    assert not view.connect_button.isEnabled()
+    assert view.disconnect_button.isEnabled()
+    emuhawk = MockEmuHawk(adapter.port).start()
+    try:
+        _pump_until(qapp, view, lambda: view.adapter is not None)
+        assert view.adapter is adapter
+        assert statuses[-1] == "Connected to PRACTICE game"
+        assert view.last_image is not None
+        assert as_bytes(view.last_image) == emuhawk.game.render()
+        assert not view.wait_timer.isActive()
+    finally:
+        view.disconnect_emulator()
+        emuhawk.stop()
+
+
+def test_cancel_while_waiting_closes_port(
+    view_with: Callable[..., GameView], statuses: list[str]
+) -> None:
+    made: list[BizHawkAdapter] = []
+    view = view_with(_bizhawk_factory(made))
+    view.connect_emulator()
+    view.disconnect_emulator()
+    assert view.waiting is None
+    assert statuses[-1] == "Not connected"
+    assert not view.wait_timer.isActive()
+    assert made[0]._server is None  # the listening port is closed
+    assert made[0].poll_bridge() is False
+
+
+def test_emuhawk_closed_shows_lost_connection(
+    qapp: QApplication, view_with: Callable[..., GameView], statuses: list[str]
+) -> None:
+    made: list[BizHawkAdapter] = []
+    view = view_with(_bizhawk_factory(made))
+    view.connect_emulator()
+    emuhawk = MockEmuHawk(made[0].port).start()
+    try:
+        _pump_until(qapp, view, lambda: view.adapter is not None)
+        emuhawk.vanish()
+        view.refresh()
+        assert view.adapter is None
+        assert statuses[-1].startswith("Lost connection to the emulator:")
+    finally:
+        emuhawk.stop()
+
+
+def test_port_in_use(view_with: Callable[..., GameView], statuses: list[str]) -> None:
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    port = blocker.getsockname()[1]
+    try:
+        view = view_with(lambda: BizHawkAdapter(port=port))
+        view.connect_emulator()
+        assert view.waiting is None
+        assert statuses[-1].startswith("Couldn't listen for the emulator")
+    finally:
+        blocker.close()

@@ -49,6 +49,5 @@ def make_pair() -> Iterator[Callable[..., Pair]]:
 
     yield make
     for adapter, bridge in made:
-        adapter.disconnect()
-        adapter._close_sockets()
+        adapter.close()
         bridge.stop()

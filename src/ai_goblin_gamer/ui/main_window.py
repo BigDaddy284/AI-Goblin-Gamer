@@ -70,7 +70,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
-        if self.game_view.adapter is not None:
+        if self.game_view.adapter is not None or self.game_view.waiting is not None:
             self.game_view.disconnect_emulator()
         super().closeEvent(event)
 

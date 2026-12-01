@@ -100,10 +100,10 @@ def try_cheat(
     except BaseException:
         with contextlib.suppress(GoblinError):
             engine.all_off()
-            experiment.restore()
+            experiment.close()
         raise
     engine.all_off()
-    experiment.restore()
+    experiment.close()  # its start state is let go: only the game's moment is put back
     return result
 
 

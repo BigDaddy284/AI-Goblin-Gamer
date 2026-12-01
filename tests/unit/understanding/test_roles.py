@@ -36,6 +36,7 @@ from ai_goblin_gamer.understanding import (
     record_roles,
     role_place,
 )
+from ai_goblin_gamer.understanding.countdowns import COUNTDOWN
 from ai_goblin_gamer.understanding.relationships import Support
 
 GAME = GameId("TEST", "crc32", "00000502")
@@ -303,3 +304,35 @@ def test_mapping_session_names_values() -> None:
     assert {r.subject for r in Role} <= set(report.recorded)
     for role in Role:
         assert book.get(role.subject) is not None
+
+
+def confirmed_link(source: str, *downs: str) -> Finding:
+    check = Evidence(EvidenceKind.EXPERIMENT, "held it there; it followed", trials=2)
+    return link(source, *downs).with_evidence(check, confidence=Confidence.CONFIRMED)
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_the_best_supported_chain_names_the_roles(first: bool) -> None:
+    # Two unrelated chains of the same shape: the one the experiment confirmed names the
+    # roles, whichever is found first (T-512b2c).
+    timer, score = "RAM 0x0004", "RAM 0x0005"
+    watched, checked = link(timer, score), confirmed_link(HEALTH, LIVES)
+    pair = (watched, checked) if first else (checked, watched)
+    found = roles(notebook(*pair, addresses=(1, 2, 4, 5, 0x10)))
+    assert found[Role.HEALTH].claim.startswith(f"{HEALTH} is health")
+    assert found[Role.HEALTH].confidence is Confidence.CONFIRMED
+    assert found[Role.LIVES].claim.startswith(f"{LIVES} is lives")
+
+
+def test_a_steady_countdown_is_never_health() -> None:
+    clock = Finding(
+        f"{COUNTDOWN}{HEALTH}",
+        "it goes down one step every 4 frames, like a clock",
+        Confidence.MEDIUM,
+        (Evidence(EvidenceKind.RECORDING, "fell every 4 frames", frames=(Frame(4),)),),
+    )
+    found = roles(notebook(link(HEALTH, LIVES), clock))
+    assert all(f.confidence is Confidence.UNKNOWN for f in found.values())
+    found = roles(notebook(link(HEALTH, LIVES), link(LIVES, LEVEL), clock))
+    assert found[Role.LIVES].claim.startswith(f"{LIVES} is lives")
+    assert not found[Role.HEALTH].claim.startswith(HEALTH)

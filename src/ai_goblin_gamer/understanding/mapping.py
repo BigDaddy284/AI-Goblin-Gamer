@@ -155,9 +155,9 @@ def map_game(
         report = _session(adapter, notebook, settings, probe, plays)
     except BaseException:
         with contextlib.suppress(GoblinError):
-            probe.restore()
+            probe.close()
         raise
-    probe.restore()
+    probe.close()
     return report
 
 

@@ -122,9 +122,9 @@ def look_for_ending(
         ]
     except BaseException:
         with contextlib.suppress(GoblinError):
-            experiment.restore()
+            experiment.close()
         raise
-    experiment.restore()
+    experiment.close()
     with_cheats = dirty or len(adapter.write_log) != writes
     if not same_outcome(idle[0], idle[1]):
         return EndingLook(

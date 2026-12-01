@@ -15,6 +15,7 @@ from typing import Any
 
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.understanding.controls import INPUT_COPY
+from ai_goblin_gamer.understanding.countdowns import COUNTDOWN
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
 from ai_goblin_gamer.understanding.finish import END_OF_LEVEL
 from ai_goblin_gamer.understanding.notebook import Notebook
@@ -71,9 +72,18 @@ def _input_copies(notebook: Notebook) -> set[str]:
     }
 
 
+def _countdowns(notebook: Notebook) -> set[str]:
+    return {
+        f.subject.removeprefix(COUNTDOWN)
+        for f in notebook
+        if f.subject.startswith(COUNTDOWN) and usable(f)
+    }
+
+
 def _links(notebook: Notebook, places: Mapping[str, Any]) -> list[_Link]:
     progress = _progress_values(notebook)
     copies = _input_copies(notebook)  # copies of the pad are never a role
+    clocks = _countdowns(notebook)  # running out of time is not running out of health
     links: list[_Link] = []
     for finding in notebook:
         if not finding.subject.startswith("relationship: ") or not usable(finding):
@@ -87,7 +97,7 @@ def _links(notebook: Notebook, places: Mapping[str, Any]) -> list[_Link]:
         effect = details.get("effect")
         if details.get("limit") != "lowest" or not isinstance(source, str) or source not in places:
             continue
-        if source in copies:
+        if source in copies or source in clocks:
             continue
         if not isinstance(effect, tuple):
             continue
@@ -189,7 +199,14 @@ def name_values(notebook: Notebook) -> tuple[Finding, ...]:
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     places = value_places(notebook)
     named: dict[Role, Finding] = {}
-    for chain in _chains(_links(notebook, places)):
+    # Where chains compete for a role, the best-supported one names it first: a chain resting
+    # on checked experiments before one resting only on watching.
+    chains = sorted(
+        _chains(_links(notebook, places)),
+        key=lambda c: min((link.finding.confidence for link in c), default=Confidence.UNKNOWN),
+        reverse=True,  # stable: equally supported chains keep their order
+    )
+    for chain in chains:
         values = [link.source for link in chain]
         if chain and chain[-1].target != GAME_OVER:
             values.append(chain[-1].target)

@@ -20,6 +20,7 @@ from ai_goblin_gamer.cheats.relationship_checks import (
     check_limits,
     check_relationship,
 )
+from ai_goblin_gamer.cheats.running_out import RunOut, RunOutOutcome, find_running_out_costs
 from ai_goblin_gamer.cheats.scouting import (
     ScoutingRun,
     ScoutSettings,
@@ -42,6 +43,8 @@ __all__ = [
     "CheckOutcome",
     "Recheck",
     "RelationshipCheck",
+    "RunOut",
+    "RunOutOutcome",
     "ScoutSettings",
     "ScoutingRun",
     "cheat_from_record",
@@ -49,6 +52,7 @@ __all__ = [
     "check_limits",
     "check_relationship",
     "explore_with_cheats",
+    "find_running_out_costs",
     "load_cheats",
     "load_scouting_runs",
     "make_cheat",

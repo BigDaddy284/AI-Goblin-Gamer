@@ -262,10 +262,10 @@ def check_relationship(
     except BaseException:
         with contextlib.suppress(GoblinError):
             engine.all_off()
-            experiment.restore()
+            experiment.close()
         raise
     engine.all_off()
-    experiment.restore()
+    experiment.close()
     return _decide(notebook, finding, parsed, parts, places, experiment, without, with_)
 
 

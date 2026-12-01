@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ai_goblin_gamer.core import Frame, GameId, InvalidValueError, StorageError
+from ai_goblin_gamer.storage import GameStore
+from ai_goblin_gamer.understanding import (
+    Confidence,
+    Evidence,
+    EvidenceKind,
+    Finding,
+    Judgement,
+    Notebook,
+    Verdict,
+    finding_from_record,
+    finding_to_record,
+)
+
+GAME = GameId("SNES", "sha1", "c" * 40)
+OTHER = GameId("SNES", "sha1", "d" * 40)
+
+
+def rich(subject: str = "the value at RAM 0x0012", claim: str = "goes down when hit") -> Finding:
+    return Finding(
+        subject,
+        claim,
+        Confidence.CONFIRMED,
+        (
+            Evidence(
+                EvidenceKind.EXPERIMENT,
+                "walked into it three times from a save state",
+                frames=(Frame(120), Frame(121)),
+                trials=3,
+                state="s7",
+                with_cheats=True,
+                details={"region": "RAM", "address": 18, "values": [3, 2], "map": {"a": None}},
+            ),
+            Evidence(EvidenceKind.SCREEN_CHANGE, "the screen flashed", frames=(Frame(121),)),
+        ),
+        (Judgement(Verdict.AGREE, "looks right"),),
+    )
+
+
+def simple(subject: str, claim: str = "changes", *, imported: bool = False) -> Finding:
+    evidence = (Evidence(EvidenceKind.MEMORY_CHANGE, f"saw {subject} change"),)
+    return Finding(subject, claim, Confidence.MEDIUM, evidence, imported=imported)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[GameStore]:
+    with GameStore(tmp_path / "notebooks", GAME) as opened:
+        yield opened
+
+
+# --- in memory ----------------------------------------------------------------------------
+
+
+def test_record_get_iterate() -> None:
+    notebook = Notebook(GAME)
+    notebook.record(simple("b"))
+    notebook.record(simple("a"))
+    assert [f.subject for f in notebook] == ["a", "b"]
+    assert len(notebook) == 2
+    assert notebook.get("a") == simple("a")
+    assert notebook.get("zzz") is None
+    replacement = simple("a", "is a timer")
+    assert notebook.record(replacement) == replacement
+    assert notebook.get("a") == replacement
+
+
+def test_only_findings_and_game_ids() -> None:
+    with pytest.raises(InvalidValueError):
+        Notebook("SNES")  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        Notebook(GAME).record({"subject": "x"})  # type: ignore[arg-type]
+
+
+# --- records ------------------------------------------------------------------------------
+
+
+def test_record_round_trip() -> None:
+    finding = rich()
+    record = finding_to_record(finding)
+    json.dumps(record, allow_nan=False)  # plain JSON
+    assert finding_from_record(record) == finding
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        lambda r: r.update(evidence=[]),
+        lambda r: r.update(confidence="confirmed", evidence=r["evidence"][1:]),
+        lambda r: r.update(confidence="certain"),
+        lambda r: r["evidence"][0].update(kind="rumour"),
+        lambda r: r["evidence"][0].update(trials=0),
+        lambda r: r["evidence"][0].update(frames="120"),
+        lambda r: r["evidence"][0].pop("summary"),
+        lambda r: r["judgements"][0].update(verdict="maybe"),
+        lambda r: r.pop("claim"),
+        lambda r: r.update(evidence="lots"),
+        lambda r: r.update(imported="no"),
+    ],
+)
+def test_tampered_records_refused(tamper: Any) -> None:
+    record = finding_to_record(rich())
+    tamper(record)
+    with pytest.raises(InvalidValueError):
+        finding_from_record(record)
+
+
+def test_non_mapping_record_refused() -> None:
+    with pytest.raises(InvalidValueError):
+        finding_from_record([1, 2])  # type: ignore[arg-type]
+
+
+# --- saving and loading -------------------------------------------------------------------
+
+
+def test_save_and_load(tmp_path: Path, store: GameStore) -> None:
+    notebook = Notebook(GAME)
+    notebook.record(rich())
+    notebook.record(simple("lives", imported=True))
+    notebook.save(store)
+    store.close()
+    with GameStore(tmp_path / "notebooks", GAME) as again:
+        loaded = Notebook.load(again)
+    assert list(loaded) == list(notebook)
+    assert loaded.get("lives") is not None
+    assert loaded.get("lives").imported  # type: ignore[union-attr]
+
+
+def test_save_replaces_previous(store: GameStore) -> None:
+    notebook = Notebook(GAME)
+    notebook.record(simple("a"))
+    notebook.save(store)
+    fresh = Notebook(GAME)
+    fresh.record(simple("b"))
+    fresh.save(store)
+    assert [f.subject for f in Notebook.load(store)] == ["b"]
+
+
+def test_empty_store_loads_empty_notebook(store: GameStore) -> None:
+    loaded = Notebook.load(store)
+    assert len(loaded) == 0
+    assert loaded.game == GAME
+
+
+def test_damaged_finding_in_file_refused(store: GameStore) -> None:
+    record = finding_to_record(rich())
+    record["evidence"] = []
+    store.put("finding", record["subject"], record)
+    with pytest.raises(StorageError, match="damaged"):
+        Notebook.load(store)
+
+
+def test_finding_under_wrong_name_refused(store: GameStore) -> None:
+    store.put("finding", "something else", finding_to_record(rich()))
+    with pytest.raises(StorageError, match="wrong name"):
+        Notebook.load(store)
+
+
+def test_save_to_other_games_store_refused(tmp_path: Path) -> None:
+    with GameStore(tmp_path, OTHER) as other, pytest.raises(InvalidValueError):
+        Notebook(GAME).save(other)
+    with pytest.raises(InvalidValueError):
+        Notebook(GAME).save("store")  # type: ignore[arg-type]
+
+
+# --- export and import --------------------------------------------------------------------
+
+
+def test_export_import_round_trip(tmp_path: Path) -> None:
+    source = Notebook(GAME)
+    source.record(rich())
+    source.record(simple("timer"))
+    path = tmp_path / "export.json"
+    source.export(path)
+    target = Notebook(GAME)
+    assert target.import_file(path) == 2
+    for original in source:
+        imported = target.get(original.subject)
+        assert imported is not None
+        assert imported.imported
+        assert (imported.claim, imported.confidence, imported.evidence) == (
+            original.claim,
+            original.confidence,
+            original.evidence,
+        )
+        assert imported.judgements == original.judgements
+
+
+def test_import_is_all_or_nothing(tmp_path: Path) -> None:
+    source = Notebook(GAME)
+    source.record(simple("a"))
+    source.record(simple("b"))
+    path = tmp_path / "export.json"
+    source.export(path)
+    document = json.loads(path.read_text("utf-8"))
+    document["findings"][1]["evidence"] = []
+    path.write_text(json.dumps(document), "utf-8")
+    target = Notebook(GAME)
+    with pytest.raises(StorageError, match="nothing was imported"):
+        target.import_file(path)
+    assert len(target) == 0
+
+
+def test_import_never_replaces_the_labs_own(tmp_path: Path) -> None:
+    source = Notebook(GAME)
+    source.record(simple("a", "is the score"))
+    source.record(simple("b"))
+    path = tmp_path / "export.json"
+    source.export(path)
+    target = Notebook(GAME)
+    own = target.record(simple("a", "is a timer"))
+    assert target.import_file(path) == 1
+    assert target.get("a") == own
+
+
+def test_own_matching_finding_clears_imported_mark(tmp_path: Path) -> None:
+    source = Notebook(GAME)
+    source.record(rich())
+    path = tmp_path / "export.json"
+    source.export(path)
+    target = Notebook(GAME)
+    target.import_file(path)
+    seen = Finding(
+        rich().subject,
+        rich().claim,
+        Confidence.MEDIUM,
+        (Evidence(EvidenceKind.MEMORY_CHANGE, "saw it myself"),),
+        (Judgement(Verdict.CORRECT, "rename it"),),
+    )
+    merged = target.record(seen)
+    assert not merged.imported
+    assert merged.evidence == rich().evidence + seen.evidence
+    assert merged.judgements == rich().judgements + seen.judgements
+    assert merged.confidence is Confidence.MEDIUM
+
+
+def test_own_different_claim_replaces_imported(tmp_path: Path) -> None:
+    source = Notebook(GAME)
+    source.record(simple("a", "is lives"))
+    path = tmp_path / "export.json"
+    source.export(path)
+    target = Notebook(GAME)
+    target.import_file(path)
+    replaced = target.record(simple("a", "is a timer"))
+    assert target.get("a") == replaced
+    assert not replaced.imported
+    assert len(replaced.evidence) == 1
+
+
+def test_imported_meeting_imported_stays_imported(tmp_path: Path) -> None:
+    target = Notebook(GAME)
+    target.record(simple("a", imported=True))
+    again = target.record(simple("a", imported=True))
+    assert again.imported
+    assert len(again.evidence) == 1
+
+
+def write(path: Path, document: Any) -> Path:
+    path.write_text(json.dumps(document), "utf-8")
+    return path
+
+
+def test_import_refusals(tmp_path: Path) -> None:
+    notebook = Notebook(GAME)
+    good = Notebook(OTHER)
+    good.record(simple("a"))
+    good.export(tmp_path / "other.json")
+    with pytest.raises(StorageError, match="another game"):
+        notebook.import_file(tmp_path / "other.json")
+    with pytest.raises(StorageError, match="can't read"):
+        notebook.import_file(tmp_path / "missing.json")
+    (tmp_path / "bad.json").write_text("{nope", "utf-8")
+    with pytest.raises(StorageError, match="can't read"):
+        notebook.import_file(tmp_path / "bad.json")
+    game = {"system": GAME.system, "algorithm": GAME.algorithm, "digest": GAME.digest}
+    for name, document in {
+        "format": {"format": 99, "game": game, "findings": []},
+        "shape": [1, 2],
+        "no-game": {"format": 1, "findings": []},
+        "bad-game": {
+            "format": 1,
+            "game": {"system": "", "algorithm": "x", "digest": "1"},
+            "findings": [],
+        },
+        "findings": {"format": 1, "game": game, "findings": {"a": 1}},
+    }.items():
+        with pytest.raises(StorageError):
+            notebook.import_file(write(tmp_path / f"{name}.json", document))
+    assert len(notebook) == 0
+
+
+def test_export_to_unwritable_place(tmp_path: Path) -> None:
+    with pytest.raises(StorageError):
+        Notebook(GAME).export(tmp_path / "no-such-folder" / "x.json")

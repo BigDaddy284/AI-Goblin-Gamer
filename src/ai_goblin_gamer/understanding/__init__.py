@@ -9,6 +9,11 @@ from ai_goblin_gamer.understanding.findings import (
     Verdict,
     allowed_confidence,
 )
+from ai_goblin_gamer.understanding.notebook import (
+    Notebook,
+    finding_from_record,
+    finding_to_record,
+)
 
 __all__ = [
     "Confidence",
@@ -16,6 +21,9 @@ __all__ = [
     "EvidenceKind",
     "Finding",
     "Judgement",
+    "Notebook",
     "Verdict",
     "allowed_confidence",
+    "finding_from_record",
+    "finding_to_record",
 ]

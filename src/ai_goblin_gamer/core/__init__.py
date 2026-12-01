@@ -7,6 +7,7 @@ from ai_goblin_gamer.core.errors import (
     InvalidValueError,
     NetworkBlockedError,
     NotConnectedError,
+    StorageError,
 )
 from ai_goblin_gamer.core.types import (
     HASH_HEX_LENGTHS,
@@ -32,4 +33,5 @@ __all__ = [
     "MemoryRegion",
     "NetworkBlockedError",
     "NotConnectedError",
+    "StorageError",
 ]

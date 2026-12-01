@@ -24,6 +24,10 @@ class NotConnectedError(AdapterError):
     """An operation needed a connected emulator, and there was none."""
 
 
+class StorageError(GoblinError):
+    """A notebook or other lab file couldn't be read or written, or is damaged."""
+
+
 class NetworkBlockedError(GoblinError):
     """The lab tried to reach something other than this computer. Always a defect."""
 

@@ -87,7 +87,12 @@ class Relationship:
                 EvidenceKind.RECORDING,
                 support.summary,
                 frames=support.frames,
-                details={"delay": support.delay, "value": support.value},
+                details={
+                    "delay": support.delay,
+                    "value": support.value,
+                    "value_subject": self.value_subject,
+                    "relation": self.kind.value,
+                },
             )
             for support in self.supports
         )

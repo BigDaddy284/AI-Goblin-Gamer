@@ -12,6 +12,7 @@ from ai_goblin_gamer.cheats.model import (
     make_cheat,
     save_cheats,
 )
+from ai_goblin_gamer.cheats.proposals import propose_cheats
 
 __all__ = [
     "MAX_CHEAT_BYTES",
@@ -25,5 +26,6 @@ __all__ = [
     "cheat_to_record",
     "load_cheats",
     "make_cheat",
+    "propose_cheats",
     "save_cheats",
 ]

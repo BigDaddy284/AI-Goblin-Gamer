@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import random
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
@@ -121,9 +122,18 @@ def _probe(
 
 
 def map_game(
-    adapter: EmulatorAdapter, notebook: Notebook, settings: MappingSettings | None = None
+    adapter: EmulatorAdapter,
+    notebook: Notebook,
+    settings: MappingSettings | None = None,
+    *,
+    inputs: Sequence[Sequence[Iterable[Button]]] | None = None,
 ) -> MappingReport:
-    """Map the game from its current moment into ``notebook``; the game is put back after."""
+    """Map the game from its current moment into ``notebook``; the game is put back after.
+
+    The explorations play the lab's seeded random draws, or ``inputs`` when given: one
+    sequence of button sets per exploration (``settings.plays`` of them, each
+    ``settings.play_frames`` long), such as plays the lab steered itself.
+    """
     settings = MappingSettings() if settings is None else settings
     if not isinstance(settings, MappingSettings):
         raise InvalidValueError(f"expected MappingSettings, got {settings!r}")
@@ -135,9 +145,10 @@ def map_game(
     caps.require(Capability.SAVE_STATES)
     if adapter.game_id() != notebook.game:
         raise InvalidValueError("that notebook belongs to another game")
+    plays = _given_plays(inputs, settings, caps.buttons)
     probe = Experiment(adapter, [], screen=False, keep=False)  # holds the start state
     try:
-        report = _session(adapter, notebook, settings, probe)
+        report = _session(adapter, notebook, settings, probe, plays)
     except BaseException:
         with contextlib.suppress(GoblinError):
             probe.restore()
@@ -146,8 +157,42 @@ def map_game(
     return report
 
 
+def _given_plays(
+    inputs: Sequence[Sequence[Iterable[Button]]] | None,
+    settings: MappingSettings,
+    buttons: tuple[Button, ...],
+) -> list[list[list[Button]]] | None:
+    if inputs is None:
+        return None
+    if isinstance(inputs, str | bytes) or not isinstance(inputs, Sequence):
+        raise InvalidValueError("inputs must be a sequence of explorations")
+    if len(inputs) != settings.plays:
+        raise InvalidValueError(f"give {settings.plays} explorations, got {len(inputs)}")
+    plays = []
+    for play in inputs:
+        if isinstance(play, str | bytes) or not isinstance(play, Sequence):
+            raise InvalidValueError("each exploration is a sequence of button sets")
+        if len(play) != settings.play_frames:
+            raise InvalidValueError(
+                f"each exploration must be {settings.play_frames} frames, got {len(play)}"
+            )
+        steps = []
+        for held in play:
+            pressed = list(held)
+            for button in pressed:
+                if button not in buttons:
+                    raise InvalidValueError(f"the emulator did not report a button {button!r}")
+            steps.append(pressed)
+        plays.append(steps)
+    return plays
+
+
 def _session(
-    adapter: EmulatorAdapter, notebook: Notebook, settings: MappingSettings, probe: Experiment
+    adapter: EmulatorAdapter,
+    notebook: Notebook,
+    settings: MappingSettings,
+    probe: Experiment,
+    given: list[list[list[Button]]] | None = None,
 ) -> MappingReport:
     caps = adapter.capabilities
     buttons = caps.buttons
@@ -165,7 +210,9 @@ def _session(
     )
     plays = [
         explore.run(
-            lab_inputs(buttons, settings.play_frames, settings.block, settings.seed + 1 + n),
+            given[n]
+            if given is not None
+            else lab_inputs(buttons, settings.play_frames, settings.block, settings.seed + 1 + n),
             f"exploration {n + 1}",
         )
         for n in range(settings.plays)

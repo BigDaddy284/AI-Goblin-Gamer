@@ -159,7 +159,7 @@ def _numbers(data: _Region, used: npt.NDArray[np.bool_]) -> list[Candidate]:
             number: npt.NDArray[np.int64] = np.zeros(len(data.frames), dtype=np.int64)
             for column, weight in zip(columns, weights, strict=True):
                 number += data.bytes[:, column].astype(np.int64) * weight
-            moved = data.changed[:, columns].any(axis=1)
+            moved: npt.NDArray[np.bool_] = np.any(data.changed[:, columns], axis=1)
             lo, hi = int(np.min(number)), int(np.max(number))
             start, end = int(number[0]), int(number[-1])
             first_byte = "low" if order == "little" else "high"

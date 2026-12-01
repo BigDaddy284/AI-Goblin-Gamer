@@ -300,3 +300,37 @@ def test_import_refusals(tmp_path: Path) -> None:
 def test_export_to_unwritable_place(tmp_path: Path) -> None:
     with pytest.raises(StorageError):
         Notebook(GAME).export(tmp_path / "no-such-folder" / "x.json")
+
+
+# --- first time seeing the game (T-505) ---------------------------------------------------
+
+
+def test_a_new_notebook_started_empty_even_after_the_lab_learns() -> None:
+    notebook = Notebook(GAME)
+    assert notebook.started_empty
+    notebook.record(rich())  # what the lab learns itself this session keeps it fresh
+    assert notebook.started_empty
+
+
+def test_a_loaded_notebook_did_not_start_empty(store: GameStore) -> None:
+    Notebook(GAME).save(store)  # even an empty saved notebook means the game was seen before
+    assert not Notebook.load(store).started_empty
+
+
+def test_an_imported_notebook_did_not_start_empty(tmp_path: Path) -> None:
+    source = Notebook(GAME)
+    source.record(simple("a"))
+    path = tmp_path / "export.json"
+    source.export(path)
+    target = Notebook(GAME)
+    target.import_file(path)
+    assert not target.started_empty
+
+
+def test_a_refused_import_leaves_the_notebook_fresh(tmp_path: Path) -> None:
+    path = tmp_path / "broken.json"
+    path.write_text("not json", "utf-8")
+    notebook = Notebook(GAME)
+    with pytest.raises(StorageError):
+        notebook.import_file(path)
+    assert notebook.started_empty

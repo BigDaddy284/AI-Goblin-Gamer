@@ -31,6 +31,8 @@ class MockEmuHawk:
         self.speed = 100
         self.states: dict[str, bytes] = {}
         self.saved = 0
+        self.system = "PRACTICE"  # "NULL" until a game is open, as in EmuHawk
+        self.axes: dict[str, int] = {}  # analog controls, as on some systems' controllers
         self.errors: list[str] = []
         self.sessions = 0
         self._sock: socket.socket | None = None
@@ -124,6 +126,11 @@ class MockEmuHawk:
             data = bytes(values[i] for i in range(1, len(values) + 1))
             self.game.ram[address : address + len(data)] = data
 
+        def joypad_get() -> Any:
+            if self.system == "NULL":
+                return lua.table_from({})  # no game open: no controller yet
+            return lua.table_from({**dict.fromkeys(BUTTONS, False), **self.axes})
+
         def joypad_set(state: Any) -> None:
             self.pressed = {k: bool(v) for k, v in state.items()}
 
@@ -156,7 +163,7 @@ class MockEmuHawk:
                 "socketServerScreenShot": self._screenshot,
             },
             "emu": {
-                "getsystemid": lambda: "PRACTICE",
+                "getsystemid": lambda: self.system,
                 "framecount": lambda: self.game.frame,
                 "frameadvance": frameadvance,
                 "yield": lambda: time.sleep(0.001),
@@ -169,7 +176,7 @@ class MockEmuHawk:
                 "write_bytes_as_array": write,
             },
             "joypad": {
-                "get": lambda: lua.table_from(dict.fromkeys(BUTTONS, False)),
+                "get": joypad_get,
                 "set": joypad_set,
             },
             "client": {

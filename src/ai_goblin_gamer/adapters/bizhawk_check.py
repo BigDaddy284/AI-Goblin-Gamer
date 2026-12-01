@@ -30,7 +30,11 @@ class CheckResult:
 
 
 def _memory(adapter: EmulatorAdapter) -> dict[str, bytes]:
-    return {r.name: adapter.read_memory(r.name, 0, r.size) for r in adapter.capabilities.regions}
+    """Every memory the game can change. Read-only domains (the cartridge) can't change, and on
+    systems with large cartridges re-reading them for every comparison would take many minutes;
+    the whole-domain check still reads them once in full."""
+    regions = [r for r in adapter.capabilities.regions if r.writable]
+    return {r.name: adapter.read_memory(r.name, 0, r.size) for r in regions}
 
 
 def _identity(adapter: EmulatorAdapter) -> str:
@@ -101,7 +105,9 @@ def _states(adapter: EmulatorAdapter) -> str:
         adapter.load_state(handle)
         if adapter.current_frame() != frame or _memory(adapter) != memory:
             raise AssertionError("loading the state did not bring back the same frame and memory")
-    return "saving, playing 60 frames and loading twice restored the frame and all memory"
+    return (
+        "saving, playing 60 frames and loading twice restored the frame and all changeable memory"
+    )
 
 
 def _release(adapter: EmulatorAdapter) -> str:

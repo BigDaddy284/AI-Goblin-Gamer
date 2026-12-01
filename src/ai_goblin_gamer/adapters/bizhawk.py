@@ -310,10 +310,18 @@ class BizHawkAdapter(EmulatorAdapter):
                 f"--socket_ip={self._host} --socket_port={self._port} "
                 "and load goblin_bridge.lua in its Lua Console."
             ) from None
-        bridge.settimeout(self._reply_timeout)
+        # EmuHawk dials in as soon as it starts; the script greets only once it runs, which
+        # may be after the person has loaded a game. So the greeting gets the long wait.
+        bridge.settimeout(self._accept_timeout)
         self._bridge = bridge
         try:
-            greeting = self._receive_line()
+            try:
+                greeting = self._receive_line()
+            except AdapterError as exc:
+                raise AdapterError(
+                    f"EmuHawk connected, but goblin_bridge.lua didn't start ({exc}). Load a "
+                    "game in EmuHawk and the script in its Lua Console."
+                ) from None
             if greeting != GREETING:
                 raise AdapterError(
                     f"unexpected greeting {greeting[:60]!r}; expected {GREETING!r} "

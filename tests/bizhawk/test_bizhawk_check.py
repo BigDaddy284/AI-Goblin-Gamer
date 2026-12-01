@@ -37,6 +37,34 @@ def test_every_check_passes_against_the_mock() -> None:
     assert emuhawk.errors == []
 
 
+class CountingAdapter(BizHawkAdapter):
+    def __init__(self, **kwargs: float) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self.reads: dict[str, int] = {}
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        self.reads[region] = self.reads.get(region, 0) + 1
+        return super()._do_read_memory(region, address, length)
+
+
+def test_read_only_domains_are_read_once_not_for_every_comparison() -> None:
+    # A large cartridge re-read for every comparison would make the check take many minutes.
+    adapter = CountingAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening()).start()
+    try:
+        adapter.connect()
+        read_only = [r.name for r in adapter.capabilities.regions if not r.writable]
+        assert read_only  # the mock has a cartridge domain
+        results = run_checks(adapter, lambda _line: None)
+        assert [r.outcome for r in results if r.outcome not in ("PASS", LOOK)] == []
+        assert all(adapter.reads.get(name) == 1 for name in read_only), adapter.reads
+        assert all(adapter.reads[r.name] > 10 for r in adapter.capabilities.regions if r.writable)
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+
+
 def test_loss_not_seen_is_a_failure() -> None:
     adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
     emuhawk = MockEmuHawk(adapter.start_listening()).start()

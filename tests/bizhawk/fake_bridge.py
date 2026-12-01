@@ -37,6 +37,7 @@ class Behaviour:
     binary_prefixed: bool = True  # length-prefix the screenshot bytes
     screenshot: bytes | None = None  # send these bytes instead of the real screenshot
     hang_up_mid_screenshot: bool = False
+    greeting_delay: float = 0.0  # seconds before greeting (the script starts after a game opens)
 
 
 class FakeBridge:
@@ -100,6 +101,8 @@ class FakeBridge:
 
     def _session(self, sock: socket.socket) -> None:
         b = self.behaviour
+        if b.greeting_delay:
+            time.sleep(b.greeting_delay)
         if b.raw_greeting is not None:
             sock.sendall(b.raw_greeting)
         elif b.greeting is not None:

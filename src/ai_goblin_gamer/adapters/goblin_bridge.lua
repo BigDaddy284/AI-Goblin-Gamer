@@ -1,6 +1,7 @@
 -- goblin_bridge.lua: connects EmuHawk to AI Goblin Gamer (protocol: docs/bizhawk_bridge.md).
 -- Load it in EmuHawk's Lua Console after starting EmuHawk with
 --   --socket_ip=127.0.0.1 --socket_port=<the port shown in AI Goblin Gamer>
+-- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
 local PROTOCOL = 1
@@ -38,13 +39,26 @@ local function sorted_keys(t)
   return keys
 end
 
+-- Buttons the lab wants held; applied with joypad.set on every frame the bridge advances.
+-- known_buttons is filled once a game is open (the controller only exists then). Only on/off
+-- buttons count: analog controls (numbers in joypad.get) are not buttons.
+local held = {}
+local known_buttons = {}
+
+local function learn_buttons()
+  known_buttons = {}
+  for name, value in pairs(joypad.get()) do
+    if type(value) == "boolean" then known_buttons[name] = true end
+  end
+end
+
 handlers.CAPS = function(args)
   local domains = {}
   for _, name in pairs(memory.getmemorydomainlist()) do
     domains[#domains + 1] = tohex(name) .. ":" .. tostring(memory.getmemorydomainsize(name))
   end
   local buttons = {}
-  for _, name in ipairs(sorted_keys(joypad.get())) do
+  for _, name in ipairs(sorted_keys(known_buttons)) do
     buttons[#buttons + 1] = tohex(name)
   end
   return table.concat(domains, ",") .. ";" .. table.concat(buttons, ",")
@@ -63,11 +77,6 @@ handlers.READ = function(args)
   for i = 1, length do out[i] = string.format("%02x", bytes[i]) end
   return table.concat(out)
 end
-
--- Buttons the lab wants held; applied with joypad.set on every frame the bridge advances.
-local held = {}
-local known_buttons = {}
-for name, _ in pairs(joypad.get()) do known_buttons[name] = true end
 
 handlers.BUTTONS = function(args)
   local wanted = {}
@@ -186,6 +195,12 @@ local function handle(message)
   local ok, result = pcall(handler, args)
   if ok then reply_ok(id, result) else reply_err(id, result) end
 end
+
+-- Started with EmuHawk (--lua=) before a game is open, wait for the person to open one.
+while emu.getsystemid() == "NULL" do
+  emu.yield()
+end
+learn_buttons()
 
 client.pause()
 comm.socketServerSetTimeout(10)

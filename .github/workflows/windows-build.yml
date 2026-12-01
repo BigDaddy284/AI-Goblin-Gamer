@@ -1,10 +1,11 @@
 name: Windows test build
 
 # A downloadable Windows build for checks on the user's PC (T-119). Runs when a
-# test-build-* tag is pushed, or by hand. Proper packaging is E-6.
+# test-build/* branch is pushed (it publishes a pre-release), or by hand.
+# Proper packaging is E-6.
 on:
   push:
-    tags: ["test-build-*"]
+    branches: ["test-build/**"]
   workflow_dispatch:
 
 permissions:
@@ -39,7 +40,7 @@ jobs:
           name: AI-Goblin-Gamer-test-build
           path: AI-Goblin-Gamer-test-build.zip
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/heads/test-build/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" AI-Goblin-Gamer-test-build.zip --prerelease --title "Test build ${{ github.ref_name }}" --notes "Windows test build for the BizHawk check (T-119). Unzip, then follow HOW_TO_TEST.txt inside."
+        run: gh release create "test-build-${{ github.run_number }}" AI-Goblin-Gamer-test-build.zip --target "${{ github.sha }}" --prerelease --title "Test build ${{ github.run_number }}" --notes "Windows test build for the BizHawk check (T-119). Unzip, then follow HOW_TO_TEST.txt inside."

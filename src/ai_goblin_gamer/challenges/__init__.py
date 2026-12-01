@@ -18,8 +18,10 @@ from ai_goblin_gamer.challenges.runs import (
     POWER_ON,
     CountedRun,
     Player,
+    ReplayProof,
     load_counted_runs,
     play_counted_run,
+    prove_counted_run,
     save_counted_run,
 )
 
@@ -32,6 +34,7 @@ __all__ = [
     "Need",
     "Outcome",
     "Player",
+    "ReplayProof",
     "Rule",
     "RuleKind",
     "RunRecord",
@@ -44,5 +47,6 @@ __all__ = [
     "offer_finishes",
     "offer_rules",
     "play_counted_run",
+    "prove_counted_run",
     "save_counted_run",
 ]

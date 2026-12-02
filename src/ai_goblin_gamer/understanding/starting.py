@@ -50,6 +50,17 @@ class PlayStart:
     def found(self) -> bool:
         return bool(self.presses)
 
+    def press_steps(self) -> tuple[tuple[tuple[Button, ...], ...], ...]:
+        """Each press as the buttons held on each frame, pause after it included."""
+        return tuple(
+            tuple(tuple(step) for step in _press_steps(p.button, p.press, self.frames, self.settle))
+            for p in self.presses
+        )
+
+    def steps(self) -> list[list[Button]]:
+        """The buttons held on each frame from where the search began to the play moment."""
+        return [list(step) for press in self.press_steps() for step in press]
+
     def describe(self) -> str:
         if not self.presses:
             if self.responsive_before:
@@ -143,11 +154,15 @@ def _responsive(effects: tuple[ControlEffect, ...]) -> tuple[str, ...]:
     return tuple(sorted(steering))
 
 
+def _press_steps(button: Button, press: Press, frames: int, settle: int) -> list[list[Button]]:
+    pressed: list[list[Button]] = [[button]] + [[] for _ in range(frames - 1)]
+    if press is Press.HOLD:
+        pressed = [[button] for _ in range(frames)]
+    return pressed + [[] for _ in range(settle)]
+
+
 def _steps(effect: ControlEffect, frames: int, settle: int) -> list[list[Button]]:
-    pressed = [[effect.button]] + [[]] * (frames - 1)
-    if effect.press is Press.HOLD:
-        pressed = [[effect.button]] * frames
-    return pressed + [[]] * settle
+    return _press_steps(effect.button, effect.press, frames, settle)
 
 
 def _play(adapter: EmulatorAdapter, steps: list[list[Button]]) -> None:

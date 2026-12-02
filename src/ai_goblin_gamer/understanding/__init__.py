@@ -74,16 +74,20 @@ from ai_goblin_gamer.understanding.relationships import (
     find_relationships,
 )
 from ai_goblin_gamer.understanding.roles import Role, name_values, record_roles, role_place
+from ai_goblin_gamer.understanding.settings import SETTING, SETTINGS, Choice, find_settings
 from ai_goblin_gamer.understanding.starting import PLAY_START, PlayStart, StartPress, reach_play
 
 __all__ = [
     "END_OF_GAME",
     "END_OF_LEVEL",
     "PLAY_START",
+    "SETTING",
+    "SETTINGS",
     "ActionResult",
     "Candidate",
     "CandidateKind",
     "Change",
+    "Choice",
     "Condition",
     "Confidence",
     "ControlEffect",
@@ -129,6 +133,7 @@ __all__ = [
     "find_events",
     "find_progress",
     "find_relationships",
+    "find_settings",
     "finding_from_record",
     "finding_to_record",
     "lab_inputs",

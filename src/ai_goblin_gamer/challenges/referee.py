@@ -1,8 +1,10 @@
 """The referee: every rule on every frame of a recorded run (DESIGN.md §3.5).
 
 Passed only when every rule held on every frame and the finish was reached. Failed names the
-first frame where a rule broke. Can't be judged when a rule needs something the lab hasn't
-confirmed. A run with any write, or one that didn't begin at a clean start, can never pass.
+first frame where a rule broke. A game setup rule holds when the setting has the chosen value
+on the run's first frame and never changes up to the finish. Can't be judged when a rule needs
+something the lab hasn't confirmed. A run with any write, or one that didn't begin at a clean
+start, can never pass.
 """
 
 from __future__ import annotations
@@ -16,7 +18,14 @@ import numpy as np
 import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import WriteRecord
-from ai_goblin_gamer.challenges.model import Challenge, Finish, Rule, RuleKind, needs
+from ai_goblin_gamer.challenges.model import (
+    Challenge,
+    Finish,
+    Rule,
+    RuleKind,
+    needs,
+    setting_place,
+)
 from ai_goblin_gamer.core import Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import Recording
 from ai_goblin_gamer.understanding import (
@@ -163,6 +172,27 @@ def _value_breaks(
     return _Break(i, rule.describe(), reason), None
 
 
+def _setting_breaks(
+    rule: Rule, notebook: Notebook, recording: Recording, end: int
+) -> tuple[_Break | None, str | None]:
+    finding = notebook.get(rule.setting or "")
+    place = setting_place(finding) if finding is not None else None
+    if place is None:
+        return None, None  # reported by the needs
+    series = _series(recording, place)
+    if series is None:
+        return None, f"{rule.place}'s memory ({place.get('region')}) wasn't recorded"
+    if int(series[0]) != rule.value:
+        reason = f"{rule.place} was {int(series[0])} at the start, not {rule.value}"
+        return _Break(0, rule.describe(), reason), None
+    where = np.flatnonzero(series[: end + 1] != rule.value)
+    if not len(where):
+        return None, None
+    i = int(where[0])
+    reason = f"{rule.place} changed from {rule.value} to {int(series[i])}"
+    return _Break(i, rule.describe(), reason), None
+
+
 def _breaks(
     challenge: Challenge, notebook: Notebook, run: RunRecord, end: int, unmet: set[str]
 ) -> tuple[list[_Break], list[str]]:
@@ -195,8 +225,11 @@ def _breaks(
         elif rule.kind is RuleKind.FRESH_NOTEBOOK and not run.fresh_notebook:
             reason = "the lab already knew this game before the run"
             breaks.append(_Break(0, rule.describe(), reason))
-        elif rule.kind in _ROLE_OF and rule.describe() not in unmet:
-            found, missing = _value_breaks(rule, notebook, recording, end)
+        elif (rule.kind is RuleKind.SETTING or rule.kind in _ROLE_OF) and (
+            rule.describe() not in unmet
+        ):
+            check = _setting_breaks if rule.kind is RuleKind.SETTING else _value_breaks
+            found, missing = check(rule, notebook, recording, end)
             if found is not None:
                 breaks.append(found)
             if missing is not None:

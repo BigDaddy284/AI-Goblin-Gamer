@@ -12,6 +12,9 @@ from ai_goblin_gamer.challenges.model import (
     needs,
     offer_finishes,
     offer_rules,
+    offer_settings,
+    setting_place,
+    setting_values,
 )
 from ai_goblin_gamer.challenges.referee import Outcome, RunRecord, Verdict, judge
 from ai_goblin_gamer.challenges.runs import (
@@ -46,7 +49,10 @@ __all__ = [
     "needs",
     "offer_finishes",
     "offer_rules",
+    "offer_settings",
     "play_counted_run",
     "prove_counted_run",
     "save_counted_run",
+    "setting_place",
+    "setting_values",
 ]

@@ -169,7 +169,7 @@ def _check_watch(watch: Watch | None) -> None:
 
 
 def _release_buttons(adapter: EmulatorAdapter) -> None:
-    """Nothing left held when a run stops early (a watcher raised)."""
+    """Nothing left held once a run or replay is over, however it ended."""
     with contextlib.suppress(GoblinError):
         adapter.set_buttons(frozenset())
 
@@ -259,6 +259,7 @@ def play_counted_run(  # noqa: PLR0913 - the run's parts, each a keyword after t
         ),
         ending_frames,
     )
+    _release_buttons(adapter)
     return CountedRun(
         challenge,
         origin,
@@ -379,6 +380,7 @@ def prove_counted_run(
             if watch is not None:
                 watch(latest)
     except AdapterError as exc:
+        _release_buttons(adapter)
         return replace(run, proof=ReplayProof(False, f"the replay was broken: {exc}"))
     except BaseException:
         _release_buttons(adapter)
@@ -394,6 +396,7 @@ def prove_counted_run(
         run.looked_ahead,
     )
     _, verdict = _close(adapter, engine, cheats_off, notebook, challenge, ran, ending_frames)
+    _release_buttons(adapter)
     start = "power-on" if run.start == POWER_ON else f"save state {run.start}"
     if verdict == run.verdict:
         reason = (

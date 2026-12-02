@@ -65,12 +65,21 @@ def test_no_game_controls(window: MainWindow) -> None:
         if b.parent() is not window.tabs.tabBar()  # the tab bar's scroll arrows are Qt's own
         and b.metaObject().className() != "QTableCornerButton"  # Qt's own, in a table's corner
     ]
-    # Connecting, showing more of what the lab found, and choosing a challenge's rules (each
-    # rule is a switch on the form; no cheats is always on). Cheat switches appear only with
-    # cheats to switch, and are tested with the Cheats view.
+    # Connecting, showing more of what the lab found, choosing a challenge's rules (each rule
+    # is a switch on the form; no cheats is always on), and starting and stopping the lab's
+    # own attempt. Cheat switches appear only with cheats to switch, and are tested with the
+    # Cheats view.
     rules = sorted(RULE_TEXT.values())
     assert sorted(b.text() for b in ours) == sorted(
-        ["Connect", "Disconnect", "Set challenge", *["Show details"] * 3, *rules]
+        [
+            "Connect",
+            "Disconnect",
+            "Set challenge",
+            "Start attempt",
+            "Stop",
+            *["Show details"] * 3,
+            *rules,
+        ]
     )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,25 @@ def test_put_get_all_delete(store: GameStore) -> None:
     assert store.all("finding") == {"b": {"x": 1, "nested": {"y": [1, 2.5, None, True, "ü"]}}}
     assert store.all("cheat") == {"a": {"z": 3}}
     assert store.all("nothing") == {}
+
+
+def test_usable_from_another_thread(store: GameStore) -> None:
+    """The window opens the store; the lab's worker thread keeps its attempts in it (A-019)."""
+    store.put("finding", "here", {"x": 1})
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            assert store.get("finding", "here") == {"x": 1}
+            store.put("finding", "there", {"x": 2})
+        except BaseException as error:  # reported below, on the test's thread
+            errors.append(error)
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    worker.join()
+    assert errors == []
+    assert store.get("finding", "there") == {"x": 2}
 
 
 def test_put_all_replaces_one_kind(store: GameStore) -> None:

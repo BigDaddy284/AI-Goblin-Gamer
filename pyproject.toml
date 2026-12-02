@@ -41,7 +41,7 @@ ai_goblin_gamer = ["py.typed", "adapters/*.lua"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["practice", "tests/contract", "tests/bizhawk"]
+pythonpath = ["practice", "tests/contract", "tests/bizhawk", "tests/helpers"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
 filterwarnings = ["error"]
 markers = [
@@ -67,7 +67,7 @@ max-args = 8
 python_version = "3.11"
 strict = true
 files = ["src", "practice", "tests"]
-mypy_path = "src:practice:tests/contract:tests/bizhawk"
+mypy_path = "src:practice:tests/contract:tests/bizhawk:tests/helpers"
 
 [[tool.mypy.overrides]]
 module = ["lupa", "lupa.*"]

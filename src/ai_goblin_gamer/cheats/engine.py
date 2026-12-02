@@ -58,6 +58,10 @@ class CheatEngine:
     def any_on(self) -> bool:
         return bool(self.active)
 
+    def serves(self, adapter: EmulatorAdapter) -> bool:
+        """Whether this engine switches cheats on this connection."""
+        return adapter is self._adapter
+
     def add_listener(self, listener: Listener) -> None:
         """``listener(any_on)`` is called whenever cheats go from off to on or back."""
         if not callable(listener):

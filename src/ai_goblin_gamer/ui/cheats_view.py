@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from ai_goblin_gamer.cheats import Cheat, CheatEngine, CheatKind, CheatStatus
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
+from ai_goblin_gamer.ui.on_main import OnMain
 from ai_goblin_gamer.ui.wording import Wording
 from ai_goblin_gamer.understanding import Notebook
 
@@ -109,7 +110,9 @@ class CheatsView(QWidget):
         self.engine = engine
         if engine is not None:
             # The engine keeps its listeners; the switches always show the attached engine.
-            engine.add_listener(lambda _on: self._sync())
+            # A run switches cheats off from the lab's thread: the switches change on this one.
+            synced: OnMain[bool] = OnMain(lambda _on: self._sync())
+            engine.add_listener(synced)
         self._refresh()
 
     def _plain(self, text: str) -> str:

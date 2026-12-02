@@ -60,7 +60,9 @@ class GameStore:
                 f"can't create the notebook folder {self.path.parent}: {exc}"
             ) from exc
         try:
-            self._db = sqlite3.connect(self.path)
+            # Opened on the window's thread, used by the lab's worker while it plays; one
+            # thread at a time uses it (A-019).
+            self._db = sqlite3.connect(self.path, check_same_thread=False)
         except sqlite3.Error as exc:
             raise StorageError(f"can't open the notebook file {self.path}: {exc}") from exc
         try:

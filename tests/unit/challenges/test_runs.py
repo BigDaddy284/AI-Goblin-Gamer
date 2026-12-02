@@ -30,6 +30,7 @@ from ai_goblin_gamer.challenges import (
 )
 from ai_goblin_gamer.cheats import Cheat, CheatEngine, CheatKind, CheatsOnError
 from ai_goblin_gamer.core import (
+    AdapterError,
     Button,
     Capabilities,
     Capability,
@@ -867,6 +868,41 @@ def test_a_watcher_that_raises_stops_the_run_with_nothing_held() -> None:
         prove_counted_run(game, CheatEngine(game), lab_notebook(), run, watch=stop)
     assert game.held == frozenset()
     assert len(game.write_log) == 0
+
+
+class Breaks(Scripted):
+    """The emulator stops answering part-way through the replay (the second power-on)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.power_ons = 0
+
+    def _do_power_on(self) -> None:
+        self.power_ons += 1
+        super()._do_power_on()
+
+    def _do_advance_frames(self, count: int) -> None:
+        if self.power_ons == 2 and self.frame == 20:
+            raise AdapterError("the emulator stopped answering")
+        super()._do_advance_frames(count)
+
+
+def test_nothing_is_left_held_once_a_run_or_its_replay_is_over() -> None:
+    """The lab lets go of the pad when it is done, however the replay ends (T-605b)."""
+    game = connected()
+    run = play(game)
+    assert run.passed
+    assert run.inputs[-1]
+    assert game.held == frozenset()
+    assert prove(game, run).proven
+    assert game.held == frozenset()
+    broken = Breaks()
+    broken.connect()
+    run = play(broken)
+    proof = prove(broken, run).proof
+    assert proof is not None
+    assert proof.reason == "the replay was broken: the emulator stopped answering"
+    assert broken.held == frozenset()
 
 
 def test_a_watch_that_isnt_a_function_is_refused() -> None:

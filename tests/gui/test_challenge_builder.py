@@ -239,6 +239,8 @@ def test_invalid_input_refused(builder: ChallengeBuilder) -> None:
 
 def test_the_window_offers_challenges_from_its_notebook(window: MainWindow) -> None:
     index = window.tab_names().index("Challenges")
-    assert window.tabs.widget(index) is window.challenge_builder
+    tab = window.tabs.widget(index)
+    assert tab is not None
+    assert window.challenge_builder.parent() is tab  # beside the attempt view (T-605b)
     window.show_notebook(notebook())
     assert window.challenge_builder.rule_boxes[RuleKind.NO_DAMAGE].isEnabled()

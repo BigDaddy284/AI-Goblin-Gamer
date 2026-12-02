@@ -61,6 +61,7 @@ class GameView(QWidget):
         self.adapter: EmulatorAdapter | None = None
         self.waiting: EmulatorAdapter | None = None
         self.last_image: QImage | None = None
+        self.paused = False  # the lab is playing: the view leaves the emulator alone
 
         self.connect_button = QPushButton("Connect")
         self.disconnect_button = QPushButton("Disconnect")
@@ -98,7 +99,12 @@ class GameView(QWidget):
     # --- actions --------------------------------------------------------------------------
 
     def connect_emulator(self) -> None:
-        if self._factory is None or self.adapter is not None or self.waiting is not None:
+        if (
+            self._factory is None
+            or self.paused
+            or self.adapter is not None
+            or self.waiting is not None
+        ):
             return
         adapter = self._factory()
         if isinstance(adapter, WaitsForEmulator):
@@ -155,9 +161,29 @@ class GameView(QWidget):
         self._release()
         self._show_disconnected("Not connected")
 
+    def pause(self) -> None:
+        """Leave the emulator alone while the lab plays: no screen reads, no connecting."""
+        self.paused = True
+        self.timer.stop()
+        self.connect_button.setEnabled(False)
+        self.disconnect_button.setEnabled(False)
+
+    def resume(self) -> None:
+        """Watch the game again after the lab has played."""
+        if not self.paused:
+            return
+        self.paused = False
+        if self.adapter is None:
+            self._show_disconnected("Not connected")
+            return
+        self.disconnect_button.setEnabled(True)
+        self.refresh()
+        if self.adapter is not None and self.adapter.capabilities.supports(Capability.SCREEN):
+            self.timer.start()
+
     def refresh(self) -> None:
         adapter = self.adapter
-        if adapter is None:
+        if adapter is None or self.paused:
             return
         if not adapter.capabilities.supports(Capability.SCREEN):
             self.screen_label.clear()

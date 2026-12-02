@@ -8,7 +8,7 @@ or with more confidence than its evidence allows.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +96,9 @@ def finding_from_record(record: Mapping[str, Any]) -> Finding:
         raise InvalidValueError(f"not a valid finding record: {exc!r}") from exc
 
 
+FindingWatcher = Callable[[Finding], object]
+
+
 class Notebook:
     """Everything the lab knows about one game, by subject."""
 
@@ -107,6 +110,7 @@ class Notebook:
         # True only for a notebook made empty in this session (DESIGN.md §3.5 "first time
         # seeing the game"); loading or importing makes it False for good.
         self._started_empty = True
+        self._watcher: FindingWatcher | None = None
 
     @property
     def started_empty(self) -> bool:
@@ -120,6 +124,21 @@ class Notebook:
 
     def get(self, subject: str) -> Finding | None:
         return self._findings.get(subject)
+
+    @property
+    def watcher(self) -> FindingWatcher | None:
+        return self._watcher
+
+    def watch(self, watcher: FindingWatcher | None) -> None:
+        """Tell ``watcher`` each finding as ``record`` keeps it, on the thread that records it
+        (loading and importing tell nobody: they record nothing new).
+
+        One watcher at a time; None stops watching. Watching changes nothing that is kept; an
+        error the watcher raises reaches the code that recorded, after the finding is kept.
+        """
+        if watcher is not None and not callable(watcher):
+            raise InvalidValueError("a notebook watcher must be a function that takes a Finding")
+        self._watcher = watcher
 
     def record(self, finding: Finding) -> Finding:
         """Keep a finding, replacing any earlier one about the same subject.
@@ -145,6 +164,8 @@ class Notebook:
                 imported=False,
             )
         self._findings[finding.subject] = finding
+        if self._watcher is not None:
+            self._watcher(finding)
         return finding
 
     # --- saving and loading ---------------------------------------------------------------

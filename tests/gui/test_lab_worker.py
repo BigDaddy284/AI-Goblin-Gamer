@@ -10,14 +10,27 @@ import pytest
 from PySide6.QtCore import QObject, Slot
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
-from scroller_game import HEALTH, LEVEL, LIVES, NO_DAMAGE, Scroller, connected, gated, lab_notebook
+from scroller_game import (
+    GAME,
+    HEALTH,
+    LEVEL,
+    LIVES,
+    NO_DAMAGE,
+    Scroller,
+    connected,
+    finding,
+    gated,
+    lab_notebook,
+)
 
 from ai_goblin_gamer.challenges import CountedRun, play_counted_run
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player import PlayerAI
+from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
 from ai_goblin_gamer.ui.vision import NOMINAL_FPS, Vision
+from ai_goblin_gamer.understanding import Confidence, Notebook
 
 pytestmark = pytest.mark.gui
 
@@ -32,12 +45,14 @@ class Heard(QObject):
         self.frames: list[tuple[int, int, bool]] = []
         self.visions: list[Vision] = []
         self.told: list[str] = []  # "vision" and "frame", in the order they were heard
+        self.console: list[str] = []
         self.lines: list[str] = []
         self.ends: list[str] = []
         self.results: list[object] = []
         self.threads: set[threading.Thread] = set()
         job.frame.connect(self.frame)
         job.vision.connect(self.vision)
+        job.console.connect(self.console.append)
         job.line.connect(self.line)
         job.finished.connect(self.finished)
         job.stopped.connect(self.stopped)
@@ -295,3 +310,87 @@ def test_what_the_lab_sees_is_sent_before_each_screen(qapp: QApplication) -> Non
     speeds = [v.speed for v in heard.visions[1:]]
     assert speeds == pytest.approx([1000 / NOMINAL_FPS] * 5)  # a frame a millisecond
     assert heard.visions[-1].badge == f"{round(1000 / NOMINAL_FPS)}x speed"
+
+
+@pytest.mark.parametrize("ending", ["finishes", "is stopped", "fails"])
+def test_the_console_logs_what_the_lab_records_until_the_job_ends(
+    qapp: QApplication, ending: str
+) -> None:
+    """T-613a: each finding recorded once the lab looks at its notebook, then nobody."""
+    worker = LabWorker(update_ms=0)
+    game = gated(at_step=2)
+    book = Notebook(GAME)
+    before = finding("a", "found before the job looked", Confidence.MEDIUM, {})
+    during = finding("b", "found while it works", Confidence.HIGH, {})
+
+    def work(watch: Watch, _say: Say) -> None:
+        book.record(before)  # not yet looked at: not logged
+        watch.look(book)
+        watch.look(book)  # looking again doesn't log twice
+        book.record(during)
+        game.watch_frames(watch.frames)
+        try:
+            game.arm()
+            for _ in range(5):
+                game.advance_frames(1)
+        finally:
+            game.watch_frames(None)
+        if ending == "fails":
+            raise GoblinError("broke")
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    assert game.held_up.wait(WAIT_S)
+    if ending == "is stopped":
+        worker.stop()
+    game.go.set()
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends[0].split(":")[0] == {"finishes": "finished", "is stopped": "stopped"}.get(
+        ending, "failed"
+    )
+    assert heard.console == [console_line(during)]
+    assert book.watcher is None  # the job has ended: it watches no more
+    book.record(finding("c", "found after", Confidence.MEDIUM, {}))
+    qapp.processEvents()
+    assert heard.console == [console_line(during)]
+
+
+def test_a_new_notebook_is_watched_instead(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    first, second = Notebook(GAME), Notebook(GAME)
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(first)
+        watch.look(second)
+        first.record(finding("a", "old book", Confidence.MEDIUM, {}))
+        second.record(finding("b", "new book", Confidence.MEDIUM, {}))
+        assert first.watcher is None
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    assert [line.split(" (")[0] for line in heard.console] == ["new book"]
+
+
+def test_ending_leaves_someone_elses_watcher_alone(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    book = Notebook(GAME)
+    theirs: list[object] = []
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(book)
+        book.watch(theirs.append)  # someone else watches it now
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert book.watcher is not None  # still theirs
+    book.record(finding("a", "after", Confidence.MEDIUM, {}))
+    assert len(theirs) == 1
+    assert heard.console == []

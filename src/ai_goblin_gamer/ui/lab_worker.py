@@ -19,9 +19,10 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.memory_grid import MemoryWatch
 from ai_goblin_gamer.ui.vision import Readout, SpeedGauge, Vision, read_values, readouts
-from ai_goblin_gamer.understanding import Notebook
+from ai_goblin_gamer.understanding import Finding, Notebook
 
 UPDATE_MS = 50
 
@@ -58,14 +59,28 @@ class Watch:
         self._readouts: tuple[Readout, ...] = ()
         self._gauge = SpeedGauge()
         self._memory = MemoryWatch(adapter)
+        self._notebook: Notebook | None = None  # the lab's notebook, watched for the console
 
     @property
     def readouts(self) -> tuple[Readout, ...]:
         return self._readouts
 
     def look(self, notebook: Notebook) -> None:
-        """Read out the values ``notebook`` names from now on (AI vision)."""
+        """Read out the values ``notebook`` names from now on (AI vision), and log each finding
+        recorded in it from now on to the console (until the job ends)."""
         self._readouts = readouts(notebook)
+        self.release()  # one notebook at a time: the newest the lab has
+        notebook.watch(self._recorded)
+        self._notebook = notebook
+
+    def release(self) -> None:
+        """Stop watching the lab's notebook (the worker does this when the job ends)."""
+        if self._notebook is not None and self._notebook.watcher == self._recorded:
+            self._notebook.watch(None)
+        self._notebook = None
+
+    def _recorded(self, finding: Finding) -> None:
+        self._job.console.emit(console_line(finding))
 
     def __call__(self, record: FrameRecord) -> None:
         self._seen(record.frame.number, 1)
@@ -95,6 +110,7 @@ class LabJob(QObject):
 
     frame = Signal(int, int, object)  # frames watched, the game's frame (-1 at the end), screen
     vision = Signal(object)  # a Vision, sent just before each screen update
+    console = Signal(str)  # a finding the lab has just recorded, as a console line
     rules = Signal(object)  # the challenge's checklist (RuleLines), sent after each lab step
     line = Signal(str)
     finished = Signal(object)  # what the job returned
@@ -171,7 +187,10 @@ class LabWorker(QObject):
     def _work(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> None:
         watch = Watch(job, adapter, self._stop, self.update_ms, self.clock)
         try:
-            result = work(watch, job.line.emit)
+            try:
+                result = work(watch, job.line.emit)
+            finally:
+                watch.release()  # however it ends, before anyone hears that it has
         except LabStoppedError:
             self._ended.emit(job, "stopped", None)
         except Exception as error:  # shown in the window, never hidden

@@ -334,3 +334,81 @@ def test_a_refused_import_leaves_the_notebook_fresh(tmp_path: Path) -> None:
     with pytest.raises(StorageError):
         notebook.import_file(path)
     assert notebook.started_empty
+
+
+# --- the watcher (T-613a) ----------------------------------------------------------------------
+
+
+def test_a_watcher_is_told_each_finding_as_it_is_kept() -> None:
+    book = Notebook(GAME)
+    told: list[Finding] = []
+    book.watch(told.append)
+    assert book.watcher is not None
+    first = book.record(simple("a"))
+    second = book.record(simple("b"))
+    newer = book.record(simple("a", "goes up"))  # replacing is told too
+    assert told == [first, second, newer]
+    assert [f.subject for f in book] == ["a", "b"]  # watching changes nothing kept
+    assert book.get("a") == newer
+
+
+def test_a_watcher_is_told_the_merged_finding(tmp_path: Path) -> None:
+    source = Notebook(GAME)
+    source.record(rich())
+    path = tmp_path / "export.json"
+    source.export(path)
+    target = Notebook(GAME)
+    told: list[Finding] = []
+    target.watch(told.append)
+    target.import_file(path)  # importing records nothing new: nobody is told
+    assert told == []
+    seen = Finding(
+        rich().subject,
+        rich().claim,
+        Confidence.MEDIUM,
+        (Evidence(EvidenceKind.MEMORY_CHANGE, "saw it myself"),),
+    )
+    merged = target.record(seen)
+    assert told == [merged]
+    assert not merged.imported
+
+
+def test_loading_tells_nobody(store: GameStore) -> None:
+    book = Notebook(GAME)
+    book.record(simple("a"))
+    book.save(store)
+    loaded = Notebook.load(store)
+    assert loaded.watcher is None  # a loaded notebook starts unwatched
+
+
+def test_one_watcher_at_a_time_and_none_stops() -> None:
+    book = Notebook(GAME)
+    old: list[Finding] = []
+    new: list[Finding] = []
+    book.watch(old.append)
+    book.watch(new.append)
+    book.record(simple("a"))
+    assert (len(old), len(new)) == (0, 1)
+    book.watch(None)
+    assert book.watcher is None
+    book.record(simple("b"))
+    assert len(new) == 1
+
+
+def test_a_watchers_error_reaches_the_recorder_after_the_finding_is_kept() -> None:
+    book = Notebook(GAME)
+
+    def broken(_finding: Finding) -> None:
+        raise RuntimeError("watcher broke")
+
+    book.watch(broken)
+    with pytest.raises(RuntimeError, match="watcher broke"):
+        book.record(simple("a"))
+    assert book.get("a") == simple("a")
+
+
+def test_a_watcher_must_be_a_function() -> None:
+    book = Notebook(GAME)
+    with pytest.raises(InvalidValueError):
+        book.watch("everything")  # type: ignore[arg-type]
+    assert book.watcher is None

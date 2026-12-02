@@ -128,6 +128,9 @@ def test_stopped_and_failed_say_where(lab: tuple[LabView, ByHand, Clock]) -> Non
     view, worker, clock = lab
     assert view.start()
     said(view, 2)
+    assert view.running is not None
+    view.running.console.emit("RAM 0x0010 goes up (medium, 1 piece of evidence)")
+    assert view.console.lines() == ("RAM 0x0010 goes up (medium, 1 piece of evidence)",)
     clock.now += 30
     assert view.running is not None
     view.running.stopped.emit()
@@ -138,6 +141,7 @@ def test_stopped_and_failed_say_where(lab: tuple[LabView, ByHand, Clock]) -> Non
     assert view.start()  # a new start: the step and clock start again
     assert view.step_label.text() == step_label(0)
     assert view.clock_label.text() == "00:00"
+    assert view.console.lines() == ()  # a new start: a clean console (T-613a)
     clock.now += 10
     view.tick()
     assert view.clock_label.text() == "00:10"  # running again, not standing at the last end

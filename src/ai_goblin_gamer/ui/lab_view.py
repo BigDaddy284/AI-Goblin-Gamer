@@ -38,6 +38,7 @@ from ai_goblin_gamer.player.demonstration import (
     demonstrate,
 )
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, STOP
+from ai_goblin_gamer.ui.console_view import LabConsole
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.memory_grid_view import MemoryGridView
 from ai_goblin_gamer.ui.session_view import (
@@ -130,6 +131,7 @@ class LabView(QWidget):
         self.steps.setWordWrap(True)
         self.screen_label = screen if screen is not None else QLabel()
         self.memory = MemoryGridView()  # the game's memory, the named values picked out
+        self.console = LabConsole()  # what the lab records, as it records it
         self._build_session()
 
         buttons = QHBoxLayout()
@@ -145,6 +147,12 @@ class LabView(QWidget):
         session.addWidget(self.step_label, stretch=1)
         session.addWidget(self.clock_label)
         layout.addLayout(session)
+        layout.addWidget(self._panels(), stretch=1)
+        if screen is None:
+            layout.addWidget(self.screen_label)
+
+    def _panels(self) -> QSplitter:
+        """The steps over the console on the left; the rules over the memory on the right."""
         right = QWidget()
         column = QVBoxLayout(right)
         column.setContentsMargins(0, 0, 0, 0)
@@ -153,13 +161,15 @@ class LabView(QWidget):
         column.addWidget(self.memory, stretch=3)
         side = QSplitter(Qt.Orientation.Horizontal)
         side.setObjectName("labSide")
-        side.addWidget(self.steps)
+        left = QSplitter(Qt.Orientation.Vertical)
+        left.setObjectName("labLeft")
+        left.addWidget(self.steps)
+        left.addWidget(self.console)
+        side.addWidget(left)
         side.addWidget(right)
         side.setStretchFactor(0, 3)
         side.setStretchFactor(1, 2)
-        layout.addWidget(side, stretch=1)
-        if screen is None:
-            layout.addWidget(self.screen_label)
+        return side
 
     def _build_session(self) -> None:
         """The step label, the session clock and the rules checklist (DESIGN.md §6.1)."""
@@ -232,6 +242,7 @@ class LabView(QWidget):
         self.frames = 0
         self.vision = None
         self.steps.clear()
+        self.console.clear()
         self.started_at, self.ended_at = self.clock(), None
         self.step_label.setText(step_label(0))
         self._show_rules(rule_lines(CHALLENGE, None))
@@ -249,6 +260,7 @@ class LabView(QWidget):
         running.frame.connect(self._on_frame)
         running.line.connect(self._on_step)
         running.rules.connect(self._on_rules)
+        running.console.connect(self.console.add)
         running.finished.connect(self._on_finished)
         running.stopped.connect(self._on_stopped)
         running.failed.connect(self._on_failed)

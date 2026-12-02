@@ -112,9 +112,12 @@ def assemble(dist: Path, out: Path, *, version: str = __version__, source: Path 
 
 def _zip(folder: Path, archive: Path) -> None:
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
-        for path in sorted(folder.rglob("*")):
-            if path.is_file():
-                zipped.write(path, path.relative_to(folder.parent).as_posix())
+        # Named as they are in the zip, and sorted by that name: the same order on every system.
+        files = {
+            p.relative_to(folder.parent).as_posix(): p for p in folder.rglob("*") if p.is_file()
+        }
+        for name in sorted(files):
+            zipped.write(files[name], name)
 
 
 def _check_zip(archive: Path, expected: set[str]) -> None:

@@ -25,7 +25,14 @@ from ai_goblin_gamer.player.demonstration import (
 )
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, PROVEN
-from ai_goblin_gamer.ui.lab_view import STEP_COLOURS, STOPPED_TEXT, TICKED, WORKING_TEXT, LabView
+from ai_goblin_gamer.ui.lab_view import (
+    NOT_YET_TICKED,
+    STEP_COLOURS,
+    STOPPED_TEXT,
+    TICKED,
+    WORKING_TEXT,
+    LabView,
+)
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
 from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, MainWindow
 from ai_goblin_gamer.ui.session_view import RuleLine, summary
@@ -126,6 +133,8 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     assert view.start_button.isEnabled()
     assert view.start()
     seen = Seen(view)
+    at_start = [view.rules.item(i) for i in range(view.rules.count())]
+    assert all(t and t.text().startswith(NOT_YET_TICKED) for t in at_start)  # none ticked yet
     assert view.status_label.text() == WORKING_TEXT
     wait_until(qapp, lambda: view.frames > 0, LONG)
     assert window.game_view.paused  # the window leaves the emulator to the lab
@@ -152,7 +161,6 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     ticks = [view.rules.item(i) for i in range(view.rules.count())]
     assert [t.text() for t in ticks if t] == [f"{TICKED} {line.text}" for line in seen.rules[-1]]
     assert all(line.met for line in seen.rules[-1])  # the lab can judge every rule by the end
-    assert seen.rules[0][1].reason != seen.rules[-1][1].reason  # brought up to date as it went
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)

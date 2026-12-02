@@ -67,10 +67,13 @@ class GameView(QWidget):
         self,
         adapter_factory: Callable[[], EmulatorAdapter] | None = None,
         on_status: Callable[[str], None] | None = None,
+        on_connection: Callable[[EmulatorAdapter | None], None] | None = None,
     ) -> None:
         super().__init__()
         self._factory = adapter_factory
         self._on_status = on_status or (lambda _message: None)
+        # Told the adapter once connected, and None once the connection has gone.
+        self._on_connection = on_connection or (lambda _adapter: None)
         self.adapter: EmulatorAdapter | None = None
         self.waiting: EmulatorAdapter | None = None
         self.last_image: QImage | None = None
@@ -166,6 +169,7 @@ class GameView(QWidget):
         self.connect_button.setEnabled(False)
         self.disconnect_button.setEnabled(True)
         self._on_status(f"Connected to {game.system} game")
+        self._on_connection(adapter)
         self.refresh()
         if self.adapter is not None and caps.supports(Capability.SCREEN):
             self.timer.start()
@@ -225,6 +229,7 @@ class GameView(QWidget):
     def _release(self) -> None:
         self.timer.stop()
         self.wait_timer.stop()
+        was = self.adapter
         for adapter in (self.adapter, self.waiting):
             if adapter is None:
                 continue
@@ -234,6 +239,8 @@ class GameView(QWidget):
                 adapter.close()
         self.adapter = None
         self.waiting = None
+        if was is not None:
+            self._on_connection(None)
 
     def _show_disconnected(self, message: str) -> None:
         self.last_image = None

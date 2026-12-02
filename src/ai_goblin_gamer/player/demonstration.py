@@ -84,6 +84,7 @@ class Demonstration:
     notebook: Notebook | None = None
     run: CountedRun | None = None  # the counted run, if one was played
     cheated: CountedRun | None = None  # the same inputs with a cheat on
+    cheat: Cheat | None = None  # the cheat it made and tested, if it got that far
 
     @property
     def complete(self) -> bool:
@@ -177,7 +178,7 @@ def demonstrate(
         if adapter.is_connected:
             with contextlib.suppress(GoblinError):
                 adapter.set_buttons(())
-    return Demonstration(tuple(state.steps), state.notebook, state.run, state.cheated)
+    return Demonstration(tuple(state.steps), state.notebook, state.run, state.cheated, state.cheat)
 
 
 def _connect(state: _Run) -> bool:
@@ -242,6 +243,7 @@ def _reach(state: _Run) -> bool:
     assert book is not None
     assert engine is not None
     reach = reach_further(adapter, engine, book, frames=plan.reach_frames)
+    state.cheat = reach.cheat  # made and tested, whether or not it reached anywhere new
     lines = [f"{reach.outcome.value}"]
     if reach.cheat is not None:
         lines.append(f"cheat: {reach.cheat.description} ({reach.cheat.status.value})")
@@ -249,7 +251,6 @@ def _reach(state: _Run) -> bool:
         lines.append(f"{value} reached {now}; before, the highest seen was {was}")
     if reach.outcome is not ReachOutcome.REACHED_NEW:
         return state.add(StepOutcome.NOT_DONE, *lines)
-    state.cheat = reach.cheat
     rejudge_end_of_level(book, reach.recordings, with_cheats=True)
     recheck_further(adapter, book, frames=plan.reach_frames)
     lines.append("what that showed, checked again with a long play and no cheats:")

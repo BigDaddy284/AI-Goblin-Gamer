@@ -1,0 +1,296 @@
+"""The lab at work in the window (T-607b), on the practice game."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QApplication
+from qt_wait import WAIT_S, wait_until
+from scroller_game import gated
+
+from ai_goblin_gamer.challenges import load_counted_runs
+from ai_goblin_gamer.cheats import load_cheats
+from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.player.demonstration import (
+    TITLES,
+    Demonstration,
+    DemoSettings,
+    DemoStep,
+    StepOutcome,
+)
+from ai_goblin_gamer.storage import GameStore
+from ai_goblin_gamer.ui.attempt_view import NOT_YET, PROVEN
+from ai_goblin_gamer.ui.lab_view import STEP_COLOURS, STOPPED_TEXT, WORKING_TEXT, LabView, summary
+from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
+from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, MainWindow
+from ai_goblin_gamer.understanding import Finding, Notebook
+from practice_adapter import PracticeAdapter
+
+pytestmark = pytest.mark.gui
+
+LONG = 240.0  # a whole demonstration on the practice game takes some seconds
+SHORT = DemoSettings(
+    explore_frames=60, limit_frames=20, reach_frames=60, attempt_frames=60, tries=1
+)
+
+
+class Lab:
+    """A window on the practice game, keeping what it learns in ``folder``."""
+
+    def __init__(self, folder: Path | None, seed: int = 13) -> None:
+        self.game = PracticeAdapter(seed)
+        self.window = MainWindow(adapter_factory=lambda: self.game, store_folder=folder)
+        self.window.show()  # frames reach the window at most every 50 ms, as in the app
+
+    def run(self, qapp: QApplication) -> None:
+        lab = self.window.lab_view
+        assert lab.start()
+        wait_until(qapp, lambda: not lab.busy, LONG)
+
+    def close(self) -> None:
+        self.window.close()
+
+
+@pytest.fixture
+def labs() -> Iterator[list[Lab]]:
+    made: list[Lab] = []
+    yield made
+    for lab in made:
+        lab.close()
+
+
+def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
+    qapp: QApplication, labs: list[Lab], tmp_path: Path
+) -> None:
+    first = Lab(tmp_path)
+    labs.append(first)
+    window, game, view = first.window, first.game, first.window.lab_view
+    assert view.ready_label.text() == NOT_YET + NEED_CONNECTION
+    window.game_view.connect_emulator()
+    assert window.notebook is None  # nothing kept yet for this game
+    assert view.start_button.isEnabled()
+    assert view.start()
+    assert view.status_label.text() == WORKING_TEXT
+    wait_until(qapp, lambda: view.frames > 0, LONG)
+    assert window.game_view.paused  # the window leaves the emulator to the lab
+    assert not window.game_view.disconnect_button.isEnabled()
+    assert not window.attempt_view.start_button.isEnabled()
+    assert not window.runs_view.replay_button.isEnabled()
+    wait_until(qapp, lambda: not view.busy, LONG)
+
+    result = view.result
+    assert result is not None
+    assert result.complete, result.report()
+    assert view.step_texts() == tuple(step.text() for step in result.steps)  # all said
+    assert view.status_label.text() == summary(result) == f"Finished: all {len(TITLES)} steps done."
+    assert view.frames > 1000
+    assert view.frames_label.text().startswith(f"Frames the lab has played: {view.frames}")
+    green = QColor(STEP_COLOURS[StepOutcome.DONE])
+    for i in range(view.steps.count()):
+        item = view.steps.item(i)
+        assert item is not None
+        assert item.foreground().color() == green
+    handed_over(window, result)
+    kept(window, result)
+    left_clean(window, game)
+
+    assert result.notebook is not None
+    before = {f.subject: f for f in result.notebook}
+    window.game_view.disconnect_emulator()
+    assert window.notebook is None
+    assert window.store is None
+    assert window.cheats == ()
+    assert window.engine is None
+
+    reconnected(qapp, labs, tmp_path, result, before)
+
+
+def reconnected(
+    qapp: QApplication,
+    labs: list[Lab],
+    folder: Path,
+    result: Demonstration,
+    before: dict[str, Finding],
+) -> None:
+    """The next connection to the same game shows what was kept, and the lab updates it."""
+    assert result.notebook is not None
+    second = Lab(folder)
+    labs.append(second)
+    second.window.game_view.connect_emulator()
+    known = second.window.notebook
+    assert known is not None
+    assert len(known) == len(result.notebook)
+    assert second.window.cheats == (result.cheat,)
+    assert len(second.window.runs_view.rows()) == 2
+    second.window.lab_view.settings = SHORT
+    second.run(qapp)
+    assert second.window.notebook is known  # the same notebook, brought up to date
+    newer = second.window.lab_view.result
+    assert newer is not None
+    assert newer.notebook is not None
+    assert all(known.get(f.subject) == f for f in newer.notebook)  # the newer finding stands
+    untouched = set(before) - {f.subject for f in newer.notebook}
+    assert untouched  # the short run didn't look at everything
+    assert all(known.get(subject) == before[subject] for subject in untouched)  # still known
+
+
+def handed_over(window: MainWindow, result: Demonstration) -> None:
+    """What the lab learned is on every tab."""
+    assert window.notebook is result.notebook
+    assert result.notebook is not None
+    assert window.notebook_view.rows()
+    assert window.map_view.groups()
+    assert window.challenge_builder.options is not None
+    assert result.cheat is not None
+    assert window.cheats == (result.cheat,)
+    assert list(window.cheats_view.switches) == [result.cheat.id]
+    assert [row[2] for row in window.runs_view.rows()] == [PROVEN, "Failed"]
+
+
+def kept(window: MainWindow, result: Demonstration) -> None:
+    """With a store, the notebook, the cheat and both counted runs are kept for the game."""
+    assert result.notebook is not None
+    store = window.store
+    assert store is not None
+    assert len(Notebook.load(store)) == len(result.notebook)
+    assert load_cheats(store) == (result.cheat,)
+    assert [r.inputs for r in load_counted_runs(store).values()] == [
+        result.run.inputs if result.run else None,
+        result.cheated.inputs if result.cheated else None,
+    ]
+
+
+def left_clean(window: MainWindow, game: PracticeAdapter) -> None:
+    """Nothing left on, held or watching; the window is back."""
+    engine = window.engine
+    assert engine is not None
+    assert not engine.any_on
+    assert game.frame_hooks == ()
+    assert game.frame_watcher is None
+    assert game._held == ()
+    assert not window.cheats_banner.isVisible()
+    assert not window.game_view.paused
+    assert window.attempt_view.ready_label.text() == NOT_YET + "set a challenge first"
+
+
+def test_stop_part_way_leaves_nothing_on_and_hands_nothing_over(
+    qapp: QApplication, labs: list[Lab], tmp_path: Path
+) -> None:
+    lab = Lab(tmp_path)
+    labs.append(lab)
+    window, game, view = lab.window, lab.game, lab.window.lab_view
+    window.game_view.connect_emulator()
+    view.start()
+    wait_until(qapp, lambda: view.frames > 200, LONG)
+    view.stop()
+    assert view.status_label.text() == "Stopping at the next frame."
+    wait_until(qapp, lambda: not view.busy, LONG)
+    assert view.status_label.text() == STOPPED_TEXT
+    assert view.result is None
+    assert game.frame_hooks == ()  # no cheat on
+    assert game._held == ()  # no button held
+    assert game.frame_watcher is None
+    assert window.notebook is None  # nothing handed over
+    store = window.store
+    assert store is not None
+    assert len(Notebook.load(store)) == 0  # nor kept
+    assert load_cheats(store) == ()
+    assert view.start_button.isEnabled()  # and it can start again
+
+
+def test_without_a_folder_nothing_is_kept(qapp: QApplication, labs: list[Lab]) -> None:
+    lab = Lab(None)
+    labs.append(lab)
+    lab.window.game_view.connect_emulator()
+    assert lab.window.store is None
+    lab.window.lab_view.settings = SHORT
+    lab.run(qapp)
+    result = lab.window.lab_view.result
+    assert result is not None
+    assert lab.window.notebook is result.notebook
+    assert lab.window.runs_view.message.text().startswith("Runs are kept once")
+    # However far it got, the summary names the first step that wasn't done, in its colour.
+    assert lab.window.lab_view.status_label.text() == summary(result)
+    for step in result.steps:
+        item = lab.window.lab_view.steps.item(step.number - 1)
+        assert item is not None
+        assert item.foreground().color() == QColor(STEP_COLOURS[step.outcome])
+
+
+def test_one_lab_job_at_a_time(qapp: QApplication) -> None:
+    worker = LabWorker()
+    view = LabView(worker)
+    assert view.ready_label.text() == NOT_YET + "connect to the emulator first"
+    game = PracticeAdapter(13)
+    game.connect()
+    view.set_ready(game)
+    assert view.start_button.isEnabled()
+    held = gated(at_step=1)
+    held.arm()
+    other = LabJob()  # an attempt or a replay, holding the emulator
+    worker.start(other, held, lambda _watch, _say: held.advance_frames(1))
+    assert held.held_up.wait(WAIT_S)
+    assert not view.start_button.isEnabled()
+    assert not view.start()
+    held.go.set()
+    wait_until(qapp, lambda: not worker.busy)
+    assert view.start_button.isEnabled()
+    view.set_ready(None, NEED_CONNECTION)
+    assert not view.start_button.isEnabled()
+    assert view.ready_label.text() == NOT_YET + NEED_CONNECTION
+
+
+def test_a_store_that_cant_be_read_is_said_and_the_window_carries_on(
+    qapp: QApplication, labs: list[Lab], tmp_path: Path
+) -> None:
+    game = PracticeAdapter(13)
+    game.connect()
+    with GameStore(tmp_path, game.game_id()) as store:
+        store.put("finding", "broken", {"subject": "broken"})
+    game.disconnect()
+    lab = Lab(tmp_path)
+    labs.append(lab)
+    lab.window.game_view.connect_emulator()
+    assert (
+        lab.window.statusBar()
+        .currentMessage()
+        .startswith("What was kept for this game can't be read: ")
+    )
+    assert lab.window.notebook is None
+    assert lab.window.lab_view.start_button.isEnabled()
+
+
+def test_the_summary_names_the_first_step_not_done() -> None:
+
+    done = DemoStep(1, TITLES[0], StepOutcome.DONE, ())
+    stuck = DemoStep(2, TITLES[1], StepOutcome.NOT_DONE, ("lives: not found",))
+    skipped = DemoStep(3, TITLES[2], StepOutcome.SKIPPED, ())
+    assert summary(Demonstration((done, stuck, skipped))) == (
+        f"Finished: step 2 ({TITLES[1]}) wasn't done."
+    )
+    assert summary(Demonstration((done,))) == "Finished."
+
+
+def test_invalid_input_refused(qapp: QApplication) -> None:
+    for kwargs in (
+        {"screen": "label"},
+        {"on_result": "call me"},
+        {"settings": "short"},
+    ):
+        with pytest.raises(InvalidValueError):
+            LabView(**kwargs)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        LabView("worker")  # type: ignore[arg-type]
+    view = LabView()
+    with pytest.raises(InvalidValueError):
+        view.set_ready("game")  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        view.set_ready(None, "")
+    assert not view.start()
+    view.stop()  # nothing running: nothing happens
+    assert view.status_label.text() == ""
+    with pytest.raises(InvalidValueError):
+        MainWindow(store_folder="notebooks")  # type: ignore[arg-type]

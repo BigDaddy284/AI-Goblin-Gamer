@@ -327,6 +327,10 @@ def test_start_is_offered_only_when_the_lab_is_ready(
     assert view.ready_label.text() == NOT_YET + NEED_CONNECTION
     lab_window.game_view.connect_emulator()
     assert view.ready_label.text() == NOT_YET + NEED_NOTEBOOK
+    connected_engine = lab_window.engine  # connecting attaches the connection's own (T-607b)
+    assert connected_engine is not None
+    assert connected_engine.serves(scroller)
+    lab_window.attach_engine(None)
     notebook = lab_notebook(scroller)
     lab_window.show_notebook(notebook)
     assert view.ready_label.text() == NOT_YET + NEED_ENGINE

@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QLabel, QMainWindow, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.challenges import Challenge
-from ai_goblin_gamer.cheats import Cheat, CheatEngine
-from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.challenges import Challenge, save_counted_run
+from ai_goblin_gamer.cheats import Cheat, CheatEngine, load_cheats, save_cheats
+from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.player.demonstration import Demonstration, DemoSettings
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import AttemptJob, AttemptView
 from ai_goblin_gamer.ui.challenge_builder import ChallengeBuilder
 from ai_goblin_gamer.ui.cheats_view import CheatsView
 from ai_goblin_gamer.ui.game_view import GameView
+from ai_goblin_gamer.ui.lab_view import LabView
 from ai_goblin_gamer.ui.lab_worker import LabWorker
 from ai_goblin_gamer.ui.map_view import MapView
 from ai_goblin_gamer.ui.notebook_view import NotebookView
@@ -61,8 +64,19 @@ def _placeholder(text: str) -> QWidget:
 class MainWindow(QMainWindow):
     """The app's main window. Shows what the lab does; never offers game controls."""
 
-    def __init__(self, adapter_factory: Callable[[], EmulatorAdapter] | None = None) -> None:
+    def __init__(
+        self,
+        adapter_factory: Callable[[], EmulatorAdapter] | None = None,
+        store_folder: Path | None = None,
+        demo_settings: DemoSettings | None = None,
+    ) -> None:
+        """``store_folder``: where each game's notebook, cheats and runs are kept (None: not
+        kept). ``demo_settings``: how long the lab's demonstration plays (None: its defaults).
+        """
         super().__init__()
+        if store_folder is not None and not isinstance(store_folder, Path):
+            raise InvalidValueError(f"expected a folder Path or None, got {store_folder!r}")
+        self.store_folder = store_folder
         self.setWindowTitle(WINDOW_TITLE)
         self.resize(1100, 720)
         self._built = False  # the Game tab reports its status while it is being made
@@ -77,7 +91,9 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.tabs.setObjectName("mainTabs")
-        self.game_view = GameView(adapter_factory, on_status=self._game_status)
+        self.game_view = GameView(
+            adapter_factory, on_status=self._game_status, on_connection=self._connection
+        )
         self.map_view = MapView()
         self.cheats_view = CheatsView()
         self.challenge_builder = ChallengeBuilder(on_set=lambda _challenge: self.refresh_attempt())
@@ -86,26 +102,19 @@ class MainWindow(QMainWindow):
         self.worker.busy_changed.connect(self._lab_busy)
         self.attempt_view = AttemptView(worker=self.worker)
         self.runs_view = RunsView(worker=self.worker)
+        self.lab_view = LabView(
+            self.worker,
+            screen=self.game_view.screen_label,
+            on_result=self._lab_result,
+            settings=demo_settings,
+        )
+        self.lab_view.set_ready(None, NEED_CONNECTION)
         self.notebook_view = NotebookView()
         self.engine: CheatEngine | None = None
         self.notebook: Notebook | None = None
         self.store: GameStore | None = None
-        playing = QSplitter(Qt.Orientation.Vertical)
-        playing.addWidget(self.attempt_view)
-        playing.addWidget(self.runs_view)
-        challenges = QSplitter(Qt.Orientation.Horizontal)
-        challenges.setObjectName("challengesTab")
-        challenges.addWidget(self.challenge_builder)
-        challenges.addWidget(playing)
-        views: dict[str, QWidget] = {
-            "Game": self.game_view,
-            "Map": self.map_view,
-            "Cheats": self.cheats_view,
-            "Challenges": challenges,
-            "Notebook": self.notebook_view,
-        }
-        for name, text in TABS:
-            self.tabs.addTab(views.get(name) or _placeholder(text), name)
+        self.cheats: tuple[Cheat, ...] = ()  # the cheats shown in the Cheats tab
+        self._build_tabs()
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -116,6 +125,28 @@ class MainWindow(QMainWindow):
         self._built = True
         self.refresh_attempt()
 
+    def _build_tabs(self) -> None:
+        playing = QSplitter(Qt.Orientation.Vertical)
+        playing.addWidget(self.attempt_view)
+        playing.addWidget(self.runs_view)
+        game = QSplitter(Qt.Orientation.Vertical)
+        game.setObjectName("gameTab")
+        game.addWidget(self.game_view)
+        game.addWidget(self.lab_view)
+        challenges = QSplitter(Qt.Orientation.Horizontal)
+        challenges.setObjectName("challengesTab")
+        challenges.addWidget(self.challenge_builder)
+        challenges.addWidget(playing)
+        views: dict[str, QWidget] = {
+            "Game": game,
+            "Map": self.map_view,
+            "Cheats": self.cheats_view,
+            "Challenges": challenges,
+            "Notebook": self.notebook_view,
+        }
+        for name, text in TABS:
+            self.tabs.addTab(views.get(name) or _placeholder(text), name)
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         if self.worker.busy:  # stop the lab first; it is using the connection
             self.worker.stop()
@@ -123,6 +154,7 @@ class MainWindow(QMainWindow):
             self.game_view.paused = False
         if self.game_view.adapter is not None or self.game_view.waiting is not None:
             self.game_view.disconnect_emulator()
+        self._close_store()
         super().closeEvent(event)
 
     def set_cheats_active(self, active: bool) -> None:
@@ -144,7 +176,9 @@ class MainWindow(QMainWindow):
 
     def show_cheats(self, cheats: Iterable[Cheat], notebook: Notebook | None = None) -> None:
         """Show the lab's cheats in the Cheats tab."""
-        self.cheats_view.show_cheats(cheats, notebook)
+        listed = tuple(cheats)
+        self.cheats_view.show_cheats(listed, notebook)
+        self.cheats = listed
 
     def attach_engine(self, engine: CheatEngine | None) -> None:
         """Cheats are switched through this engine, and the banner shows whenever any are on.
@@ -191,6 +225,76 @@ class MainWindow(QMainWindow):
             return
         self.runs_view.set_ready(None, reason)
         self.attempt_view.set_ready(None, reason)
+
+    # --- the connected game ---------------------------------------------------------------
+
+    def _connection(self, adapter: EmulatorAdapter | None) -> None:
+        """A game connected (or gone): open what is kept for it, and its cheats engine."""
+        if adapter is None:
+            self.lab_view.set_ready(None, NEED_CONNECTION)
+            self.attach_engine(None)
+            self._close_store()
+            self.show_notebook(None)
+            self.show_cheats(())
+            return
+        if self.store_folder is not None:
+            self._open_store(adapter)
+        writes = adapter.capabilities.supports(Capability.WRITE_MEMORY)
+        self.attach_engine(CheatEngine(adapter) if writes else None)
+        self.lab_view.set_ready(adapter)
+
+    def _open_store(self, adapter: EmulatorAdapter) -> None:
+        assert self.store_folder is not None
+        try:
+            store = GameStore(self.store_folder, adapter.game_id())
+        except GoblinError as error:
+            self.statusBar().showMessage(f"What the lab knows can't be kept: {error}")
+            return
+        try:
+            loaded = Notebook.load(store)
+            kept = loaded if len(loaded) else None  # nothing kept yet: nothing learned yet
+            cheats = load_cheats(store)
+        except GoblinError as error:
+            self.statusBar().showMessage(f"What was kept for this game can't be read: {error}")
+            kept, cheats = None, ()
+        self.attach_store(store)
+        self.show_notebook(kept)
+        self.show_cheats(cheats, kept)
+
+    def _close_store(self) -> None:
+        store = self.store
+        self.attach_store(None)
+        if store is not None:
+            store.close()
+
+    def _lab_result(self, result: Demonstration) -> None:
+        """What the lab's demonstration learned joins what the window shows, and is kept."""
+        learned = result.notebook
+        if learned is None:
+            return
+        notebook = self.notebook
+        if notebook is None or notebook.game != learned.game:
+            notebook = learned
+        else:
+            for finding in learned:  # its newer findings stand; the rest are kept
+                notebook.record(finding)
+        cheats = {c.id: c for c in self.cheats}
+        if result.cheat is not None:
+            cheats[result.cheat.id] = result.cheat
+        self.show_notebook(notebook)
+        self.show_cheats(cheats.values(), notebook)
+        store = self.store
+        if store is None:
+            return
+        try:
+            notebook.save(store)
+            save_cheats(store, self.cheats)
+            for run in (result.run, result.cheated):
+                if run is not None:
+                    save_counted_run(store, run)
+        except GoblinError as error:
+            self.statusBar().showMessage(f"What the lab learned couldn't be kept: {error}")
+        self.runs_view.show_runs(store)
 
     def _game_status(self, message: str) -> None:
         self.statusBar().showMessage(message)

@@ -6,6 +6,7 @@ It speaks the real protocol over a real loopback socket, so the real BizHawkAdap
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import socket
 import threading
 import time
@@ -15,7 +16,7 @@ from png_encode import encode_png
 
 from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
-GREETING = "HELLO goblin-bridge 3"
+GREETING = "HELLO goblin-bridge 4"
 
 
 @dataclass
@@ -34,6 +35,8 @@ class Behaviour:
     raw_greeting: bytes | None = None
     caps: str | None = None
     read_reply: str | None = None  # replace every READ reply with this text
+    hash_reply: str | None = None  # replace every HASH reply with this text
+    unhashable: set[str] = field(default_factory=set)  # domains whose HASH is an error
     binary_prefixed: bool = True  # length-prefix the screenshot bytes
     screenshot: bytes | None = None  # send these bytes instead of the real screenshot
     hang_up_mid_screenshot: bool = False
@@ -205,6 +208,19 @@ class FakeBridge:
         data = self._domain(bytes.fromhex(args[0]).decode())
         address, length = int(args[1]), int(args[2])
         return data[address : address + length].hex()
+
+    def _cmd_hash(self, args: list[str]) -> str:
+        if self.behaviour.hash_reply is not None:
+            return self.behaviour.hash_reply
+        name = bytes.fromhex(args[0]).decode()
+        if name in self.behaviour.unhashable:
+            raise ValueError(f"no hash for {name}")
+        data = self._domain(name)
+        address, length, piece = int(args[1]), int(args[2]), int(args[3])
+        return ",".join(
+            hashlib.sha256(data[start : min(start + piece, address + length)]).hexdigest().upper()
+            for start in range(address, address + length, piece)
+        )
 
     def _cmd_buttons(self, args: list[str]) -> str:
         names = [bytes.fromhex(h).decode() for h in args[0].split(",")] if args else []

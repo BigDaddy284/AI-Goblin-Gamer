@@ -369,7 +369,7 @@ def test_a_64_kb_domain_is_read_in_one_request(lua_pair: Callable[..., Pair]) ->
     commands = counting_reads(adapter)
     emuhawk.read_sizes.clear()
     assert adapter.read_memory("Big", 0, 0x10000) == content
-    assert commands == ["READ"]
+    assert commands == ["HASH", "READ"]  # T-624b: the hashes first, then all of it once
     assert emuhawk.read_sizes == [4096] * 16
 
 

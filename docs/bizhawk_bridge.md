@@ -37,7 +37,7 @@ The lab sends commands: `<id> <COMMAND> [args...]`, where `id` is a counter. The
 
 | Command | Args | OK payload | Lua used |
 |---|---|---|---|
-| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `3` since T-623d, `2` since T-622a; the lab refuses any other) | `comm.socketServerSend` |
+| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `4` since T-624b, `3` since T-623d, `2` since T-622a; the lab refuses any other) | `comm.socketServerSend` |
 | `CAPS` | – | domains `hex(name):size` comma list; `;`; buttons `hex(name)` comma list; optionally `;` and the domains EmuHawk lists but can't read, `hex(name)` comma list (a domain is offered only if its first and last bytes can be read; some cores list domains that throw when read) | `memory.getmemorydomainlist`, `memory.getmemorydomainsize`, `memory.read_bytes_as_array`, `joypad.get` |
 | `GAME` | – | `<system> <hash>` | `emu.getsystemid`, `gameinfo.getromhash` |
 | `FRAME` | – | frame number | `emu.framecount` |
@@ -45,6 +45,7 @@ The lab sends commands: `<id> <COMMAND> [args...]`, where `id` is a counter. The
 | `BUTTONS` | `hex(name)` comma list (may be empty) | – | stored; applied each frame by `joypad.set` |
 | `SPEED` | percent | – | `client.speedmode` |
 | `READ` | `hex(domain) addr len` (len up to 65536 since protocol 3) | hex bytes | `memory.read_bytes_as_array`, at most 4096 bytes a call |
+| `HASH` | `hex(domain) addr len piece` (protocol 4) | EmuHawk's hash of each `piece`-sized part, comma list | `memory.hash_region` |
 | `WRITE` | `hex(domain) addr hexbytes` | – | `memory.write_bytes_as_array` |
 | `SCREEN` | – | `<w> <h>` then a screenshot message | `comm.socketServerScreenShot` |
 | `SAVE` | – | state id | `memorysavestate.savecorestate` |
@@ -55,6 +56,7 @@ The lab sends commands: `<id> <COMMAND> [args...]`, where `id` is a counter. The
 Notes:
 
 - **Reads** ask for up to 65536 bytes in one `READ` (protocol 3, T-623d); the script reads them from EmuHawk in pieces of at most 4096 bytes, because community bridges report that as a per-call limit, and replies with them joined. A piece that fails is named inside the request. Before T-623d every 4096 bytes was its own round trip, and an NES with tens of kilobytes watched cost dozens per recorded frame. Requests are still sent one at a time: whether `comm.socketServerResponse` keeps a second message that arrived with the first is not known. **[verify T-113]** the per-call limit, and that a reply of 128 KB of hex goes through `comm.socketServerSend` in one piece.
+- **Only what changed is fetched** (T-624b). A whole-domain read first asks `HASH` for the hash of each 4096-byte piece (`memory.hash_region`, EmuHawk's own, SHA-256 in the versions looked at), reads only the pieces whose hash differs from the last whole read of that domain (neighbours in one `READ`), and puts the rest together from what it kept. On the first real NES run every recorded frame transferred all 466 KB as about 1 MB of hex (12 frames a second); a frame now costs one small `HASH` per domain and the pieces that moved. If `memory.hash_region` is missing, throws, or gives an empty hash for a domain, the adapter says so once in the log and reads that domain in full from then on. What it kept is forgotten when the connection ends, and `use_hashes = False` turns it off. A byte that reads differently every time makes its piece read every time. The BizHawk check compares both ways of reading at five moments. **[verify]** on the user's EmuHawk that `memory.hash_region(addr, count, domain)` exists and follows the memory (the check says).
 - **Hash.** `GAME` returns whatever hash BizHawk reports. The adapter picks the algorithm from the digest length (8 hex: crc32, 32: md5, 40: sha1, 64: sha256) and refuses anything else rather than guessing.
 - **Writable domains.** BizHawk's Lua API has no way to ask whether a domain can be written. The adapter treats a domain as writable unless its name contains `ROM` (case-insensitive). That's a rule about emulator domain naming, not about any game, and testing writability by writing would dirty the clean history. **[verify T-117]** on the user's cores. A write to a domain that turns out read-only fails, and it's already logged before the attempt (T-003).
 - **Buttons.** `joypad.get()` is expected to return every button of the attached controllers with its state. The names are taken from its keys. **[verify T-112]** If it returns only pressed buttons, the fallback is `joypad.getimmediate()`.

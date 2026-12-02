@@ -6,6 +6,7 @@ the way EmuHawk's built-in Lua socket does (outgoing messages length-prefixed).
 
 from __future__ import annotations
 
+import hashlib
 import random
 import socket
 import threading
@@ -54,10 +55,15 @@ class MockEmuHawk:
         # Addresses that read differently every time (hardware registers seen through a bus).
         self.noisy = dict(noisy or {})
         self._noise = random.Random(seed)
+        self._noise_reads: dict[tuple[str, int], int] = {}
         # The picture is the last frame drawn: loading a state doesn't redraw it.
         self.stale_screen = stale_screen
         self.screen_noise = screen_noise  # one pixel changes in every picture (an overlay)
         self.read_sizes: list[int] = []  # every memory.read_bytes_as_array call's length
+        self.hashing = True  # False: this EmuHawk has no memory.hash_region
+        self.no_hash: set[str] = set()  # domains whose hash comes back empty
+        self.stuck_hash: set[str] = set()  # domains whose hash never changes (a broken hash)
+        self.hashed = 0  # calls to memory.hash_region
         self.free_frames = 0  # frames run while the script yielded, unpaused
         self.fail_frame: int | None = None  # this frame (the game's count) fails when advanced
         self.seed = seed
@@ -169,8 +175,20 @@ class MockEmuHawk:
         data = list(self._domain(name)[address : address + length])
         for noisy in self.noisy.get(name, ()):
             if address <= noisy < address + length:
-                data[noisy - address] = self._noise.randrange(256)
+                # A different value on every read, the same only 256 reads apart: no test
+                # depends on luck, however the lab's reads are arranged.
+                count = self._noise_reads.get((name, noisy), 0) + 1
+                self._noise_reads[(name, noisy)] = count
+                data[noisy - address] = (count * 7 + noisy) % 256
         return data
+
+    def _hash(self, address: int, count: int, name: str) -> str:
+        self.hashed += 1
+        if name in self.no_hash:
+            return ""  # as EmuHawk answers a range it won't hash
+        if name in self.stuck_hash:
+            return "00" * 32
+        return hashlib.sha256(bytes(self._read(address, count, name))).hexdigest().upper()
 
     def _api(self, lua: Any) -> dict[str, dict[str, Callable[..., Any]]]:
         def logged(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -266,6 +284,7 @@ class MockEmuHawk:
                 "getmemorydomainsize": lambda n: len(self._domain(n)),
                 "read_bytes_as_array": read,
                 "write_bytes_as_array": write,
+                **({"hash_region": self._hash} if self.hashing else {}),
             },
             "joypad": {
                 "get": joypad_get,

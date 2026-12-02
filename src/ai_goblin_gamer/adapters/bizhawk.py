@@ -32,13 +32,15 @@ from ai_goblin_gamer.core.offline import is_local_address
 
 LOG = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
 DEFAULT_PORT = 47811
 MAX_MESSAGE = 1 << 24
 WRITE_CHUNK = 4096
 # Bytes asked for in one READ (protocol 3); the script reads them from EmuHawk 4096 at a time.
 READ_CHUNK = 65536
+# A whole-domain read asks EmuHawk for the hash of each piece and reads only those that changed.
+HASH_PIECE = 4096
 
 _PREFIXED = re.compile(r"(\d+) (.*)", re.DOTALL)
 _REPLY = re.compile(r"R(\d+) (OK|ERR)(?: (.*))?", re.DOTALL)
@@ -100,6 +102,17 @@ class FrameReader:
         payload = bytes(buffer[:end_of_png])
         del buffer[:end_of_png]
         return payload
+
+
+def _runs(indexes: list[int]) -> list[tuple[int, int]]:
+    """Ascending indexes as (first, last) runs of neighbours."""
+    runs: list[tuple[int, int]] = []
+    for index in indexes:
+        if runs and index == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], index)
+        else:
+            runs.append((index, index))
+    return runs
 
 
 def frame_command(text: str) -> bytes:
@@ -205,6 +218,10 @@ class BizHawkAdapter(EmulatorAdapter):
         # Domains EmuHawk listed on the last connect but couldn't read; they are not offered.
         self.unreadable: tuple[str, ...] = ()
         self.console_controls: tuple[str, ...] = ()  # e.g. Power, Reset: never pressed
+        # Whole-domain reads fetch only the pieces whose hash changed (T-624b).
+        self.use_hashes = True
+        self._kept: dict[str, tuple[tuple[str, ...], bytes]] = {}  # domain: hashes, bytes
+        self._unhashed: set[str] = set()  # domains EmuHawk couldn't hash: read in full
         # How fast EmuHawk answers, logged now and then (T-623a).
         self.stats = RequestStats(LOG.info)
 
@@ -271,6 +288,8 @@ class BizHawkAdapter(EmulatorAdapter):
         self._server = None
         self._reader = FrameReader()
         self._states = set()
+        self._kept = {}  # what was read belongs to the connection that read it
+        self._unhashed = set()
 
     # --- messaging ------------------------------------------------------------------------
 
@@ -282,6 +301,8 @@ class BizHawkAdapter(EmulatorAdapter):
             self._bridge = None
         self._reader = FrameReader()
         self._states = set()
+        self._kept = {}  # what was read belongs to the connection that read it
+        self._unhashed = set()
         return AdapterError(reason)
 
     def _fill(self) -> None:
@@ -453,7 +474,53 @@ class BizHawkAdapter(EmulatorAdapter):
     def _do_set_speed(self, percent: int) -> None:
         self._request("SPEED", str(percent))
 
+    @property
+    def unhashed(self) -> frozenset[str]:
+        """Domains EmuHawk couldn't hash on this connection; they are read in full."""
+        return frozenset(self._unhashed)
+
     def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        whole = address == 0 and length == self.capabilities.region(region).size
+        if whole and length and self.use_hashes and region not in self._unhashed:
+            data = self._read_changed(region, length)
+            if data is not None:
+                return data
+        return self._read_in_full(region, address, length)
+
+    def _read_changed(self, region: str, length: int) -> bytes | None:
+        """The whole domain, fetching only the pieces whose hash differs from the last read.
+
+        None if EmuHawk can't hash this domain; it is then read in full from now on.
+        """
+        domain = region.encode("utf-8").hex()
+        try:
+            reply = self._request("HASH", domain, "0", str(length), str(HASH_PIECE))
+        except AdapterError as exc:
+            if self._bridge is None:
+                raise
+            self._unhashed.add(region)
+            self._kept.pop(region, None)
+            LOG.warning("EmuHawk can't hash %s (%s); it is read in full every time", region, exc)
+            return None
+        hashes = tuple(reply.split(","))
+        count = -(-length // HASH_PIECE)
+        if len(hashes) != count or not all(h.strip() for h in hashes):
+            raise AdapterError(f"protocol error: bad HASH reply for {region}: {reply[:60]!r}")
+        kept = self._kept.pop(region, None)  # put back only once the read has worked
+        if kept is None:  # a domain's size doesn't change while connected
+            changed = list(range(count))
+            data = bytearray(length)
+        else:
+            changed = [i for i in range(count) if hashes[i] != kept[0][i]]
+            data = bytearray(kept[1])
+        for first, last in _runs(changed):
+            start, end = first * HASH_PIECE, min(length, (last + 1) * HASH_PIECE)
+            data[start:end] = self._read_in_full(region, start, end - start)
+        result = bytes(data)
+        self._kept[region] = (hashes, result)
+        return result
+
+    def _read_in_full(self, region: str, address: int, length: int) -> bytes:
         domain = region.encode("utf-8").hex()
         parts = []
         for offset in range(0, length, self.read_chunk):

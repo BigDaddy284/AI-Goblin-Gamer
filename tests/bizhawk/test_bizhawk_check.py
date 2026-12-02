@@ -24,6 +24,7 @@ from ai_goblin_gamer.adapters.bizhawk_check import (
 )
 from ai_goblin_gamer.cli import check_bizhawk, main
 from ai_goblin_gamer.core import Button, Frame
+from practice_adapter import PracticeAdapter
 
 
 def test_every_check_passes_against_the_mock() -> None:
@@ -34,7 +35,7 @@ def test_every_check_passes_against_the_mock() -> None:
         lines: list[str] = []
         results = run_checks(adapter, lines.append)
         assert [r.outcome for r in results if r.outcome not in ("PASS", LOOK)] == []
-        assert len(lines) == len(results) == 12  # T-623b added the replay check
+        assert len(lines) == len(results) == 13  # T-623b: replays; T-624b: changed reads
         assert "power-on" in lines[-1]
         assert any("dropping states" in line and "PASS" in line for line in lines)
         assert len(emuhawk.states) < 10  # the 200 short-lived states were all dropped
@@ -127,7 +128,7 @@ def test_command_line_check_writes_a_report(tmp_path: Path) -> None:
             emuhawk.stop()
     text = report.read_text(encoding="utf-8")
     assert code == 0, text
-    assert "Done: 13 of 13 checks without a failure." in text
+    assert "Done: 14 of 14 checks without a failure." in text
     assert "[FAIL]" not in text
 
 
@@ -295,10 +296,15 @@ def test_left_out_domains_are_forgotten_between_runs() -> None:
 # --- what doesn't repeat (T-623b) -----------------------------------------------------------
 
 
-def checked(**options: object) -> tuple[dict[str, CheckResult], list[str], MockEmuHawk]:
-    """Every check against a mock EmuHawk with ``options``."""
+def checked(
+    setup: dict[str, object] | None = None, **options: object
+) -> tuple[dict[str, CheckResult], list[str], MockEmuHawk]:
+    """Every check against a mock EmuHawk with ``options`` (and attributes set from ``setup``)."""
     adapter = CountingAdapter(port=0, accept_timeout=5, reply_timeout=2)
-    emuhawk = MockEmuHawk(adapter.start_listening(), **options).start()  # type: ignore[arg-type]
+    emuhawk = MockEmuHawk(adapter.start_listening(), **options)  # type: ignore[arg-type]
+    for name, value in (setup or {}).items():
+        setattr(emuhawk, name, value)
+    emuhawk.start()
     try:
         adapter.connect()
         lines: list[str] = []
@@ -493,3 +499,68 @@ def test_the_read_check_says_how_large_the_requests_are() -> None:
         adapter.close()
         emuhawk.stop()
     assert emuhawk.errors == []
+
+
+# --- T-624b: fetching only what changed must equal reading in full --------------------------
+
+CHANGED = "changed-memory reads match full reads [T-624b]"
+
+
+def test_changed_reads_match_full_reads_on_the_mock() -> None:
+    results, _, emuhawk = checked()
+    assert results[CHANGED].outcome == "PASS"
+    assert results[CHANGED].detail.startswith(
+        "fetching only what changed gave the same memory as reading in full at 5 moments ("
+    )
+    assert emuhawk.hashed > 0
+
+
+def test_the_check_says_which_domains_emuhawk_cant_hash() -> None:
+    results, _, _ = checked({"hashing": False})
+    assert results[CHANGED].outcome == "PASS"
+    assert (
+        "at 5 moments; EmuHawk can't hash these, so they are read in full: Cartridge ROM, RAM ("
+        in results[CHANGED].detail
+    )
+    assert [r.outcome for r in results.values() if r.outcome not in ("PASS", LOOK)] == []
+
+
+def test_a_hash_that_doesnt_follow_the_memory_fails_the_check_naming_the_domain() -> None:
+    results, _, _ = checked({"stuck_hash": {"RAM"}})
+    assert results[CHANGED].outcome == "FAIL"
+    assert results[CHANGED].detail.startswith(
+        "fetching only the memory that changed gave different bytes than reading in full; "
+        "turn it off until this is fixed: after 5 frames: RAM"
+    )
+
+
+def test_bytes_that_read_differently_each_time_dont_fail_the_changed_reads_check() -> None:
+    results, _, _ = checked(noisy={"RAM": range(0x10, 0x14)})
+    assert results[CHANGED].outcome == "PASS"
+
+
+def test_the_changed_reads_check_leaves_the_setting_and_the_game_as_they_were() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening()).start()
+    try:
+        adapter.connect()
+        adapter.advance_frames(4)
+        for setting in (True, False):
+            adapter.use_hashes = setting
+            states = len(emuhawk.states)
+            bizhawk_check._changed_reads(adapter)
+            assert adapter.use_hashes is setting
+            assert adapter.current_frame() == Frame(4)
+            assert len(emuhawk.states) == states
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+
+
+def test_an_adapter_without_hashes_is_said_to_read_in_full() -> None:
+    adapter = PracticeAdapter(1)
+    adapter.connect()
+    assert bizhawk_check._changed_reads(adapter) == (
+        "this connection reads memory in full every time"
+    )

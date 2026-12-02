@@ -101,6 +101,68 @@ def _read_all(adapter: EmulatorAdapter) -> str:
     )
 
 
+def _steady(full: dict[str, bytes], again: dict[str, bytes], other: dict[str, bytes]) -> str:
+    """Where ``other`` differs from ``full``, leaving out bytes that differ between two full
+    reads of the same moment (they change on their own, whichever way they are read)."""
+    names = []
+    for name, data in full.items():
+        if other[name] == data:
+            continue
+        steady = [a == b for a, b in zip(data, again[name], strict=True)]
+        if len(other[name]) != len(data) or any(
+            same and a != b for same, a, b in zip(steady, data, other[name], strict=True)
+        ):
+            names.append(name)
+    return ", ".join(sorted(names))
+
+
+def _changed_reads(adapter: EmulatorAdapter) -> str:
+    """Fetching only what changed (T-624b) must give exactly what reading in full gives."""
+    if not hasattr(adapter, "use_hashes"):
+        return "this connection reads memory in full every time"
+    before = adapter.use_hashes
+    start = adapter.save_state()
+    wrong: list[str] = []
+    moments = 0
+
+    def compare(moment: str) -> None:
+        nonlocal moments
+        moments += 1
+        adapter.use_hashes = True
+        quick = _memory(adapter)
+        adapter.use_hashes = False
+        full, again = _memory(adapter), _memory(adapter)
+        names = _steady(full, again, quick)
+        if names:
+            wrong.append(f"{moment}: {names}")
+
+    try:
+        compare("at the start")
+        for step in range(1, 4):
+            adapter.advance_frames(5)
+            compare(f"after {5 * step} frames")
+        adapter.load_state(start)
+        compare("after loading the state")
+    finally:
+        adapter.use_hashes = before
+        adapter.release_state(start)
+    if wrong:
+        raise AssertionError(
+            "fetching only the memory that changed gave different bytes than reading in "
+            "full; turn it off until this is fixed: " + "; ".join(wrong)
+        )
+    unhashed = sorted(getattr(adapter, "unhashed", ()))
+    return (
+        f"fetching only what changed gave the same memory as reading in full at {moments} "
+        "moments"
+        + (
+            f"; EmuHawk can't hash these, so they are read in full: {', '.join(unhashed)}"
+            if unhashed
+            else ""
+        )
+    )
+
+
 def _advance(adapter: EmulatorAdapter) -> str:
     for count in (1, 10):
         start = adapter.current_frame().number
@@ -297,6 +359,7 @@ def _power_on(adapter: EmulatorAdapter) -> str:
 CHECKS: tuple[tuple[str, Callable[[EmulatorAdapter], str]], ...] = (
     ("memory domains and buttons [T-112, T-117]", _domains),
     ("whole-domain reads [T-113]", _read_all),
+    ("changed-memory reads match full reads [T-624b]", _changed_reads),
     ("exact frame advance [T-116]", _advance),
     ("held buttons act [T-112]", _buttons),
     ("save and load restore [T-115]", _states),

@@ -4,7 +4,7 @@
 -- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
-local PROTOCOL = 3
+local PROTOCOL = 4
 
 local function send(text)
   comm.socketServerSend(text .. "\n")
@@ -112,6 +112,31 @@ handlers.READ = function(args)
     offset = offset + size
   end
   return table.concat(out)
+end
+
+-- EmuHawk's own hash of each piece of a range (protocol 4), so the lab can fetch only the
+-- pieces that changed. An EmuHawk that can't hash says so and the lab reads in full instead.
+handlers.HASH = function(args)
+  if memory.hash_region == nil then error("this EmuHawk has no memory.hash_region", 0) end
+  local domain = fromhex(args[1])
+  local address = tonumber(args[2])
+  local length = tonumber(args[3])
+  local piece = tonumber(args[4])
+  if piece == nil or piece < 1 then error("bad piece size", 0) end
+  local out = {}
+  local n = 0
+  local offset = 0
+  while offset < length do
+    local size = math.min(piece, length - offset)
+    local hash = memory.hash_region(address + offset, size, domain)
+    if type(hash) ~= "string" or hash == "" or string.find(hash, "[%s,]") then
+      error(string.format("no hash for the piece at 0x%X (%d bytes)", address + offset, size), 0)
+    end
+    n = n + 1
+    out[n] = hash
+    offset = offset + size
+  end
+  return table.concat(out, ",")
 end
 
 handlers.BUTTONS = function(args)

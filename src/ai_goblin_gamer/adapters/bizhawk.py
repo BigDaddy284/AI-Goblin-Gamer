@@ -32,11 +32,13 @@ from ai_goblin_gamer.core.offline import is_local_address
 
 LOG = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
 DEFAULT_PORT = 47811
 MAX_MESSAGE = 1 << 24
-READ_CHUNK = 4096
+WRITE_CHUNK = 4096
+# Bytes asked for in one READ (protocol 3); the script reads them from EmuHawk 4096 at a time.
+READ_CHUNK = 65536
 
 _PREFIXED = re.compile(r"(\d+) (.*)", re.DOTALL)
 _REPLY = re.compile(r"R(\d+) (OK|ERR)(?: (.*))?", re.DOTALL)
@@ -202,7 +204,7 @@ class BizHawkAdapter(EmulatorAdapter):
             Capability.POWER_ON,
         }
     )
-    write_chunk = READ_CHUNK
+    write_chunk = WRITE_CHUNK
     # Extra reply time per advanced frame, on top of the normal reply timeout.
     seconds_per_frame = 0.05
     read_chunk = READ_CHUNK

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import socket
 import struct
 import sys
@@ -317,7 +318,9 @@ def test_a_read_that_fails_part_way_names_the_domain_and_place(
     with pytest.raises(AdapterError) as failed:
         adapter.read_memory("Work Bus", 0, 0x2000)
     message = str(failed.value)
-    assert message.startswith("reading Work Bus at 0x1000 (4096 bytes): ")
+    # T-623d: one request for the 8192 bytes; the piece that failed is named inside it.
+    assert message.startswith("reading Work Bus at 0x0 (8192 bytes): ")
+    assert "the piece at 0x1000 (4096 bytes) failed: " in message
     assert "AccessViolationException" in message
     assert adapter.is_connected
     assert adapter.read_memory("Work Bus", 0x1FFF, 1) == b"\x00"
@@ -342,3 +345,50 @@ def test_an_old_script_is_refused_saying_why() -> None:
     finally:
         adapter.close()
         emuhawk.stop()
+
+
+# --- T-623d: one READ for up to 65536 bytes, read from EmuHawk 4096 at a time --------------
+
+
+def counting_reads(adapter: BizHawkAdapter) -> list[str]:
+    commands: list[str] = []
+    original = adapter._request
+
+    def request(command: str, *args: str, timeout: float | None = None) -> str:
+        commands.append(command)
+        return original(command, *args, timeout=timeout)
+
+    adapter._request = request  # type: ignore[method-assign]
+    return commands
+
+
+def test_a_64_kb_domain_is_read_in_one_request(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair(broken={"Big": (0x10000, range(0))})
+    content = bytes(random.Random(3).randrange(256) for _ in range(0x10000))
+    emuhawk.broken_memory["Big"] = bytearray(content)
+    commands = counting_reads(adapter)
+    emuhawk.read_sizes.clear()
+    assert adapter.read_memory("Big", 0, 0x10000) == content
+    assert commands == ["READ"]
+    assert emuhawk.read_sizes == [4096] * 16
+
+
+def test_a_read_from_an_odd_place_is_read_in_pieces(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair(broken={"Big": (0x10000, range(0))})
+    content = bytes(random.Random(4).randrange(256) for _ in range(0x10000))
+    emuhawk.broken_memory["Big"] = bytearray(content)
+    emuhawk.read_sizes.clear()
+    assert adapter.read_memory("Big", 0x123, 5000) == content[0x123 : 0x123 + 5000]
+    assert emuhawk.read_sizes == [4096, 904]
+
+
+def test_the_mock_refuses_more_than_4096_bytes_in_one_call(
+    lua_pair: Callable[..., Pair],
+) -> None:
+    # The script before T-623d asked EmuHawk for the whole request at once.
+    old = bridge_script().replace("local READ_PIECE = 4096\n", "local READ_PIECE = 8192\n")
+    assert old != bridge_script()
+    adapter, _emuhawk = lua_pair(script=old, broken={"Big": (0x10000, range(0))})
+    with pytest.raises(AdapterError, match="more than 4096"):
+        adapter.read_memory("Big", 0, 4097)
+    assert adapter.read_memory("Big", 0, 4096) == bytes(4096)

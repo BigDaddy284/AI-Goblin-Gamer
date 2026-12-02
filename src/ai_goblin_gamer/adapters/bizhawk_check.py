@@ -88,13 +88,17 @@ def _read_all(adapter: EmulatorAdapter) -> str:
         if len(data) != region.size:
             raise AssertionError(f"{region.name}: read {len(data)} of {region.size} bytes")
         sizes.append(region.size)
-    big = sum(1 for s in sizes if s > 4096)
+    chunk = int(getattr(adapter, "read_chunk", 4096))
+    big = sum(1 for s in sizes if s > chunk)
     if failed:
         raise AssertionError(
             f"read {len(sizes)} domains in full, but these failed (left out of later checks): "
             + "; ".join(failed)
         )
-    return f"read every domain in full ({big} larger than 4096 bytes, read in chunks)"
+    return (
+        f"read every domain in full, at most {chunk} bytes a request "
+        f"({big} larger than that, read in several)"
+    )
 
 
 def _advance(adapter: EmulatorAdapter) -> str:

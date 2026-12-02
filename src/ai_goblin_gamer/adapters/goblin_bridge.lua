@@ -4,7 +4,7 @@
 -- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
-local PROTOCOL = 2
+local PROTOCOL = 3
 
 local function send(text)
   comm.socketServerSend(text .. "\n")
@@ -85,13 +85,32 @@ local function fromhex(h)
   return (h:gsub("..", function(cc) return string.char(tonumber(cc, 16)) end))
 end
 
+-- A READ may ask for up to 65536 bytes (protocol 3); EmuHawk is asked for at most 4096 at a
+-- time, the per-call limit community bridges report. Bytes are hex-encoded through a table.
+local READ_PIECE = 4096
+local HEX = {}
+for b = 0, 255 do HEX[b] = string.format("%02x", b) end
+
 handlers.READ = function(args)
   local domain = fromhex(args[1])
   local address = tonumber(args[2])
   local length = tonumber(args[3])
-  local bytes = memory.read_bytes_as_array(address, length, domain)
   local out = {}
-  for i = 1, length do out[i] = string.format("%02x", bytes[i]) end
+  local n = 0
+  local offset = 0
+  while offset < length do
+    local size = math.min(READ_PIECE, length - offset)
+    local ok, bytes = pcall(memory.read_bytes_as_array, address + offset, size, domain)
+    if not ok then
+      error(string.format("the piece at 0x%X (%d bytes) failed: %s",
+        address + offset, size, tostring(bytes)), 0)
+    end
+    for i = 1, size do
+      n = n + 1
+      out[n] = HEX[bytes[i]]
+    end
+    offset = offset + size
+  end
   return table.concat(out)
 end
 

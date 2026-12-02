@@ -85,4 +85,14 @@ def test_out_of_range_sends_nothing(make_pair: MakePair) -> None:
 def test_lua_reads_with_domain() -> None:
     script = bridge_script()
     assert "handlers.READ" in script
-    assert "memory.read_bytes_as_array(address, length, domain)" in script
+    # T-623d: the request is read from EmuHawk in pieces of at most 4096 bytes.
+    assert "pcall(memory.read_bytes_as_array, address + offset, size, domain)" in script
+    assert "local READ_PIECE = 4096\n" in script
+
+
+def test_reads_ask_for_up_to_64_kb_at_a_time() -> None:
+    # T-623d: protocol 3 lets one READ carry 65536 bytes; writes stay at 4096.
+    adapter = BizHawkAdapter(port=0)
+    assert adapter.read_chunk == 65536
+    assert adapter.write_chunk == 4096
+    adapter.close()

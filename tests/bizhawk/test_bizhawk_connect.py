@@ -127,11 +127,12 @@ def test_handshake_and_requests(make_pair: MakePair, prefixed: bool, dribble: bo
     [
         Behaviour(greeting="HELLO someone-else 1"),
         Behaviour(greeting="HELLO goblin-bridge 1"),  # a script from before T-622a
-        Behaviour(greeting="HELLO goblin-bridge 3"),
+        Behaviour(greeting="HELLO goblin-bridge 2"),  # a script from before T-623d
+        Behaviour(greeting="HELLO goblin-bridge 4"),
         Behaviour(greeting=None),
         Behaviour(raw_greeting=b"\x00\x01garbage\n"),
     ],
-    ids=["wrong-greeting", "old-version", "newer-version", "hang-up", "garbage"],
+    ids=["wrong-greeting", "old-version", "last-version", "newer-version", "hang-up", "garbage"],
 )
 def test_bad_handshake(make_pair: MakePair, behaviour: Behaviour) -> None:
     adapter, _bridge = make_pair(behaviour, connect=False, reconnect=False)
@@ -162,7 +163,8 @@ def test_a_script_that_never_greets_is_reported() -> None:
 
 def test_greeting_names_expected_version() -> None:
     # Protocol 2 (T-622a): CAPS names unreadable domains and ADVANCE runs paused EmuHawk.
-    assert GREETING == "HELLO goblin-bridge 2"
+    # Protocol 3 (T-623d): a READ may ask for up to 65536 bytes.
+    assert GREETING == "HELLO goblin-bridge 3"
 
 
 # --- request failures ---------------------------------------------------------------------

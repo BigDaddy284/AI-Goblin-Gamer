@@ -244,8 +244,9 @@ def test_a_domain_that_fails_a_full_read_is_named_and_left_out_of_later_checks()
         assert [r.name for r in failed] == ["whole-domain reads [T-113]"]
         assert failed[0].detail.startswith(
             "read 2 domains in full, but these failed (left out of later checks): "
-            "Work Bus: reading Work Bus at 0x1000 (4096 bytes): "
+            "Work Bus: reading Work Bus at 0x0 (8192 bytes): "
         )
+        assert "the piece at 0x1000 (4096 bytes) failed" in failed[0].detail
         assert adapter.reads["Work Bus"] == 1  # once, in the whole-domain check; never again
         assert adapter.reads["RAM"] > 10
         assert "Bus" not in adapter.reads
@@ -472,3 +473,23 @@ def test_the_save_and_load_check_names_the_frame_and_lets_go(wrong: bool) -> Non
     finally:
         adapter.close()
         emuhawk.stop()
+
+
+def test_the_read_check_says_how_large_the_requests_are() -> None:
+    # T-623d: one READ carries up to 65536 bytes.
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(
+        adapter.start_listening(),
+        broken={"Big": (0x18000, range(0)), "Mid": (0x8000, range(0))},
+    ).start()
+    try:
+        adapter.connect()
+        lines: list[str] = []
+        run_checks(adapter, lines.append)
+        (line,) = [x for x in lines if "whole-domain reads" in x]
+        assert "PASS" in line
+        assert "at most 65536 bytes a request (1 larger than that, read in several)" in line
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []

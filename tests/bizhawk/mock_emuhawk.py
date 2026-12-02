@@ -19,6 +19,8 @@ from png_encode import encode_png
 from ai_goblin_gamer.adapters.bizhawk import bridge_script
 from practice_game import BUTTONS, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
+READ_LIMIT = 4096  # bytes memory.read_bytes_as_array gives in one call
+
 
 class MockEmuHawk:
     """EmuHawk as the bridge sees it, behaving as the real one does where it matters:
@@ -55,6 +57,7 @@ class MockEmuHawk:
         # The picture is the last frame drawn: loading a state doesn't redraw it.
         self.stale_screen = stale_screen
         self.screen_noise = screen_noise  # one pixel changes in every picture (an overlay)
+        self.read_sizes: list[int] = []  # every memory.read_bytes_as_array call's length
         self.free_frames = 0  # frames run while the script yielded, unpaused
         self.fail_frame: int | None = None  # this frame (the game's count) fails when advanced
         self.seed = seed
@@ -177,6 +180,9 @@ class MockEmuHawk:
             return wrapper
 
         def read(address: int, length: int, name: str) -> Any:
+            if length > READ_LIMIT:  # the per-call limit community bridges report
+                raise RuntimeError(f"reading {length} bytes at once is more than {READ_LIMIT}")
+            self.read_sizes.append(length)
             return lua.table_from(self._read(address, length, name))
 
         def write(address: int, values: Any, name: str) -> None:

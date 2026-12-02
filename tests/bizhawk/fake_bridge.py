@@ -15,7 +15,7 @@ from png_encode import encode_png
 
 from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
-GREETING = "HELLO goblin-bridge 2"
+GREETING = "HELLO goblin-bridge 3"
 
 
 @dataclass

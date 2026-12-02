@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 
 import pytest
@@ -12,7 +13,7 @@ from scroller_game import NO_DAMAGE, Scroller, connected, gated, lab_notebook
 
 from ai_goblin_gamer.challenges import CountedRun, play_counted_run
 from ai_goblin_gamer.cheats import CheatEngine
-from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player import PlayerAI
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
 
@@ -145,6 +146,59 @@ def test_one_job_at_a_time_and_stop(qapp: QApplication) -> None:
     assert game.held == frozenset()
     assert not worker.busy
     worker.stop()  # nothing running: nothing happens
+
+
+def test_a_job_can_watch_the_emulators_frames_and_be_stopped_through_them(
+    qapp: QApplication,
+) -> None:
+    worker = LabWorker(update_ms=0)
+    game = gated(at_step=40)
+    game.arm()
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            for _ in range(100):
+                game.advance_frames(3)  # any part of the lab, playing frames
+        finally:
+            game.watch_frames(None)
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    assert game.held_up.wait(WAIT_S)
+    wait_until(qapp, lambda: len(heard.frames) == 39)
+    assert heard.frames[:2] == [(3, 3, True), (6, 6, True)]  # counted in frames played
+    worker.stop()
+    game.go.set()
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["stopped"]
+    assert game.frame_watcher is None
+    assert game.current_frame().number == 40 * 3  # it stopped right after the next advance
+
+
+def test_a_stop_is_not_taken_for_a_failed_experiment(qapp: QApplication) -> None:
+    """Lab code carries on past its own errors; a stop must still stop it (T-607a)."""
+    worker = LabWorker(update_ms=0)
+    game = gated(at_step=5)
+    game.arm()
+
+    def work(watch: Watch, _say: Say) -> str:
+        game.watch_frames(watch.frames)
+        for _ in range(50):
+            with contextlib.suppress(GoblinError):  # a failed try, as the lab treats one
+                game.advance_frames(1)
+        return "carried on"
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    assert game.held_up.wait(WAIT_S)
+    worker.stop()
+    game.go.set()
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["stopped"]
+    assert game.current_frame().number == 5
 
 
 def test_an_error_is_told_and_the_worker_is_free_again(qapp: QApplication) -> None:

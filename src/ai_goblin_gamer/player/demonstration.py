@@ -158,20 +158,25 @@ def demonstrate(
     if say is not None and not callable(say):
         raise InvalidValueError("say must be a function that takes a line of text")
     state = _Run(adapter, plan, say or (lambda _: None))
-    for step in (_connect, _map, _reach, _cheats_off, _challenge, _verdicts, _replay):
-        done = len(state.steps)
-        try:
-            ok = step(state)
-        except GoblinError as exc:
-            if len(state.steps) == done:
-                state.add(StepOutcome.NOT_DONE, f"stopped: {exc}")
-            ok = False
-        if not ok:
-            state.skip_rest(f"step {len(state.steps)} wasn't done")
-            break
-    if state.engine is not None:
-        with contextlib.suppress(GoblinError):
-            state.engine.all_off()
+    try:
+        for step in (_connect, _map, _reach, _cheats_off, _challenge, _verdicts, _replay):
+            done = len(state.steps)
+            try:
+                ok = step(state)
+            except GoblinError as exc:
+                if len(state.steps) == done:
+                    state.add(StepOutcome.NOT_DONE, f"stopped: {exc}")
+                ok = False
+            if not ok:
+                state.skip_rest(f"step {len(state.steps)} wasn't done")
+                break
+    finally:  # however it ends, stopped from outside too: no cheat on, no button held
+        if state.engine is not None:
+            with contextlib.suppress(GoblinError):
+                state.engine.all_off()
+        if adapter.is_connected:
+            with contextlib.suppress(GoblinError):
+                adapter.set_buttons(())
     return Demonstration(tuple(state.steps), state.notebook, state.run, state.cheated)
 
 

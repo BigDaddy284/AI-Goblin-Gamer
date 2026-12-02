@@ -269,6 +269,23 @@ class AdapterContract(ABC):
 
         self.check(adapter, Capability.FRAME_ADVANCE, behaviour)
 
+    # --- the frame watcher (T-607a) -------------------------------------------------------
+
+    def test_the_frame_watcher_is_told_every_advance(self, adapter: EmulatorAdapter) -> None:
+        def behaviour() -> None:
+            told: list[tuple[int, int]] = []
+            start = adapter.current_frame().number
+            adapter.watch_frames(lambda frame, count: told.append((frame.number, count)))
+            assert adapter.advance_frames(ADVANCE).number == start + ADVANCE
+            adapter.advance_frames(1)
+            assert told == [(start + ADVANCE, ADVANCE), (start + ADVANCE + 1, 1)]
+            assert adapter.frame_hooks == ()  # watching isn't running before frames
+            adapter.watch_frames(None)
+            adapter.advance_frames(1)
+            assert len(told) == 2
+
+        self.check(adapter, Capability.FRAME_ADVANCE, behaviour)
+
     # --- power-on (T-501) -----------------------------------------------------------------
 
     def test_power_on_gives_a_clean_start(self, adapter: EmulatorAdapter) -> None:

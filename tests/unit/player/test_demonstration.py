@@ -15,6 +15,7 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
+from ai_goblin_gamer.player import demonstration
 from ai_goblin_gamer.player.demonstration import (
     TITLES,
     DemoSettings,
@@ -137,6 +138,56 @@ def test_an_error_mid_way_is_reported_not_raised() -> None:
     assert result.steps[1].outcome is StepOutcome.NOT_DONE
     assert "the reset button is stuck" in result.steps[1].text()
     assert [s.outcome for s in result.steps[2:]] == [StepOutcome.SKIPPED] * 5
+
+
+class StopError(Exception):
+    """Stop pressed in the window, while a cheat is on."""
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_stopped_part_way_it_leaves_no_cheat_on_and_no_button_held(held: bool) -> None:
+    """Stopped in step 3 while a cheat is on: first while it is being tested (nothing held),
+    then while buttons are held."""
+    game = PracticeAdapter(13)
+    said: list[str] = []
+    stopped_at: list[int] = []
+
+    def watch(frame: Frame, _count: int) -> None:
+        if len(said) == 2 and game.frame_hooks and (game._held or not held) and not stopped_at:
+            stopped_at.append(frame.number)
+            raise StopError
+
+    game.connect()
+    game.watch_frames(watch)
+    with pytest.raises(StopError):  # a stop is not a failed step: it reaches the caller
+        demonstrate(game, say=said.append)
+    assert stopped_at
+    assert len(said) == 2  # steps 1 and 2 were said; step 3 was under way
+    assert game.frame_hooks == ()  # every cheat off
+    assert game._held == ()  # and nothing held
+    game.watch_frames(None)
+
+
+def test_a_stop_in_any_step_leaves_no_cheat_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """However a step is written, the demonstration itself turns every cheat off at the end."""
+    game = PracticeAdapter(13)
+    game.connect()
+
+    def careless(state: demonstration._Run) -> bool:  # leaves its cheat on when stopped
+        assert state.engine is not None
+        assert state.cheat is not None
+        state.engine.switch_on(state.cheat)
+        game.watch_frames(stop)
+        game.advance_frames(1)
+        return True
+
+    def stop(_frame: Frame, _count: int) -> None:
+        raise StopError
+
+    monkeypatch.setattr(demonstration, "_cheats_off", careless)
+    with pytest.raises(StopError):
+        demonstrate(game)
+    assert game.frame_hooks == ()
 
 
 @pytest.mark.parametrize(

@@ -30,6 +30,9 @@ MAX_SPEED_PERCENT = 6400
 
 _T = TypeVar("_T")
 
+# Told (the frame reached, how many frames were played) after every frame advance.
+FrameWatcher = Callable[[Frame, int], object]
+
 
 def _require_positive_int(value: object, what: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
@@ -167,6 +170,7 @@ class EmulatorAdapter(ABC):
         self._history = History(from_power_on=False)
         self._state_histories: dict[str, History] = {}
         self._frame_hooks: list[Callable[[], None]] = []
+        self._watcher: FrameWatcher | None = None
         self._state_loads = 0
 
     # --- connection -----------------------------------------------------------------------
@@ -188,6 +192,7 @@ class EmulatorAdapter(ABC):
         self._history = History(from_power_on=False)
         self._state_histories = {}
         self._frame_hooks = []  # nothing from an earlier connection keeps running
+        self._watcher = None
         self._state_loads = 0
         return caps
 
@@ -230,12 +235,33 @@ class EmulatorAdapter(ABC):
         count = _require_positive_int(count, "frame count")
         if not self._frame_hooks:
             self._call(lambda: self._do_advance_frames(count))
-            return self.current_frame()
-        for _ in range(count):
-            for hook in tuple(self._frame_hooks):
-                hook()
-            self._call(lambda: self._do_advance_frames(1))
-        return self.current_frame()
+        else:
+            for _ in range(count):
+                for hook in tuple(self._frame_hooks):
+                    hook()
+                self._call(lambda: self._do_advance_frames(1))
+        frame = self.current_frame()
+        if self._watcher is not None:
+            self._watcher(frame, count)  # its error, a stop, reaches the caller as raised
+        return frame
+
+    # --- watching the frames go by ---------------------------------------------------------
+
+    @property
+    def frame_watcher(self) -> FrameWatcher | None:
+        return self._watcher
+
+    def watch_frames(self, watcher: FrameWatcher | None) -> None:
+        """Tell ``watcher(frame, count)`` after every frame advance; None stops telling.
+
+        One watcher at a time (the window's). It is told the frame reached and how many frames
+        were played, the lab's experiments and imagined futures included. It only looks: it is
+        not a frame hook, never runs before a frame, and is cleared on connect. If it raises,
+        the advance has happened and the error goes to whoever advanced the frames.
+        """
+        if watcher is not None and not callable(watcher):
+            raise InvalidValueError(f"a frame watcher must be callable, got {watcher!r}")
+        self._watcher = watcher
 
     # --- frame hooks ----------------------------------------------------------------------
 

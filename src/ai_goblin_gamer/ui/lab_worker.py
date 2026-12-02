@@ -16,18 +16,54 @@ from collections.abc import Callable
 from PySide6.QtCore import QObject, Signal, Slot
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
 
 UPDATE_MS = 50
 
-Watch = Callable[[FrameRecord], None]
 Say = Callable[[str], None]
+
+
+class LabStoppedError(Exception):
+    """Stop was pressed: the lab stops here; the unfinished run isn't judged or kept.
+
+    Not a ``GoblinError``: the lab's own error handling must not take a stop for a failed
+    experiment and carry on.
+    """
+
+
+class Watch:
+    """Told what the lab plays: a run's frame records (call it), or the emulator's frames
+    (``watch.frames``, an adapter frame watcher). Raises ``LabStoppedError`` once Stop was
+    pressed; sends what it sees to the window at most every ``update_ms``."""
+
+    def __init__(
+        self, job: LabJob, adapter: EmulatorAdapter, stop: threading.Event, update_ms: int
+    ) -> None:
+        self._job, self._adapter, self._stop = job, adapter, stop
+        self._every = update_ms / 1000
+        self._screen = adapter.capabilities.supports(Capability.SCREEN)
+        self.watched = 0
+        self._last = float("-inf")
+
+    def __call__(self, record: FrameRecord) -> None:
+        self._seen(record.frame.number, 1)
+
+    def frames(self, frame: Frame, count: int) -> None:
+        self._seen(frame.number, count)
+
+    def _seen(self, number: int, count: int) -> None:
+        if self._stop.is_set():
+            raise LabStoppedError("stopped")
+        self.watched += count
+        now = time.monotonic()
+        if now - self._last >= self._every:
+            self._last = now
+            image = self._adapter.screen() if self._screen else None
+            self._job.frame.emit(self.watched, number, image)
+
+
 Work = Callable[[Watch, Say], object]
-
-
-class LabStoppedError(GoblinError):
-    """Stop was pressed: the unfinished run ends here, not judged and not kept."""
 
 
 class LabJob(QObject):
@@ -104,22 +140,7 @@ class LabWorker(QObject):
     # --- the worker thread --------------------------------------------------------------------
 
     def _work(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> None:
-        stop, every = self._stop, self.update_ms / 1000
-        screen = adapter.capabilities.supports(Capability.SCREEN)
-        watched = 0
-        last = float("-inf")
-
-        def watch(record: FrameRecord) -> None:
-            nonlocal watched, last
-            if stop.is_set():
-                raise LabStoppedError("stopped")
-            watched += 1
-            now = time.monotonic()
-            if now - last >= every:
-                last = now
-                image = adapter.screen() if screen else None
-                job.frame.emit(watched, record.frame.number, image)
-
+        watch = Watch(job, adapter, self._stop, self.update_ms)
         try:
             result = work(watch, job.line.emit)
         except LabStoppedError:
@@ -127,7 +148,7 @@ class LabWorker(QObject):
         except Exception as error:  # shown in the window, never hidden
             self._ended.emit(job, "failed", f"{type(error).__name__}: {error}")
         else:
-            job.frame.emit(watched, -1, None)
+            job.frame.emit(watch.watched, -1, None)
             self._ended.emit(job, "finished", result)
 
     # --- on the window's thread ---------------------------------------------------------------

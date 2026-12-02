@@ -12,6 +12,7 @@ when it knows any), so places seen in one level are new again in the next. On a 
 exploration (``revisits``), a situation seen before still counts a little, less the more
 often it has been seen, so the player heads for the least-visited ways rather than standing
 still when nothing in reach is new. Its own rules of play add the moves they recommend.
+With bonus stages to play for real, it never imagines a future that idles or skips in one.
 Attempts are counted runs; a pass stands only after its replay.
 """
 
@@ -19,7 +20,7 @@ from __future__ import annotations
 
 import itertools
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
@@ -29,6 +30,7 @@ from ai_goblin_gamer.challenges import (
     CountedRun,
     Outcome,
     RuleKind,
+    bonus_stages,
     hit_kind_place,
     known_values,
     play_counted_run,
@@ -129,6 +131,61 @@ class HitGuard:
 
 
 @dataclass(frozen=True, slots=True)
+class StageGuard:
+    """Bonus stages played for real, read as the referee reads it.
+
+    The stage an input was pressed in is ``progress`` on the frame before. In a bonus stage
+    (a key of ``bonus``), holding one of its skip buttons breaks it, and so does nothing
+    pressed for more than ``frames`` frames in a row; the count starts again on entering one.
+    """
+
+    progress: Watched
+    bonus: Mapping[int, frozenset[str]]  # each bonus stage's value: the buttons that skip it
+    frames: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.progress, Watched):
+            raise InvalidValueError("progress must be Watched")
+        if not isinstance(self.bonus, Mapping) or not all(
+            isinstance(v, int)
+            and not isinstance(v, bool)
+            and isinstance(k, frozenset)
+            and all(isinstance(b, str) for b in k)
+            for v, k in self.bonus.items()
+        ):
+            raise InvalidValueError("bonus must map stage values to frozensets of button names")
+        if isinstance(self.frames, bool) or not isinstance(self.frames, int) or self.frames < 1:
+            raise InvalidValueError("frames must be a whole number of at least 1")
+
+    def idle_after(self, records: Sequence[FrameRecord], idle: int = 0) -> int | None:
+        """The count of idle frames in a bonus stage after these records, starting from
+        ``idle``; None if they break the rule."""
+        for a, b in itertools.pairwise(records):
+            stage = _value(a, self.progress)
+            skips = self.bonus.get(stage) if stage is not None else None
+            if skips is None:
+                idle = 0
+                continue
+            held = {x.name for x in b.inputs}
+            if held & skips:
+                return None
+            idle = 0 if held else idle + 1
+            if idle > self.frames:
+                return None
+        return idle
+
+    def describe(self) -> str:
+        stages = ", ".join(
+            f"{v} (skipped by {' or '.join(sorted(k))})" if k else str(v)
+            for v, k in sorted(self.bonus.items())
+        )
+        return (
+            f"plays the stages at {self.progress.subject} {stages} for real: never more than "
+            f"{self.frames} frames with nothing pressed, and no skips"
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class WayAim:
     """A particular way to do well at: the measure at each moment, higher or lower.
 
@@ -202,6 +259,7 @@ class Aims:
     # before (as the referee checks); never broken in any future it takes.
     hits: HitGuard | None = None
     way: WayAim | None = None  # a particular way: the score it tries to make good
+    for_real: StageGuard | None = None  # bonus stages played for real; never broken
 
     def describe(self) -> tuple[str, ...]:
         verbs = {Guard.NEVER_DOWN: "go down", Guard.NEVER_CHANGES: "change"}
@@ -212,6 +270,8 @@ class Aims:
                 f"lets {self.hits.health.subject} go down only while {self.hits.kind.subject} "
                 f"is {allowed}"
             )
+        if self.for_real is not None:
+            lines.append(self.for_real.describe())
         if self.progress is not None:
             lines.append(f"aims to raise {self.progress.subject} (the end of a level)")
         if self.way is not None:
@@ -282,7 +342,22 @@ def aims_for(challenge: Challenge, notebook: Notebook) -> Aims:
         stages,
         _hit_guard(challenge, notebook),
         _way_aim(challenge, notebook),
+        _stage_guard(challenge, notebook),
     )
+
+
+def _stage_guard(challenge: Challenge, notebook: Notebook) -> StageGuard | None:
+    rule = challenge.rule(RuleKind.FOR_REAL)
+    if rule is None or rule.frames is None:
+        return None
+    level = notebook.get(END_OF_LEVEL)
+    place = first_details(level) if level is not None else None
+    bonus = bonus_stages(notebook)
+    if place is None or "region" not in place or not bonus:
+        return None  # nothing to keep to, or the referee says why it can't be judged
+    progress = watched_at(str(place.get("value_subject", "progress")), place)
+    skips = {value: frozenset(names) for value, (_, names) in bonus.items()}
+    return StageGuard(progress, skips, rule.frames)
 
 
 def _way_aim(challenge: Challenge, notebook: Notebook) -> WayAim | None:
@@ -353,6 +428,8 @@ class PlayerAI:
             Counter()
         )  # how often each was seen
         self.queue: list[frozenset[Button]] = []
+        self.idle = 0  # frames in a row with nothing pressed in a bonus stage, so far
+        self._last: FrameRecord | None = None
         self.thoughts = 0
         self.stopped: str | None = None
 
@@ -376,6 +453,11 @@ class PlayerAI:
 
     def _see(self, record: FrameRecord) -> None:
         self.seen.update(self._situation(record))
+        guard = self.aims.for_real
+        if guard is not None and self._last is not None:
+            # The real run so far: thinking ahead starts from its count of idle frames.
+            self.idle = guard.idle_after((self._last, record), self.idle) or 0
+        self._last = record
 
     def _situation(self, record: FrameRecord) -> set[tuple[str, int, int, int, tuple[int, ...]]]:
         """Each explored byte with the explored byte after it (-1 if that one isn't explored),
@@ -416,6 +498,8 @@ class PlayerAI:
         if any(_breaks(records, watched, guard) for watched, guard in aims.guards):
             return None
         if aims.hits is not None and aims.hits.broken(records):
+            return None
+        if aims.for_real is not None and aims.for_real.idle_after(records, self.idle) is None:
             return None
         score = 0.0
         if aims.progress is not None:

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.cheats import Cheat, CheatEngine
 from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.ui.cheats_view import CheatsView
 from ai_goblin_gamer.ui.game_view import GameView
 from ai_goblin_gamer.ui.map_view import MapView
 from ai_goblin_gamer.ui.notebook_view import NotebookView
@@ -62,10 +64,13 @@ class MainWindow(QMainWindow):
         self.tabs.setObjectName("mainTabs")
         self.game_view = GameView(adapter_factory, on_status=self.statusBar().showMessage)
         self.map_view = MapView()
+        self.cheats_view = CheatsView()
         self.notebook_view = NotebookView()
+        self.engine: CheatEngine | None = None
         views: dict[str, QWidget] = {
             "Game": self.game_view,
             "Map": self.map_view,
+            "Cheats": self.cheats_view,
             "Notebook": self.notebook_view,
         }
         for name, text in TABS:
@@ -93,6 +98,27 @@ class MainWindow(QMainWindow):
         """Show the game's notebook in the Map and Notebook tabs (None: no notebook yet)."""
         self.map_view.show_notebook(notebook)
         self.notebook_view.show_notebook(notebook)
+
+    def show_cheats(self, cheats: Iterable[Cheat], notebook: Notebook | None = None) -> None:
+        """Show the lab's cheats in the Cheats tab."""
+        self.cheats_view.show_cheats(cheats, notebook)
+
+    def attach_engine(self, engine: CheatEngine | None) -> None:
+        """Cheats are switched through this engine, and the banner shows whenever any are on.
+
+        None: not connected; nothing can be switched and the banner goes.
+        """
+        if engine is not None and not isinstance(engine, CheatEngine):
+            raise InvalidValueError(f"expected a CheatEngine or None, got {engine!r}")
+        self.engine = engine
+        if engine is not None:
+            engine.add_listener(lambda on: self._engine_changed(engine, on))
+        self.cheats_view.attach_engine(engine)
+        self.set_cheats_active(engine is not None and engine.any_on)
+
+    def _engine_changed(self, engine: CheatEngine, on: bool) -> None:
+        if engine is self.engine:  # an engine no longer attached changes nothing here
+            self.set_cheats_active(on)
 
     def tab_names(self) -> tuple[str, ...]:
         return tuple(self.tabs.tabText(i) for i in range(self.tabs.count()))

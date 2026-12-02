@@ -59,12 +59,17 @@ def test_cheats_banner_rejects_non_bool(window: MainWindow, value: object) -> No
 def test_no_game_controls(window: MainWindow) -> None:
     # Tab bar scroll arrows are Qt's own; Connect and Disconnect are not game controls, and
     ours = [
-        b for b in window.findChildren(QAbstractButton) if b.parent() is not window.tabs.tabBar()
+        b
+        for b in window.findChildren(QAbstractButton)
+        if b.parent() is not window.tabs.tabBar()
+        and b.metaObject().className() != "QTableCornerButton"  # Qt's own, in a table's corner
     ]
-    # Show details (Map and Notebook) only shows more of what the lab found.
+    # Show details (Map, Cheats, Notebook) only shows more of what the lab found; cheat
+    # switches appear only with cheats to switch (tested with the Cheats view).
     assert sorted(b.text() for b in ours) == [
         "Connect",
         "Disconnect",
+        "Show details",
         "Show details",
         "Show details",
     ]

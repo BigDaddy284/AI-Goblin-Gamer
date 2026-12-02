@@ -29,7 +29,7 @@ from ai_goblin_gamer.player.demonstration import (
     StepOutcome,
     demonstrate,
 )
-from ai_goblin_gamer.understanding import Confidence, Notebook
+from ai_goblin_gamer.understanding import ESCAPES, Confidence, Notebook
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "512e0000")
@@ -135,6 +135,16 @@ def test_every_step_on_the_practice_game(seed: int) -> None:
     for role in ("lives:", "health:", "position:", "progress:"):
         assert role in mapped
     assert "evidence" in mapped
+    # T-614a: what gets out of a hit, measured in step 2 without cheats, from moments of danger
+    assert "what gets out of a hit, from " in mapped
+    escapes = [s for s in looked[1][2] if s.startswith(ESCAPES)]
+    assert escapes
+    assert result.notebook is not None
+    for subject in escapes:
+        finding = result.notebook.get(subject)
+        assert finding is not None
+        assert finding.confidence >= Confidence.HIGH
+        assert not finding.found_with_cheats
     assert "infinite lives" in result.steps[2].text()
     assert "reached" in result.steps[2].text()
     assert result.run is not None
@@ -151,6 +161,7 @@ def test_nothing_to_name_stops_at_mapping_and_skips_the_rest() -> None:
     outcomes = [s.outcome for s in result.steps]
     assert outcomes == [StepOutcome.DONE, StepOutcome.NOT_DONE] + [StepOutcome.SKIPPED] * 5
     assert "lives: not found" in result.steps[1].text()
+    assert "what gets out of a hit: not measured (no value is named" in result.steps[1].text()
     assert all("step 2 wasn't done" in s.text() for s in result.steps[2:])
     assert result.run is None
     assert not result.complete

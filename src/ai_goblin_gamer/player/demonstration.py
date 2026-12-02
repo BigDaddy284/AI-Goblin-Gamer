@@ -34,6 +34,7 @@ from ai_goblin_gamer.understanding import (
     Role,
     learn_controls,
     map_game,
+    measure_escapes,
     reach_play,
     rejudge_end_of_level,
 )
@@ -259,6 +260,7 @@ def _map(state: _Run) -> bool:
     state.decide(LEARN_WITH_CHEATS)
     check_limits(adapter, engine, book, frames=plan.limit_frames)
     find_running_out_costs(adapter, engine, book, state.plays[0])
+    escapes = measure_escapes(adapter, book, state.start, state.plays)  # no cheats: none on
     lines = [
         f"started from power-on and pressed {len(found.presses)} button(s) to reach play "
         f"(frame {found.reached.number})",
@@ -266,6 +268,7 @@ def _map(state: _Run) -> bool:
         _role_line(book, Role.HEALTH.subject, "health"),
         _role_line(book, Role.POSITION.subject, "position"),
         _role_line(book, END_OF_LEVEL, "progress"),
+        *escapes.lines(),
     ]
     lives = book.get(Role.LIVES.subject)
     named = lives is not None and lives.confidence > Confidence.UNKNOWN

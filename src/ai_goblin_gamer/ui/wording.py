@@ -16,8 +16,10 @@ from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.reaching import REACHED
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
+    ESCAPES,
     HIT_KIND,
     HITS,
+    MEASURED,
     PLAY_START,
     SETTING,
     SETTINGS,
@@ -56,6 +58,8 @@ KINDS: tuple[tuple[str, str], ...] = (
     (STAGE, "Stages"),
     (STAGES, "Stages"),
     (PLAY_START, "Starting play"),
+    (MEASURED, "Measurements"),
+    (ESCAPES, "Measurements"),
 )
 VALUES = "Values"
 OTHER = "Other"

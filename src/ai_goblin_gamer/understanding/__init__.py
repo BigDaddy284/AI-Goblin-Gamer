@@ -3,6 +3,13 @@
 from ai_goblin_gamer.understanding.candidates import Candidate, CandidateKind, find_candidates
 from ai_goblin_gamer.understanding.controls import ControlEffect, Press, learn_controls
 from ai_goblin_gamer.understanding.ending import EndingLook, EndingOutcome, look_for_ending
+from ai_goblin_gamer.understanding.escapes import (
+    ESCAPES,
+    Escapes,
+    danger_moments,
+    hit_value,
+    measure_escapes,
+)
 from ai_goblin_gamer.understanding.events import (
     Change,
     EventKind,
@@ -40,6 +47,7 @@ from ai_goblin_gamer.understanding.mapping import (
     map_game,
 )
 from ai_goblin_gamer.understanding.measuring import (
+    MEASURED,
     ActionResult,
     LabTest,
     MomentResult,
@@ -88,8 +96,10 @@ from ai_goblin_gamer.understanding.starting import PLAY_START, PlayStart, StartP
 __all__ = [
     "END_OF_GAME",
     "END_OF_LEVEL",
+    "ESCAPES",
     "HITS",
     "HIT_KIND",
+    "MEASURED",
     "PLAY_START",
     "SETTING",
     "SETTINGS",
@@ -105,6 +115,7 @@ __all__ = [
     "ControlEffect",
     "EndingLook",
     "EndingOutcome",
+    "Escapes",
     "EventKind",
     "Evidence",
     "EvidenceKind",
@@ -136,6 +147,7 @@ __all__ = [
     "allowed_confidence",
     "candidate_series",
     "check_rule",
+    "danger_moments",
     "end_of_game_not_seen",
     "end_of_level",
     "end_of_level_not_found",
@@ -150,11 +162,13 @@ __all__ = [
     "find_stages",
     "finding_from_record",
     "finding_to_record",
+    "hit_value",
     "lab_inputs",
     "learn_controls",
     "look_for_ending",
     "make_rule",
     "map_game",
+    "measure_escapes",
     "name_values",
     "reach_play",
     "record_roles",

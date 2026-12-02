@@ -21,6 +21,7 @@ from ai_goblin_gamer.understanding.notebook import Notebook
 from ai_goblin_gamer.understanding.roles import Role, role_place
 
 MEASURE = "measure"
+MEASURED = "measured: "  # the start of each measurement's subject
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,7 +260,7 @@ def _finding(
         for m in results
     )
     level = Confidence.CONFIRMED if n >= 2 else Confidence.HIGH
-    return Finding(f"measured: {action} on {watched.subject}", claim, level, evidence)
+    return Finding(f"{MEASURED}{action} on {watched.subject}", claim, level, evidence)
 
 
 def run_lab_test(

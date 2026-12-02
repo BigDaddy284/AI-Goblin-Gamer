@@ -95,6 +95,7 @@ class LabJob(QObject):
 
     frame = Signal(int, int, object)  # frames watched, the game's frame (-1 at the end), screen
     vision = Signal(object)  # a Vision, sent just before each screen update
+    rules = Signal(object)  # the challenge's checklist (RuleLines), sent after each lab step
     line = Signal(str)
     finished = Signal(object)  # what the job returned
     stopped = Signal()

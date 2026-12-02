@@ -11,10 +11,11 @@ learned is handed to the window when it ends.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Slot
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, InvalidValueError
 from ai_goblin_gamer.player.demonstration import (
+    CHALLENGE,
     TITLES,
     Demonstration,
     DemoSettings,
@@ -38,8 +40,17 @@ from ai_goblin_gamer.player.demonstration import (
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, STOP
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.memory_grid_view import MemoryGridView
+from ai_goblin_gamer.ui.session_view import (
+    RuleLine,
+    clock_text,
+    rule_lines,
+    step_label,
+    stopped_label,
+    summary,
+)
 from ai_goblin_gamer.ui.vision import Vision
 from ai_goblin_gamer.ui.vision_view import show_vision
+from ai_goblin_gamer.understanding import Notebook
 
 START_LAB = "Start the lab"
 WORKING_TEXT = "The lab is at work. Every input comes from the lab."
@@ -52,14 +63,10 @@ STEP_COLOURS = {
 }
 
 
-def summary(result: Demonstration) -> str:
-    """How the demonstration ended, in a line."""
-    if result.complete:
-        return f"Finished: all {len(TITLES)} steps done."
-    stuck = next((s for s in result.steps if s.outcome is not StepOutcome.DONE), None)
-    if stuck is None:
-        return "Finished."
-    return f"Finished: step {stuck.number} ({stuck.title}) wasn't done."
+TICKED = "\u2713"  # a check mark
+NOT_YET_TICKED = "\u25cb"  # an open circle
+MET_COLOUR = "#2e7d32"
+CLOCK_MS = 1000
 
 
 class LabView(QWidget):
@@ -72,6 +79,7 @@ class LabView(QWidget):
         screen: QLabel | None = None,
         on_result: Callable[[Demonstration], None] | None = None,
         settings: DemoSettings | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__()
         if worker is not None and not isinstance(worker, LabWorker):
@@ -82,7 +90,12 @@ class LabView(QWidget):
             raise InvalidValueError("on_result must be a function that takes the Demonstration")
         if settings is not None and not isinstance(settings, DemoSettings):
             raise InvalidValueError(f"expected DemoSettings or None, got {settings!r}")
+        if not callable(clock):
+            raise InvalidValueError("clock must be a function that gives seconds")
         self.worker = worker if worker is not None else LabWorker()
+        self.clock = clock
+        self.started_at: float | None = None
+        self.ended_at: float | None = None
         self.on_result = on_result
         self.settings = settings
         self.adapter: EmulatorAdapter | None = None
@@ -117,6 +130,7 @@ class LabView(QWidget):
         self.steps.setWordWrap(True)
         self.screen_label = screen if screen is not None else QLabel()
         self.memory = MemoryGridView()  # the game's memory, the named values picked out
+        self._build_session()
 
         buttons = QHBoxLayout()
         buttons.addWidget(self.start_button)
@@ -127,15 +141,64 @@ class LabView(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(self.status_label)
         layout.addWidget(self.frames_label)
+        session = QHBoxLayout()
+        session.addWidget(self.step_label, stretch=1)
+        session.addWidget(self.clock_label)
+        layout.addLayout(session)
+        right = QWidget()
+        column = QVBoxLayout(right)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.rules_title)
+        column.addWidget(self.rules, stretch=1)
+        column.addWidget(self.memory, stretch=3)
         side = QSplitter(Qt.Orientation.Horizontal)
         side.setObjectName("labSide")
         side.addWidget(self.steps)
-        side.addWidget(self.memory)
+        side.addWidget(right)
         side.setStretchFactor(0, 3)
         side.setStretchFactor(1, 2)
         layout.addWidget(side, stretch=1)
         if screen is None:
             layout.addWidget(self.screen_label)
+
+    def _build_session(self) -> None:
+        """The step label, the session clock and the rules checklist (DESIGN.md §6.1)."""
+        self.step_label = QLabel()
+        self.step_label.setObjectName("labStep")
+        bigger = QFont(self.step_label.font())
+        bigger.setBold(True)
+        bigger.setPointSizeF(bigger.pointSizeF() * 1.3)
+        self.step_label.setFont(bigger)
+        self.clock_label = QLabel()
+        self.clock_label.setObjectName("labClock")
+        self.clock_label.setFont(bigger)
+        self.rules_title = QLabel(f"The rules: {CHALLENGE.name}")
+        self.rules_title.setObjectName("labRulesTitle")
+        self.rules_title.setWordWrap(True)
+        self.rules = QListWidget()
+        self.rules.setObjectName("labRules")
+        self._show_rules(rule_lines(CHALLENGE, None))
+        self.timer = QTimer(self)
+        self.timer.setInterval(CLOCK_MS)
+        self.timer.timeout.connect(self.tick)
+
+    def _show_rules(self, lines: tuple[RuleLine, ...]) -> None:
+        self.rules.clear()
+        for line in lines:
+            item = QListWidgetItem(f"{TICKED if line.met else NOT_YET_TICKED} {line.text}")
+            item.setToolTip(line.reason)
+            if line.met:
+                item.setForeground(QBrush(QColor(MET_COLOUR)))
+            self.rules.addItem(item)
+
+    @Slot()
+    def tick(self) -> None:
+        """Bring the session clock up to date (each second while the lab works)."""
+        if self.started_at is None:
+            self.clock_label.setText("")
+            return
+        now = self.ended_at if self.ended_at is not None else self.clock()
+        self.clock_label.setText(clock_text(max(0.0, now - self.started_at)))
 
     # --- readiness ----------------------------------------------------------------------------
 
@@ -169,6 +232,11 @@ class LabView(QWidget):
         self.frames = 0
         self.vision = None
         self.steps.clear()
+        self.started_at, self.ended_at = self.clock(), None
+        self.step_label.setText(step_label(0))
+        self._show_rules(rule_lines(CHALLENGE, None))
+        self.tick()
+        self.timer.start()
         if adapter.capabilities.supports(Capability.READ_MEMORY):
             self.memory.clear()
         else:
@@ -180,15 +248,20 @@ class LabView(QWidget):
         running.vision.connect(self._on_vision)
         running.frame.connect(self._on_frame)
         running.line.connect(self._on_step)
+        running.rules.connect(self._on_rules)
         running.finished.connect(self._on_finished)
         running.stopped.connect(self._on_stopped)
         running.failed.connect(self._on_failed)
         self.running = running
 
         def work(watch: Watch, say: Say) -> Demonstration:
+            def look(notebook: Notebook) -> None:  # after each step, on the worker thread
+                watch.look(notebook)
+                running.rules.emit(rule_lines(CHALLENGE, notebook))
+
             adapter.watch_frames(watch.frames)  # every frame the lab plays, whatever plays it
             try:
-                return demonstrate(adapter, settings=settings, say=say, look=watch.look)
+                return demonstrate(adapter, settings=settings, say=say, look=look)
             finally:
                 adapter.watch_frames(None)
 
@@ -224,24 +297,36 @@ class LabView(QWidget):
         item = QListWidgetItem(text)
         self.steps.addItem(item)
         self.steps.scrollToItem(item)
+        done = self.steps.count()
+        if done < len(TITLES):
+            self.step_label.setText(step_label(done))
+
+    @Slot(object)
+    def _on_rules(self, lines: object) -> None:
+        if isinstance(lines, tuple) and all(isinstance(line, RuleLine) for line in lines):
+            self._show_rules(lines)
 
     @Slot(object)
     def _on_finished(self, result: object) -> None:
         if isinstance(result, Demonstration):
             self.result = result
             self._colour(result)
+            self.step_label.setText(summary(result))
             self._done(summary(result))
             if self.on_result is not None:
                 self.on_result(result)
         else:
+            self.step_label.setText("Finished.")
             self._done("Finished.")
 
     @Slot()
     def _on_stopped(self) -> None:
+        self.step_label.setText(stopped_label(self.steps.count()))
         self._done(STOPPED_TEXT)
 
     @Slot(str)
     def _on_failed(self, error: str) -> None:
+        self.step_label.setText(stopped_label(self.steps.count(), error=True))
         self._done(f"The lab couldn't go on: {error}")
 
     def _colour(self, result: Demonstration) -> None:
@@ -251,6 +336,9 @@ class LabView(QWidget):
                 item.setForeground(QBrush(QColor(STEP_COLOURS[step.outcome])))
 
     def _done(self, status: str) -> None:
+        self.ended_at = self.clock()
+        self.timer.stop()
+        self.tick()  # the clock stands still from here
         self.running = None
         self.busy = False
         self.status_label.setText(status)

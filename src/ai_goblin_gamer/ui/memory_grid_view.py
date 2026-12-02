@@ -7,7 +7,7 @@ listed in a legend by plain name and place; the bytes that changed since the las
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase
+from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -47,6 +47,10 @@ class MemoryGridView(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.grid: Grid | None = None
+        # What each cell shows now (text, colour, changed): only cells that differ are touched,
+        # so a page of memory twenty times a second costs the window little.
+        self._shown: dict[int, tuple[str, str | None, bool]] = {}
+        self._labels: tuple[str, ...] = ()
         self.title = QLabel(TITLE)
         self.title.setObjectName("memoryTitle")
         self.note = QLabel(NOTHING_YET)
@@ -58,12 +62,18 @@ class MemoryGridView(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table.setHorizontalHeaderLabels([f"{c:X}" for c in range(ROW_BYTES)])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setMinimumSectionSize(1)
-        self.table.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.table.setFont(fixed)
+        # Fixed sizes, worked out once: resizing to contents on every look costs far too much.
+        metrics = QFontMetrics(fixed)
+        across = self.table.horizontalHeader()
+        across.setMinimumSectionSize(1)
+        across.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        across.setDefaultSectionSize(metrics.horizontalAdvance("WW") + 8)
+        down = self.table.verticalHeader()
+        down.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        down.setDefaultSectionSize(metrics.height() + 4)
+        down.setFixedWidth(metrics.horizontalAdvance("0x00000") + 8)
         self.legend = QListWidget()
         self.legend.setObjectName("memoryLegend")
         self.legend.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -92,7 +102,8 @@ class MemoryGridView(QWidget):
         self.note.setText(text)
         self.stack.setCurrentWidget(self.note)
         self.legend.clear()
-        self.table.setRowCount(0)
+        self.table.setRowCount(0)  # every cell goes, so each is made and shown afresh
+        self._labels = ()
 
     def show_grid(self, grid: Grid) -> None:
         """Show one look at the page."""
@@ -104,9 +115,10 @@ class MemoryGridView(QWidget):
         rows = (page.size + ROW_BYTES - 1) // ROW_BYTES
         if self.table.rowCount() != rows:
             self.table.setRowCount(rows)
-        self.table.setVerticalHeaderLabels(
-            [f"0x{page.start + r * ROW_BYTES:04X}" for r in range(rows)]
-        )
+        labels = tuple(f"0x{page.start + r * ROW_BYTES:04X}" for r in range(rows))
+        if labels != self._labels:
+            self.table.setVerticalHeaderLabels(list(labels))
+            self._labels = labels
         colour_at = self._colours(grid)
         bold = QFont(self.table.font())
         bold.setBold(True)
@@ -123,20 +135,24 @@ class MemoryGridView(QWidget):
         return colour_at
 
     def _cell(self, grid: Grid, offset: int, colour: QColor | None, bold: QFont) -> None:
+        if offset >= grid.page.size:
+            text = ""
+        elif grid.data is None:
+            text = UNREAD
+        else:
+            text = f"{grid.data[offset]:02X}"
+        changed = offset in grid.changed
+        state = (text, None if colour is None else colour.name(), changed)
         row, column = divmod(offset, ROW_BYTES)
         item = self.table.item(row, column)
+        if item is not None and self._shown.get(offset) == state:
+            return
+        self._shown[offset] = state
         if item is None:
             item = QTableWidgetItem()
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, column, item)
-        on_page = offset < grid.page.size
-        if not on_page:
-            item.setText("")
-        elif grid.data is None:
-            item.setText(UNREAD)
-        else:
-            item.setText(f"{grid.data[offset]:02X}")
-        changed = offset in grid.changed
+        item.setText(text)
         item.setFont(bold if changed else self.table.font())
         if colour is not None:
             item.setBackground(QBrush(colour))
@@ -146,6 +162,11 @@ class MemoryGridView(QWidget):
             item.setForeground(QBrush())
 
     def _legend(self, grid: Grid) -> None:
+        wanted = ([CANT_READ_PAGE] if grid.data is None else []) + [
+            f"{n.name}: {n.place}" for n in grid.named
+        ]
+        if list(self.legend_texts()) == wanted:
+            return
         self.legend.clear()
         if grid.data is None:
             self.legend.addItem(CANT_READ_PAGE)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -124,6 +126,37 @@ def test_the_lab_view_shows_the_grid_it_is_sent(qapp: QApplication) -> None:
     assert view.memory.note.text() == NOTHING_YET
     view.stop()
     wait_until(qapp, lambda: not view.busy)
+
+
+def test_a_look_costs_the_window_little(qapp: QApplication) -> None:
+    """Twenty looks a second while the lab plays: each must leave the window time to spare."""
+    view = MemoryGridView()
+    view.resize(500, 500)
+    view.show()
+    looks = 100
+    began = time.perf_counter()
+    for n in range(looks):
+        data = bytes((b + n) % 256 if b % 5 == 0 else b for b in range(256))
+        view.show_grid(Grid(PAGE, data, NAMED, frozenset(range(0, 256, 5))))
+        qapp.processEvents()
+    each = (time.perf_counter() - began) / looks
+    assert each < 0.015
+    assert view.cell_text(5) == f"{(5 + looks - 1) % 256:02X}"
+
+
+def test_only_what_changed_is_redrawn(qapp: QApplication) -> None:
+    view = MemoryGridView()
+    view.show_grid(Grid(PAGE, DATA, NAMED))
+    cells: list[int] = []
+    view.table.model().dataChanged.connect(lambda *_: cells.append(1))
+    first = view.legend.item(0)
+    view.show_grid(Grid(PAGE, DATA, NAMED))  # the same look again
+    assert cells == []
+    assert view.legend.item(0) is first  # the legend is left as it is
+    view.show_grid(Grid(PAGE, bytes([0xEE]) + DATA[1:], NAMED))
+    assert cells  # one byte changed: its cell is redrawn
+    assert view.cell_text(0) == "EE"
+    assert view.legend.item(0) is first
 
 
 def test_invalid_input_is_refused(qapp: QApplication) -> None:

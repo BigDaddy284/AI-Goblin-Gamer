@@ -22,8 +22,10 @@ pytestmark = pytest.mark.gui
 class Heard(QObject):
     """Everything a job told the window, and on which thread (it lives on the window's)."""
 
-    def __init__(self, job: LabJob) -> None:
+    def __init__(self, job: LabJob, worker: LabWorker | None = None) -> None:
         super().__init__()
+        self.worker = worker
+        self.busy_at_end: list[bool] = []  # was the worker still busy when the end was heard
         self.frames: list[tuple[int, int, bool]] = []
         self.lines: list[str] = []
         self.ends: list[str] = []
@@ -59,6 +61,8 @@ class Heard(QObject):
 
     def end(self, how: str) -> None:
         self.threads.add(threading.current_thread())
+        if self.worker is not None:
+            self.busy_at_end.append(self.worker.busy)
         self.ends.append(how)
 
 
@@ -81,12 +85,13 @@ def test_a_job_runs_off_the_window_thread_and_tells_it_everything(qapp: QApplica
     worker.busy_changed.connect(busy.append)
     game = connected()
     job = LabJob()
-    heard = Heard(job)
+    heard = Heard(job, worker)  # connected before the job starts, as the views do
     assert worker.start(job, game, play_work(game))
     assert worker.busy
     assert worker.job is job
     wait_until(qapp, lambda: bool(heard.ends))
     assert heard.ends == ["finished"]
+    assert heard.busy_at_end == [False]  # free before the end was heard: a new job can start
     (run,) = heard.results
     assert isinstance(run, CountedRun)
     assert run.passed
@@ -150,10 +155,11 @@ def test_an_error_is_told_and_the_worker_is_free_again(qapp: QApplication) -> No
         raise ValueError("something went wrong")
 
     job = LabJob()
-    heard = Heard(job)
+    heard = Heard(job, worker)
     worker.start(job, game, broken)
     wait_until(qapp, lambda: bool(heard.ends))
     assert heard.ends == ["failed: ValueError: something went wrong"]
+    assert heard.busy_at_end == [False]
     assert not worker.busy
     again = LabJob()
     heard = Heard(again)

@@ -44,6 +44,8 @@ class LabWorker(QObject):
     """Runs one lab job at a time off the window's thread."""
 
     busy_changed = Signal(bool)
+    # From the worker thread to this object, on the window's thread: how the job ended.
+    _ended = Signal(object, str, object)  # the job, "finished" / "stopped" / "failed", what
 
     def __init__(self, update_ms: int = UPDATE_MS) -> None:
         super().__init__()
@@ -51,6 +53,7 @@ class LabWorker(QObject):
         self.job: LabJob | None = None  # the job running now
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._ended.connect(self._end)
 
     @property
     def update_ms(self) -> int:
@@ -76,10 +79,6 @@ class LabWorker(QObject):
             raise InvalidValueError("work must be a function that takes watch and say")
         if self.busy:
             return False
-        # Connected before the caller's own slots see the end: the worker is free by then.
-        job.finished.connect(self._finished)
-        job.stopped.connect(self._stopped)
-        job.failed.connect(self._failed)
         self.job = job
         self._stop.clear()
         self.busy_changed.emit(True)
@@ -124,30 +123,26 @@ class LabWorker(QObject):
         try:
             result = work(watch, job.line.emit)
         except LabStoppedError:
-            job.stopped.emit()
+            self._ended.emit(job, "stopped", None)
         except Exception as error:  # shown in the window, never hidden
-            job.failed.emit(f"{type(error).__name__}: {error}")
+            self._ended.emit(job, "failed", f"{type(error).__name__}: {error}")
         else:
             job.frame.emit(watched, -1, None)
-            job.finished.emit(result)
+            self._ended.emit(job, "finished", result)
 
     # --- on the window's thread ---------------------------------------------------------------
 
-    @Slot(object)
-    def _finished(self, _result: object) -> None:
-        self._ended()
-
-    @Slot()
-    def _stopped(self) -> None:
-        self._ended()
-
-    @Slot(str)
-    def _failed(self, _error: str) -> None:
-        self._ended()
-
-    def _ended(self) -> None:
+    @Slot(object, str, object)
+    def _end(self, job: LabJob, how: str, what: object) -> None:
+        """The worker is free again before anyone hears how the job ended."""
         if self._thread is not None:
             self._thread.join()  # it has sent its last word; this returns at once
             self._thread = None
         self.job = None
         self.busy_changed.emit(False)
+        if how == "finished":
+            job.finished.emit(what)
+        elif how == "stopped":
+            job.stopped.emit()
+        else:
+            job.failed.emit(str(what))

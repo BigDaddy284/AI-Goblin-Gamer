@@ -17,7 +17,7 @@ from mock_emuhawk import MockEmuHawk
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.adapters.bizhawk import PROTOCOL_VERSION, BizHawkAdapter, bridge_script
-from ai_goblin_gamer.core import AdapterError, Button, Capability, Frame
+from ai_goblin_gamer.core import AdapterError, Button, Capability, Frame, InvalidValueError
 from practice_game import BUTTONS, PracticeGame
 
 Pair = tuple[BizHawkAdapter, MockEmuHawk]
@@ -392,3 +392,42 @@ def test_the_mock_refuses_more_than_4096_bytes_in_one_call(
     with pytest.raises(AdapterError, match="more than 4096"):
         adapter.read_memory("Big", 0, 4097)
     assert adapter.read_memory("Big", 0, 4096) == bytes(4096)
+
+
+# --- T-624a: Power and Reset are the console's, not the game's -------------------------------
+
+
+def test_console_controls_are_not_offered_and_cant_be_pressed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening())
+    emuhawk.console_controls = ("Power", "Reset")
+    emuhawk.start()
+    try:
+        with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+            adapter.connect()
+        assert adapter.console_controls == ("Power", "Reset")
+        assert [b.name for b in adapter.capabilities.buttons] == sorted(BUTTONS)
+        with pytest.raises(InvalidValueError):
+            adapter.set_buttons([Button("Reset")])
+        adapter.advance_frames(3)
+        assert emuhawk.pressed.get("Reset") is not True
+        assert emuhawk.pressed.get("Power") is not True
+        (line,) = [r.getMessage() for r in caplog.records if "Connected to EmuHawk" in r.message]
+        assert line.endswith("; console controls left alone: Power, Reset")
+        assert f"{len(BUTTONS)} buttons" in line
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+
+
+def test_without_console_controls_the_log_doesnt_mention_them(
+    lua_pair: Callable[..., Pair], caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        adapter, _emuhawk = lua_pair()
+    assert adapter.console_controls == ()
+    (line,) = [r.getMessage() for r in caplog.records if "Connected to EmuHawk" in r.message]
+    assert "console controls" not in line

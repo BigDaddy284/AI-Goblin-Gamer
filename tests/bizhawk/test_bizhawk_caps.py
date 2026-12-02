@@ -8,6 +8,7 @@ from fake_bridge import Behaviour, FakeBridge
 from ai_goblin_gamer.adapters.bizhawk import (
     BizHawkAdapter,
     bridge_script,
+    console_controls,
     parse_caps,
     unreadable_domains,
 )
@@ -114,3 +115,21 @@ def test_lua_handles_caps() -> None:
     for needed in ("handlers.CAPS", "memory.getmemorydomainlist", "memory.getmemorydomainsize"):
         assert needed in script
     assert "joypad.get()" in script
+
+
+# --- T-624a: the console's own power and reset controls are not buttons ---------------------
+
+
+def test_console_controls_are_left_out_and_named() -> None:
+    names = ["P1 A", "Power", "P1 Start", "reset", "P1 Reset", "Powerup", " RESET "]
+    payload = f"{h('RAM')}:16;" + ",".join(h(n) for n in names)
+    assert console_controls(payload) == ("Power", "reset", " RESET ")
+    caps = parse_caps(payload)
+    assert [b.name for b in caps.buttons] == ["P1 A", "P1 Start", "P1 Reset", "Powerup"]
+
+
+def test_without_console_controls_nothing_is_left_out() -> None:
+    payload = f"{h('RAM')}:16;{h('P1 A')},{h('P1 B')}"
+    assert console_controls(payload) == ()
+    assert [b.name for b in parse_caps(payload).buttons] == ["P1 A", "P1 B"]
+    assert console_controls(f"{h('RAM')}:16;") == ()

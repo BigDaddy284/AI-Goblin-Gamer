@@ -71,6 +71,7 @@ class MockEmuHawk:
         self.states: dict[str, bytes] = {}
         self.saved = 0
         self.system = "PRACTICE"  # "NULL" until a game is open, as in EmuHawk
+        self.console_controls: tuple[str, ...] = ()  # e.g. Power, Reset, as on a console
         self.axes: dict[str, int] = {}  # analog controls, as on some systems' controllers
         self.errors: list[str] = []
         self.sessions = 0
@@ -200,7 +201,8 @@ class MockEmuHawk:
         def joypad_get() -> Any:
             if self.system == "NULL":
                 return lua.table_from({})  # no game open: no controller yet
-            return lua.table_from({**dict.fromkeys(BUTTONS, False), **self.axes})
+            names = (*BUTTONS, *self.console_controls)
+            return lua.table_from({**dict.fromkeys(names, False), **self.axes})
 
         def joypad_set(state: Any) -> None:
             self.pressed = {k: bool(v) for k, v in state.items()}

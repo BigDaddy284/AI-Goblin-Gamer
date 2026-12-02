@@ -131,6 +131,21 @@ def unreadable_domains(payload: str) -> tuple[str, ...]:
     return names
 
 
+# What EmuHawk calls the console's own power and reset controls. They restart the game, so
+# they are never offered as buttons (power-on is its own command). A rule about the emulator's
+# naming, not about any game.
+CONSOLE_CONTROLS = frozenset({"power", "reset"})
+
+
+def _button_names(payload: str) -> list[str]:
+    return [_unhex(b) for b in filter(None, _caps_parts(payload)[1].split(","))]
+
+
+def console_controls(payload: str) -> tuple[str, ...]:
+    """The console's own controls among the buttons a CAPS reply lists; they are not offered."""
+    return tuple(n for n in _button_names(payload) if n.strip().casefold() in CONSOLE_CONTROLS)
+
+
 def parse_caps(payload: str, supported: frozenset[Capability] = frozenset()) -> Capabilities:
     """Parse a CAPS reply: ``hex(domain):size,...;hex(button),...[;hex(unreadable domain),...]``.
 
@@ -138,7 +153,7 @@ def parse_caps(payload: str, supported: frozenset[Capability] = frozenset()) -> 
     ``unreadable_domains``. Those domains are not offered.
     """
     unreadable = unreadable_domains(payload)
-    domain_part, button_part = payload.split(";")[:2]
+    domain_part = _caps_parts(payload)[0]
     regions = []
     for item in filter(None, domain_part.split(",")):
         name_hex, _, size_text = item.partition(":")
@@ -152,7 +167,8 @@ def parse_caps(payload: str, supported: frozenset[Capability] = frozenset()) -> 
     if any(region.name in unreadable for region in regions):
         raise AdapterError("protocol error: a domain was reported both readable and unreadable")
     try:
-        buttons = tuple(Button(_unhex(b)) for b in filter(None, button_part.split(",")))
+        left_out = set(console_controls(payload))
+        buttons = tuple(Button(n) for n in _button_names(payload) if n not in left_out)
         return Capabilities(supported, tuple(regions), buttons)
     except InvalidValueError as exc:
         raise AdapterError(f"EmuHawk reported invalid capabilities: {exc}") from None
@@ -188,6 +204,7 @@ class BizHawkAdapter(EmulatorAdapter):
         self._states: set[str] = set()
         # Domains EmuHawk listed on the last connect but couldn't read; they are not offered.
         self.unreadable: tuple[str, ...] = ()
+        self.console_controls: tuple[str, ...] = ()  # e.g. Power, Reset: never pressed
         # How fast EmuHawk answers, logged now and then (T-623a).
         self.stats = RequestStats(LOG.info)
 
@@ -377,8 +394,9 @@ class BizHawkAdapter(EmulatorAdapter):
             reply = self._request("CAPS")
             caps = parse_caps(reply, self.SUPPORTED)
             self.unreadable = unreadable_domains(reply)
+            self.console_controls = console_controls(reply)
             LOG.info(
-                "Connected to EmuHawk: domains %s; %d buttons (%s)%s",
+                "Connected to EmuHawk: domains %s; %d buttons (%s)%s%s",
                 ", ".join(
                     f"{r.name} {r.size} bytes{'' if r.writable else ' read-only'}"
                     for r in caps.regions
@@ -386,6 +404,9 @@ class BizHawkAdapter(EmulatorAdapter):
                 len(caps.buttons),
                 ", ".join(b.name for b in caps.buttons),
                 f"; listed but unreadable: {', '.join(self.unreadable)}" if self.unreadable else "",
+                f"; console controls left alone: {', '.join(self.console_controls)}"
+                if self.console_controls
+                else "",
             )
             return caps
         except Exception:

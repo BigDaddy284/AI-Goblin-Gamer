@@ -10,6 +10,7 @@ from ai_goblin_gamer.challenges.model import (
     Rule,
     RuleKind,
     Way,
+    bonus_stages,
     challenge_from_record,
     challenge_to_record,
     hit_kind_place,
@@ -23,6 +24,8 @@ from ai_goblin_gamer.challenges.model import (
     offer_settings,
     setting_place,
     setting_values,
+    stage_findings,
+    stages_looked_at,
 )
 from ai_goblin_gamer.challenges.referee import Outcome, RunRecord, Score, Verdict, judge
 from ai_goblin_gamer.challenges.runs import (
@@ -56,6 +59,7 @@ __all__ = [
     "SetUp",
     "Verdict",
     "Way",
+    "bonus_stages",
     "challenge_from_record",
     "challenge_to_record",
     "hit_kind_place",
@@ -75,4 +79,6 @@ __all__ = [
     "set_up",
     "setting_place",
     "setting_values",
+    "stage_findings",
+    "stages_looked_at",
 ]

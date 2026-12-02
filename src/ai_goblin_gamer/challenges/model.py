@@ -17,13 +17,15 @@ from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
     HIT_KIND,
     SETTING,
+    STAGE,
+    STAGES,
     Confidence,
     Finding,
     Notebook,
     Role,
     role_place,
 )
-from ai_goblin_gamer.understanding.places import value_places
+from ai_goblin_gamer.understanding.places import first_details, usable, value_places
 
 
 class Finish(Enum):
@@ -43,6 +45,7 @@ class RuleKind(Enum):
     SETTING = "game setup"  # a setting at a chosen value from the start, never changing
     ONLY_HITS = "only certain hits"  # health goes down only during the allowed kinds of hit
     WAY = "a particular way"  # a value measured at chosen moments, reported as a score
+    FOR_REAL = "bonus stages played for real"  # no idling or skipping in stages that end alone
 
 
 _ROLE_OF: dict[RuleKind, Role] = {
@@ -122,9 +125,10 @@ def _check_way(rule: Rule) -> None:
 
 
 def _check_frames(rule: Rule) -> None:
-    if rule.kind is RuleKind.TIME_LIMIT:
+    if rule.kind in (RuleKind.TIME_LIMIT, RuleKind.FOR_REAL):
         if isinstance(rule.frames, bool) or not isinstance(rule.frames, int) or rule.frames < 1:
-            raise InvalidValueError("a time limit needs a positive number of frames")
+            what = "a time limit" if rule.kind is RuleKind.TIME_LIMIT else "playing for real"
+            raise InvalidValueError(f"{what} needs a positive number of frames")
     elif rule.frames is not None:
         raise InvalidValueError(f"{rule.kind.value} takes no number of frames")
 
@@ -208,6 +212,11 @@ class Rule:
             return f"hits only while {self.place} is {values}"
         if self.kind is RuleKind.WAY and self.way is not None:
             return f"scored on {self.way.describe()}"
+        if self.kind is RuleKind.FOR_REAL:
+            return (
+                f"bonus stages played for real (never {self.frames} frames with nothing "
+                "pressed, no skips)"
+            )
         return str(self.kind.value)
 
     @property
@@ -402,11 +411,61 @@ def _way_need(rule: Rule, notebook: Notebook) -> Need:
     return Need(rule.describe(), True, "measured from values the lab found")
 
 
+def stage_findings(notebook: Notebook) -> tuple[Finding | None, tuple[Finding, ...]]:
+    """The lab's own look at stages (found or not), and its usable stage findings."""
+    looked = _own(notebook.get(STAGES))
+    stages = tuple(
+        f for f in notebook if f.subject.startswith(STAGE) and usable(f) and _own(f) is not None
+    )
+    return looked, stages
+
+
+def stages_looked_at(looked: Finding) -> tuple[int, ...]:
+    """The stage values the lab looked at, from its stages finding."""
+    values: set[int] = set()
+    for evidence in looked.evidence:
+        if evidence.details.get("kind") == "stages":
+            values.update(int(v) for v in evidence.details.get("values", ()))
+    return tuple(sorted(values))
+
+
+def bonus_stages(notebook: Notebook) -> dict[int, tuple[Mapping[str, Any], tuple[str, ...]]]:
+    """Each stage that ends on its own: its value, where the progress value is, its skips."""
+    _, stages = stage_findings(notebook)
+    bonus = {}
+    for finding in stages:
+        details = first_details(finding)
+        if details is not None and details.get("ends_after") is not None:
+            bonus[int(details["value"])] = (details, tuple(str(b) for b in details["skips"]))
+    return bonus
+
+
+def _for_real_need(rule: Rule, notebook: Notebook) -> Need:
+    looked, _ = stage_findings(notebook)
+    if looked is None:
+        return Need(
+            rule.describe(), False, "the lab hasn't looked for stages that end on their own"
+        )
+    if looked.found_with_cheats:
+        return Need(rule.describe(), False, "the lab looked at stages only with cheats on")
+    bonus = bonus_stages(notebook)
+    if not bonus:
+        return Need(
+            rule.describe(), True, f"no stage it looked at ends on its own ({looked.claim})"
+        )
+    return Need(
+        rule.describe(),
+        True,
+        f"stages that end on their own: {', '.join(str(v) for v in sorted(bonus))}",
+    )
+
+
 def _rule_need(rule: Rule, notebook: Notebook) -> Need:
     special = {
         RuleKind.SETTING: _setting_need,
         RuleKind.ONLY_HITS: _hits_need,
         RuleKind.WAY: _way_need,
+        RuleKind.FOR_REAL: _for_real_need,
     }.get(rule.kind)
     if special is not None:
         return special(rule, notebook)
@@ -457,6 +516,8 @@ def offer_rules(notebook: Notebook) -> tuple[RuleKind, ...]:
             if kind is RuleKind.ONLY_HITS
             else bool(offer_measures(notebook))
             if kind is RuleKind.WAY
+            else _for_real_need(Rule(kind, 1), notebook).met
+            if kind is RuleKind.FOR_REAL
             else _rule_need(Rule(kind, 1 if kind is RuleKind.TIME_LIMIT else None), notebook).met
         )
     )

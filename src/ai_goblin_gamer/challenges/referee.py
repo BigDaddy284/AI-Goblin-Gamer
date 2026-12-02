@@ -26,10 +26,13 @@ from ai_goblin_gamer.challenges.model import (
     Rule,
     RuleKind,
     Way,
+    bonus_stages,
     hit_kind_place,
     known_values,
     needs,
     setting_place,
+    stage_findings,
+    stages_looked_at,
 )
 from ai_goblin_gamer.core import Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import Recording
@@ -275,7 +278,59 @@ def _hits_breaks(
     return None, None
 
 
-_CHECKS = {RuleKind.SETTING: _setting_breaks, RuleKind.ONLY_HITS: _hits_breaks}
+def _stage_series(
+    notebook: Notebook, recording: Recording, end: int
+) -> tuple[Any | None, str | None]:
+    """The progress value at each record, or why stages can't be told in this run."""
+    looked, _ = stage_findings(notebook)
+    level = notebook.get(END_OF_LEVEL)
+    place = first_details(level) if level is not None else None
+    if looked is None:
+        return None, None  # reported by the needs
+    if place is None:
+        return None, "where the progress value is isn't known, so stages can't be told"
+    series = _series(recording, place)
+    if series is None:
+        return None, f"the progress value's memory ({place.get('region')}) wasn't recorded"
+    played = series[: max(end, 1)]  # the stages inputs were pressed in, up to the finish
+    unseen = sorted({int(v) for v in played} - set(stages_looked_at(looked)))
+    if unseen:
+        where = ", ".join(str(v) for v in unseen)
+        return None, f"the lab hasn't looked at the stage(s) at {where} for playing for real"
+    return series, None
+
+
+def _for_real_breaks(
+    rule: Rule, notebook: Notebook, recording: Recording, end: int
+) -> tuple[_Break | None, str | None]:
+    series, unmet = _stage_series(notebook, recording, end)
+    if series is None:
+        return None, unmet
+    bonus = bonus_stages(notebook)
+    records = recording.records
+    idle = 0
+    for i in range(1, end + 1):
+        stage = int(series[i - 1])  # the stage the input at record i was pressed in
+        if stage not in bonus:
+            idle = 0
+            continue
+        held = {b.name for b in records[i].inputs}
+        skipped = sorted(set(bonus[stage][1]) & held)
+        if skipped:
+            reason = f"{skipped[0]} was pressed in the stage at {stage}, which skips it"
+            return _Break(i, rule.describe(), reason), None
+        idle = idle + 1 if not held else 0
+        if idle > (rule.frames or 0):
+            reason = f"nothing was pressed for {idle} frames in the stage at {stage}"
+            return _Break(i, rule.describe(), reason), None
+    return None, None
+
+
+_CHECKS = {
+    RuleKind.SETTING: _setting_breaks,
+    RuleKind.ONLY_HITS: _hits_breaks,
+    RuleKind.FOR_REAL: _for_real_breaks,
+}
 
 
 def _breaks(

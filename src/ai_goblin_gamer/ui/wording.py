@@ -60,6 +60,15 @@ KINDS: tuple[tuple[str, str], ...] = (
 VALUES = "Values"
 OTHER = "Other"
 
+# Badge colours (background, text), most sure greenest.
+BADGE_COLOURS = {
+    Confidence.CONFIRMED: ("#2e7d32", "#ffffff"),
+    Confidence.HIGH: ("#00897b", "#ffffff"),
+    Confidence.MEDIUM: ("#f9a825", "#000000"),
+    Confidence.GUESS: ("#9e9e9e", "#000000"),
+    Confidence.UNKNOWN: ("#e0e0e0", "#424242"),
+}
+
 BADGES = {
     Confidence.CONFIRMED: "Confirmed",
     Confidence.HIGH: "High",
@@ -189,6 +198,10 @@ class Wording:
             if place != subject and self._pattern.fullmatch(place):
                 return place
         return None
+
+    def says(self, finding: Finding) -> str:
+        """What the finding says, in plain words, its own place called "this value"."""
+        return self.plain(finding.claim, own=self.own_place(finding))
 
     def claim(self, finding: Finding) -> str:
         """What the finding says, in plain words."""

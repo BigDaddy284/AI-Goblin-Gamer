@@ -61,8 +61,13 @@ def test_no_game_controls(window: MainWindow) -> None:
     ours = [
         b for b in window.findChildren(QAbstractButton) if b.parent() is not window.tabs.tabBar()
     ]
-    # Show details only shows more of a finding.
-    assert sorted(b.text() for b in ours) == ["Connect", "Disconnect", "Show details"]
+    # Show details (Map and Notebook) only shows more of what the lab found.
+    assert sorted(b.text() for b in ours) == [
+        "Connect",
+        "Disconnect",
+        "Show details",
+        "Show details",
+    ]
 
 
 def test_cli_opens_window_headless() -> None:

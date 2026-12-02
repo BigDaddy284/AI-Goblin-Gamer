@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWid
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.ui.game_view import GameView
+from ai_goblin_gamer.ui.map_view import MapView
 from ai_goblin_gamer.ui.notebook_view import NotebookView
 from ai_goblin_gamer.understanding import Notebook
 
@@ -60,8 +61,13 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("mainTabs")
         self.game_view = GameView(adapter_factory, on_status=self.statusBar().showMessage)
+        self.map_view = MapView()
         self.notebook_view = NotebookView()
-        views: dict[str, QWidget] = {"Game": self.game_view, "Notebook": self.notebook_view}
+        views: dict[str, QWidget] = {
+            "Game": self.game_view,
+            "Map": self.map_view,
+            "Notebook": self.notebook_view,
+        }
         for name, text in TABS:
             self.tabs.addTab(views.get(name) or _placeholder(text), name)
 
@@ -84,7 +90,8 @@ class MainWindow(QMainWindow):
         self.cheats_banner.setVisible(active)
 
     def show_notebook(self, notebook: Notebook | None) -> None:
-        """Show the game's notebook in the Notebook tab (None: no notebook yet)."""
+        """Show the game's notebook in the Map and Notebook tabs (None: no notebook yet)."""
+        self.map_view.show_notebook(notebook)
         self.notebook_view.show_notebook(notebook)
 
     def tab_names(self) -> tuple[str, ...]:

@@ -27,6 +27,7 @@ from ai_goblin_gamer.challenges.runs import (
     prove_counted_run,
     save_counted_run,
 )
+from ai_goblin_gamer.challenges.setup import SetUp, set_up
 
 __all__ = [
     "NO_CHEATS",
@@ -41,6 +42,7 @@ __all__ = [
     "Rule",
     "RuleKind",
     "RunRecord",
+    "SetUp",
     "Verdict",
     "challenge_from_record",
     "challenge_to_record",
@@ -53,6 +55,7 @@ __all__ = [
     "play_counted_run",
     "prove_counted_run",
     "save_counted_run",
+    "set_up",
     "setting_place",
     "setting_values",
 ]

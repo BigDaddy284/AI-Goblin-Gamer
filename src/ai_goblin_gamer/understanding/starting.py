@@ -75,6 +75,37 @@ class PlayStart:
             f"({', '.join(self.responsive)}), where {len(self.responsive_before)} did before"
         )
 
+    @classmethod
+    def from_finding(cls, finding: Finding) -> PlayStart | None:
+        """The way in that a "how play starts" finding records, or None if it records none."""
+        if not isinstance(finding, Finding) or finding.subject != PLAY_START:
+            raise InvalidValueError(f"expected the '{PLAY_START}' finding, got {finding!r}")
+        for evidence in finding.evidence:
+            details = evidence.details
+            if not evidence.supports or "presses" not in details or len(evidence.frames) != 2:
+                continue
+            try:
+                presses = tuple(
+                    StartPress(
+                        Button(str(p["button"])),
+                        Press(p["press"]),
+                        tuple(str(b) for b in p["responsive_after"]),
+                    )
+                    for p in details["presses"]
+                )
+                start, reached = evidence.frames
+                return cls(
+                    start,
+                    tuple(str(b) for b in details["responsive_before"]),
+                    presses,
+                    reached,
+                    int(details["frames"]),
+                    int(details["settle"]),
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise InvalidValueError(f"a damaged '{PLAY_START}' finding: {exc}") from exc
+        return None
+
     def to_finding(self) -> Finding:
         evidence = Evidence(
             EvidenceKind.EXPERIMENT,

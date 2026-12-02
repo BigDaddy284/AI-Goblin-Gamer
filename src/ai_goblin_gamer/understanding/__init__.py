@@ -74,7 +74,13 @@ from ai_goblin_gamer.understanding.relationships import (
     find_relationships,
 )
 from ai_goblin_gamer.understanding.roles import Role, name_values, record_roles, role_place
-from ai_goblin_gamer.understanding.settings import SETTING, SETTINGS, Choice, find_settings
+from ai_goblin_gamer.understanding.settings import (
+    SETTING,
+    SETTINGS,
+    Choice,
+    find_settings,
+    tap_steps,
+)
 from ai_goblin_gamer.understanding.starting import PLAY_START, PlayStart, StartPress, reach_play
 
 __all__ = [
@@ -147,6 +153,7 @@ __all__ = [
     "rejudge_end_of_level",
     "role_place",
     "run_lab_test",
+    "tap_steps",
     "value_places",
     "value_series",
     "watch_role",

@@ -47,6 +47,11 @@ class Choice:
 Looks = list[dict[str, bytes]]  # memory at each look, from the play moment on
 
 
+def tap_steps(button: Button, taps: int, gap: int, length: int) -> list[list[Button]]:
+    """A button tapped ``taps`` times, ``gap`` frames apart, padded to ``length`` frames."""
+    return [[button] if k % gap == 0 and k < taps * gap else [] for k in range(length)]
+
+
 def _whole(value: object, name: str, least: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < least:
         raise InvalidValueError(f"{name} must be a whole number of at least {least}")
@@ -163,9 +168,7 @@ def _search(
     for screen in range(len(path) + 1):
         for button in adapter.capabilities.buttons:
             for count in range(1, taps + 1):
-                tapping = [
-                    [button] if k % gap == 0 and k < count * gap else [] for k in range(taps * gap)
-                ]
+                tapping = tap_steps(button, count, gap, taps * gap)
                 looks = _run(adapter, path, tapping, screen, regions, hold)
                 moved = _moving(looks)
                 if screen == len(path):
@@ -199,7 +202,7 @@ def _search(
             ),
         )
     return tuple(
-        _finding(region, address, base[0][region][address], choices, hold)
+        _finding(region, address, base[0][region][address], choices, (hold, gap, taps * gap))
         for (region, address), choices in sorted(settings.items())
     )
 
@@ -209,8 +212,13 @@ def _order(choice: Choice) -> tuple[int, int, str]:
 
 
 def _finding(
-    region: str, address: int, plain: int, choices: Mapping[Choice, int], hold: int
+    region: str,
+    address: int,
+    plain: int,
+    choices: Mapping[Choice, int],
+    timing: tuple[int, int, int],  # hold, gap and the length of each try's tapping
 ) -> Finding:
+    hold, gap, length = timing
     subject = f"{region} 0x{address:04X}"
     values = sorted({plain, *choices.values()})
     by_value: dict[int, list[Choice]] = {}
@@ -243,6 +251,8 @@ def _finding(
                 "screen": choice.screen,
                 "button": choice.button,
                 "taps": choice.taps,
+                "gap": gap,
+                "length": length,
                 "value": value,
                 "plain": plain,
                 "values": tuple(values),

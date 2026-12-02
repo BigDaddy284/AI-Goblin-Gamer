@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QObject, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
@@ -26,6 +27,7 @@ from ai_goblin_gamer.ui.attempt_view import NOT_YET, PROVEN
 from ai_goblin_gamer.ui.lab_view import STEP_COLOURS, STOPPED_TEXT, WORKING_TEXT, LabView, summary
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
 from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, MainWindow
+from ai_goblin_gamer.ui.vision import Vision, readouts
 from ai_goblin_gamer.understanding import Finding, Notebook
 from practice_adapter import PracticeAdapter
 
@@ -54,6 +56,38 @@ class Lab:
         self.window.close()
 
 
+class Seen(QObject):
+    """What the lab saw (AI vision), with how many steps the view showed when it was heard.
+
+    Connected once the job has started, so it may miss the first few; the view's own slots,
+    connected before, heard every step in order.
+    """
+
+    def __init__(self, view: LabView) -> None:
+        super().__init__()
+        assert view.running is not None
+        self.view = view
+        self.visions: list[tuple[int, Vision]] = []
+        view.running.vision.connect(self.vision)
+
+    @Slot(object)
+    def vision(self, vision: object) -> None:
+        assert isinstance(vision, Vision)
+        self.visions.append((len(self.view.step_texts()), vision))
+
+    def check(self, result: Demonstration) -> None:
+        assert result.notebook is not None
+        named = [(steps, v) for steps, v in self.visions if v.values]
+        assert named  # the values it named were read out while it played
+        assert min(steps for steps, _ in named) >= 2  # once step 2 had named them
+        assert all(not v.values for steps, v in self.visions if steps < 2)
+        last = named[-1][1]
+        assert [r.name for r, _ in last.values] == [r.name for r in readouts(result.notebook)]
+        assert {"health", "lives"} <= {r.name for r, _ in last.values}
+        assert all(value is not None for _, value in last.values)
+        assert any(v.badge for _, v in self.visions)  # far faster than real time
+
+
 @pytest.fixture
 def labs() -> Iterator[list[Lab]]:
     made: list[Lab] = []
@@ -73,6 +107,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     assert window.notebook is None  # nothing kept yet for this game
     assert view.start_button.isEnabled()
     assert view.start()
+    seen = Seen(view)
     assert view.status_label.text() == WORKING_TEXT
     wait_until(qapp, lambda: view.frames > 0, LONG)
     assert window.game_view.paused  # the window leaves the emulator to the lab
@@ -93,6 +128,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
         item = view.steps.item(i)
         assert item is not None
         assert item.foreground().color() == green
+    seen.check(result)
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)

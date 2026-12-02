@@ -172,6 +172,10 @@ def test_ranges_and_regions_with_spaces() -> None:
     assert wording.plain("not a place: 0x10, ram 0x0010, XRAM 0x0087") == (
         "not a place: 0x10, ram 0x0010, XRAM 0x0087"
     )
+    assert wording.span("RAM 0x0087-0x0088") == ("RAM", 0x87, 0x88)
+    assert wording.span("System Bus 0x0010") == ("System Bus", 0x10, 0x10)
+    for text in ("ram 0x0010", "RAM 0x10", "RAM 0x0010 and more", ""):
+        assert wording.span(text) is None
 
 
 # --- plain words ------------------------------------------------------------------------------
@@ -285,6 +289,7 @@ def test_invalid_input_refused() -> None:
     for call in (
         lambda: Wording("notebook"),  # type: ignore[arg-type]
         lambda: wording.name(5),  # type: ignore[arg-type]
+        lambda: wording.span(5),  # type: ignore[arg-type]
         lambda: wording.plain(None),  # type: ignore[arg-type]
         lambda: wording.evidence_line("x"),  # type: ignore[arg-type]
         lambda: kind_of("x"),  # type: ignore[arg-type]

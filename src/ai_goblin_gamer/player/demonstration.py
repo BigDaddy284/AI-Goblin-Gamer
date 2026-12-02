@@ -123,9 +123,13 @@ class _Run:
     """The demonstration's state as it goes."""
 
     def __init__(
-        self, adapter: EmulatorAdapter, settings: DemoSettings, say: Callable[[str], None]
+        self,
+        adapter: EmulatorAdapter,
+        settings: DemoSettings,
+        say: Callable[[str], None],
+        look: Callable[[Notebook], object],
     ) -> None:
-        self.adapter, self.settings, self.say = adapter, settings, say
+        self.adapter, self.settings, self.say, self.look = adapter, settings, say, look
         self.steps: list[DemoStep] = []
         self.notebook: Notebook | None = None
         self.engine: CheatEngine | None = None
@@ -139,6 +143,8 @@ class _Run:
         step = DemoStep(len(self.steps) + 1, TITLES[len(self.steps)], outcome, tuple(lines))
         self.steps.append(step)
         self.say(step.text())
+        if self.notebook is not None:
+            self.look(self.notebook)
         return outcome is StepOutcome.DONE
 
     def skip_rest(self, why: str) -> None:
@@ -151,14 +157,20 @@ def demonstrate(
     *,
     settings: DemoSettings | None = None,
     say: Callable[[str], None] | None = None,
+    look: Callable[[Notebook], object] | None = None,
 ) -> Demonstration:
-    """Run DESIGN.md §10 steps 1 to 7 in order on the connected game, saying each step."""
+    """Run DESIGN.md §10 steps 1 to 7 in order on the connected game, saying each step.
+
+    ``look`` is told the lab's notebook as it stands after each step (on this thread).
+    """
     plan = DemoSettings() if settings is None else settings
     if not isinstance(plan, DemoSettings):
         raise InvalidValueError(f"expected DemoSettings, got {plan!r}")
     if say is not None and not callable(say):
         raise InvalidValueError("say must be a function that takes a line of text")
-    state = _Run(adapter, plan, say or (lambda _: None))
+    if look is not None and not callable(look):
+        raise InvalidValueError("look must be a function that takes a notebook")
+    state = _Run(adapter, plan, say or (lambda _: None), look or (lambda _: None))
     try:
         for step in (_connect, _map, _reach, _cheats_off, _challenge, _verdicts, _replay):
             done = len(state.steps)

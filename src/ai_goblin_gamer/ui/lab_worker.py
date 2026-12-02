@@ -3,8 +3,9 @@
 A job is a function ``work(watch, say)`` that plays on the emulator and returns its result.
 While it runs, the window leaves the emulator alone. The worker tells the window what the job
 sees through a ``LabJob``'s signals, queued to the window's thread: frames (at most every
-``update_ms`` milliseconds, with the screen when the emulator can capture it), lines, then the
-result, "stopped" or the error. Stop is honoured at the job's next real frame.
+``update_ms`` milliseconds, with the screen when the emulator can capture it, and what the lab
+sees: the values it has named and its speed), lines, then the result, "stopped" or the error.
+Stop is honoured at the job's next real frame.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.ui.vision import Readout, SpeedGauge, Vision, read_values, readouts
+from ai_goblin_gamer.understanding import Notebook
 
 UPDATE_MS = 50
 
@@ -45,6 +48,16 @@ class Watch:
         self._screen = adapter.capabilities.supports(Capability.SCREEN)
         self.watched = 0
         self._last = float("-inf")
+        self._readouts: tuple[Readout, ...] = ()
+        self._gauge = SpeedGauge()
+
+    @property
+    def readouts(self) -> tuple[Readout, ...]:
+        return self._readouts
+
+    def look(self, notebook: Notebook) -> None:
+        """Read out the values ``notebook`` names from now on (AI vision)."""
+        self._readouts = readouts(notebook)
 
     def __call__(self, record: FrameRecord) -> None:
         self._seen(record.frame.number, 1)
@@ -60,6 +73,8 @@ class Watch:
         if now - self._last >= self._every:
             self._last = now
             image = self._adapter.screen() if self._screen else None
+            values = read_values(self._adapter, self._readouts) if self._readouts else ()
+            self._job.vision.emit(Vision(values, self._gauge.note(self.watched, now)))
             self._job.frame.emit(self.watched, number, image)
 
 
@@ -70,6 +85,7 @@ class LabJob(QObject):
     """One job's messages to the window. Connect to them before the job starts."""
 
     frame = Signal(int, int, object)  # frames watched, the game's frame (-1 at the end), screen
+    vision = Signal(object)  # a Vision, sent just before each screen update
     line = Signal(str)
     finished = Signal(object)  # what the job returned
     stopped = Signal()

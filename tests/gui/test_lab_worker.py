@@ -9,13 +9,14 @@ import pytest
 from PySide6.QtCore import QObject, Slot
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
-from scroller_game import NO_DAMAGE, Scroller, connected, gated, lab_notebook
+from scroller_game import HEALTH, LEVEL, LIVES, NO_DAMAGE, Scroller, connected, gated, lab_notebook
 
 from ai_goblin_gamer.challenges import CountedRun, play_counted_run
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player import PlayerAI
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
+from ai_goblin_gamer.ui.vision import Vision
 
 pytestmark = pytest.mark.gui
 
@@ -28,11 +29,14 @@ class Heard(QObject):
         self.worker = worker
         self.busy_at_end: list[bool] = []  # was the worker still busy when the end was heard
         self.frames: list[tuple[int, int, bool]] = []
+        self.visions: list[Vision] = []
+        self.told: list[str] = []  # "vision" and "frame", in the order they were heard
         self.lines: list[str] = []
         self.ends: list[str] = []
         self.results: list[object] = []
         self.threads: set[threading.Thread] = set()
         job.frame.connect(self.frame)
+        job.vision.connect(self.vision)
         job.line.connect(self.line)
         job.finished.connect(self.finished)
         job.stopped.connect(self.stopped)
@@ -50,6 +54,13 @@ class Heard(QObject):
     def frame(self, watched: int, number: int, image: object) -> None:
         self.threads.add(threading.current_thread())
         self.frames.append((watched, number, image is not None))
+        self.told.append("frame")
+
+    @Slot(object)
+    def vision(self, vision: object) -> None:
+        assert isinstance(vision, Vision)
+        self.visions.append(vision)
+        self.told.append("vision")
 
     @Slot(str)
     def line(self, text: str) -> None:
@@ -238,3 +249,37 @@ def test_invalid_input_refused(qapp: QApplication) -> None:
         worker.start(LabJob(), game, "work")  # type: ignore[arg-type]
     assert not worker.busy
     assert worker.wait(0)
+
+
+def test_what_the_lab_sees_is_sent_before_each_screen(qapp: QApplication) -> None:
+    """AI vision (T-610): the named values, read as each update is made, and the speed."""
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    notebook = lab_notebook(game)  # names health, lives and the level counter
+    held: list[tuple[int, ...]] = []  # those in memory after each frame
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            for n in range(6):
+                if n == 3:
+                    watch.look(notebook)  # from here on, they are read out
+                game.write_memory("RAM", HEALTH, bytes([10 + n]), source="test")
+                game.advance_frames(1)
+                held.append(tuple(game.read_memory("RAM", a, 1)[0] for a in (HEALTH, LIVES, LEVEL)))
+        finally:
+            game.watch_frames(None)
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    assert heard.told == ["vision", "frame"] * 6 + ["frame"]  # the last word has no screen
+    assert [v.values for v in heard.visions[:3]] == [(), (), ()]
+    names = [[r.name for r, _ in v.values] for v in heard.visions[3:]]
+    assert names == [["health", "lives", "level counter"]] * 3
+    values = [tuple(value for _, value in v.values) for v in heard.visions[3:]]
+    assert values == held[3:]
+    assert heard.visions[0].speed is None  # nothing to measure against yet
+    assert all(v.badge is not None for v in heard.visions[1:])  # far faster than real time

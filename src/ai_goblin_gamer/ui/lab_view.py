@@ -3,7 +3,8 @@
 "Start the lab" runs the demonstration (DESIGN.md §10) on the connected game, on the window's
 lab worker (A-019): it connects, maps the game, makes and tests a cheat, turns every cheat
 off, attempts a challenge from a clean start, shows the verdict and replays the pass. Every
-frame it plays shows on the Game tab's screen, and each step appears as it is done. What it
+frame it plays shows on the Game tab's screen, with the values it has named read out live and a
+speed badge (AI vision, DESIGN.md §6.1), and each step appears as it is done. What it
 learned is handed to the window when it ends.
 """
 
@@ -33,8 +34,9 @@ from ai_goblin_gamer.player.demonstration import (
     demonstrate,
 )
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, STOP
-from ai_goblin_gamer.ui.game_view import show_screen
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
+from ai_goblin_gamer.ui.vision import Vision
+from ai_goblin_gamer.ui.vision_view import show_vision
 
 START_LAB = "Start the lab"
 WORKING_TEXT = "The lab is at work. Every input comes from the lab."
@@ -83,6 +85,7 @@ class LabView(QWidget):
         self.adapter: EmulatorAdapter | None = None
         self.result: Demonstration | None = None
         self.frames = 0
+        self.vision: Vision | None = None  # what the lab sees now (AI vision)
         self.busy = False  # this view's demonstration is running
         self.running: LabJob | None = None
         self._reason = "connect to the emulator first"
@@ -154,11 +157,13 @@ class LabView(QWidget):
         self.busy = True
         self.result = None
         self.frames = 0
+        self.vision = None
         self.steps.clear()
         self.frames_label.setText("")
         self.status_label.setText(WORKING_TEXT)
         self.stop_button.setEnabled(True)
         running = LabJob()
+        running.vision.connect(self._on_vision)
         running.frame.connect(self._on_frame)
         running.line.connect(self._on_step)
         running.finished.connect(self._on_finished)
@@ -169,7 +174,7 @@ class LabView(QWidget):
         def work(watch: Watch, say: Say) -> Demonstration:
             adapter.watch_frames(watch.frames)  # every frame the lab plays, whatever plays it
             try:
-                return demonstrate(adapter, settings=settings, say=say)
+                return demonstrate(adapter, settings=settings, say=say, look=watch.look)
             finally:
                 adapter.watch_frames(None)
 
@@ -191,7 +196,12 @@ class LabView(QWidget):
         if frame >= 0:
             text += f" (game frame {frame})"
         self.frames_label.setText(text)
-        show_screen(self.screen_label, image)
+        show_vision(self.screen_label, image, self.vision)
+
+    @Slot(object)
+    def _on_vision(self, vision: object) -> None:
+        if isinstance(vision, Vision):
+            self.vision = vision
 
     @Slot(str)
     def _on_step(self, text: str) -> None:

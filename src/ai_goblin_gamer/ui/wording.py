@@ -127,9 +127,16 @@ class Wording:
         return self._pattern.finditer(text)
 
     def _order(self, place: str) -> tuple[str, int, int]:
+        span = self.span(place)
+        return (place, 0, 0) if span is None else span  # pragma: no branch - found places
+
+    def span(self, place: str) -> tuple[str, int, int] | None:
+        """A place's region, first and last address ("RAM 0x0100-0x0101"); None if not one."""
+        if not isinstance(place, str):
+            raise InvalidValueError(f"a place is text, got {place!r}")
         match = self._pattern.fullmatch(place)
-        if match is None:  # pragma: no cover - only places the pattern found are ordered
-            return (place, 0, 0)
+        if match is None:
+            return None
         region = place[: match.start(1) - 1]
         start = int(match.group(1), 16)
         end = int(match.group(2), 16) if match.group(2) else start

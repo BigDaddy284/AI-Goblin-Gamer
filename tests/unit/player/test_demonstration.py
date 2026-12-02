@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
@@ -22,6 +24,7 @@ from ai_goblin_gamer.player.demonstration import (
     StepOutcome,
     demonstrate,
 )
+from ai_goblin_gamer.understanding import Notebook
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "512e0000")
@@ -89,11 +92,23 @@ class Still(EmulatorAdapter):
 @pytest.mark.parametrize("seed", [13, 99])
 def test_every_step_on_the_practice_game(seed: int) -> None:
     said: list[str] = []
-    result = demonstrate(PracticeAdapter(seed), say=said.append)
+    looked: list[tuple[int, Notebook, tuple[str, ...]]] = []
+
+    def look(book: Notebook) -> None:
+        looked.append((len(said), book, tuple(f.subject for f in book)))
+
+    result = demonstrate(PracticeAdapter(seed), say=said.append, look=look)
     report = result.report()
     assert result.complete, report
     assert [s.title for s in result.steps] == list(TITLES)
     assert said == [s.text() for s in result.steps]  # each step said as it finished
+    # the notebook as it stood after each step, told once the step was said
+    assert [n for n, _, _ in looked] == list(range(1, len(TITLES) + 1))
+    assert all(book is result.notebook for _, book, _ in looked)
+    named = {"role: health", "role: lives", "role: position"}
+    assert not named & set(looked[0][2])
+    assert named <= set(looked[1][2])
+    assert all(set(a[2]) <= set(b[2]) for a, b in itertools.pairwise(looked))
     mapped = result.steps[1].text()
     for role in ("lives:", "health:", "position:", "progress:"):
         assert role in mapped
@@ -127,6 +142,15 @@ def test_a_missing_capability_stops_at_connecting() -> None:
     assert Capability.SAVE_STATES.value in result.steps[0].text()
     assert [s.outcome for s in result.steps[1:]] == [StepOutcome.SKIPPED] * 6
     assert result.notebook is None
+
+
+def test_look_is_told_only_once_there_is_a_notebook() -> None:
+    looked: list[Notebook] = []
+    demonstrate(Still(frozenset(Capability) - {Capability.SAVE_STATES}), look=looked.append)
+    assert looked == []  # never connected properly: nothing to look at
+    result = demonstrate(Still(), settings=SMALL, look=looked.append)
+    assert result.notebook is not None
+    assert looked == [result.notebook] * len(TITLES)
 
 
 def test_an_error_mid_way_is_reported_not_raised() -> None:
@@ -204,3 +228,5 @@ def test_bad_arguments_refused() -> None:
         demonstrate(Still(), settings="fast")  # type: ignore[arg-type]
     with pytest.raises(InvalidValueError):
         demonstrate(Still(), say="loudly")  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        demonstrate(Still(), look="closely")  # type: ignore[arg-type]

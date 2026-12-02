@@ -114,6 +114,12 @@ def _finish_need(finish: Finish, notebook: Notebook) -> Need:
     )
     finding = _own(notebook.get(subject))
     if finding is not None and finding.confidence >= Confidence.MEDIUM:
+        if finding.found_with_cheats:
+            return Need(
+                finish.value,
+                False,
+                f"the lab has seen {what} only with cheats on, not yet without ({finding.claim})",
+            )
         return Need(finish.value, True, f"the lab has seen {what}: {finding.claim}")
     return Need(
         finish.value, False, f"the lab hasn't seen {what} yet, so it can't tell when it happens"
@@ -125,6 +131,12 @@ def _rule_need(rule: Rule, notebook: Notebook) -> Need:
     if role is None:
         return Need(rule.describe(), True, "checked from the emulator itself")
     finding = _own(notebook.get(role.subject))
+    if finding is not None and finding.found_with_cheats:
+        return Need(
+            rule.describe(),
+            False,
+            f"{role.value} was found only with cheats on, not yet without ({finding.claim})",
+        )
     if finding is not None and finding.confidence is Confidence.CONFIRMED:
         return Need(rule.describe(), True, f"{role.value} is confirmed: {finding.claim}")
     if finding is not None and finding.confidence > Confidence.UNKNOWN:

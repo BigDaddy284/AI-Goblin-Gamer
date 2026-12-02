@@ -11,6 +11,7 @@ from ai_goblin_gamer.player.player import (
     attempt,
     moves,
 )
+from ai_goblin_gamer.player.showing import replay_with_cheat
 from ai_goblin_gamer.player.thinking import (
     Aim,
     Evaluate,
@@ -40,5 +41,6 @@ __all__ = [
     "explore_inputs",
     "explorer_for",
     "moves",
+    "replay_with_cheat",
     "think_ahead",
 ]

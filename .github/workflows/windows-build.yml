@@ -1,11 +1,12 @@
-name: Windows test build
+name: Windows build
 
-# A downloadable Windows build for checks on the user's PC (T-119). Runs when a
-# test-build/* branch is pushed (it publishes a pre-release), or by hand.
-# Proper packaging is E-6.
+# The Windows release (T-621b). Every push builds it and checks the unzipped copy with
+# --self-check, so packaging is checked with every task. A v* tag also publishes it on the
+# repository's Releases page (as a pre-release while the version is a release candidate).
 on:
   push:
-    branches: ["test-build/**"]
+    branches: ["**"]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -13,6 +14,7 @@ permissions:
 
 jobs:
   build:
+    name: Windows build and self-check
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,23 +26,34 @@ jobs:
       - name: Build
         run: pyinstaller --noconfirm --onedir --name AIGoblinGamer --collect-data ai_goblin_gamer packaging/launch.py
       - name: Assemble
+        run: python packaging/assemble.py dist/AIGoblinGamer --out release
+      - name: Self-check the unzipped copy
         shell: pwsh
         run: |
-          $out = "AI-Goblin-Gamer-test-build"
-          New-Item -ItemType Directory $out | Out-Null
-          Copy-Item -Recurse dist/AIGoblinGamer "$out/AIGoblinGamer"
-          Copy-Item "packaging/*.bat", "packaging/HOW_TO_TEST.txt" $out
-          & "$out/AIGoblinGamer/AIGoblinGamer.exe" --version
+          $name = python packaging/assemble.py --print name
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          & "$out/AIGoblinGamer/AIGoblinGamer.exe" --export-bridge $out
+          Expand-Archive "release/$name.zip" -DestinationPath unzipped
+          $env:LOCALAPPDATA = "$PWD/check-data"
+          & "unzipped/$name/AIGoblinGamer/AIGoblinGamer.exe" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Compress-Archive -Path $out -DestinationPath "$out.zip"
+          & "unzipped/$name/AIGoblinGamer/AIGoblinGamer.exe" --self-check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:
-          name: AI-Goblin-Gamer-test-build
-          path: AI-Goblin-Gamer-test-build.zip
-      - name: Release
-        if: startsWith(github.ref, 'refs/heads/test-build/')
+          name: ${{ env.NAME }}
+          path: release/${{ env.NAME }}.zip
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "test-build-${{ github.run_number }}" AI-Goblin-Gamer-test-build.zip --target "${{ github.sha }}" --prerelease --title "Test build ${{ github.run_number }}" --notes "Windows test build for the BizHawk check (T-119). Unzip, then follow HOW_TO_TEST.txt inside."
+        shell: pwsh
+        run: |
+          $pre = python packaging/assemble.py --print prerelease
+          $tag = "${{ github.ref_name }}"
+          if ("v$((python -c 'import ai_goblin_gamer; print(ai_goblin_gamer.__version__)'))" -ne $tag) {
+            Write-Error "the tag $tag doesn't match the app's version"; exit 1
+          }
+          $flags = @()
+          if ($pre -eq "true") { $flags += "--prerelease" }
+          gh release create $tag "release/$env:NAME.zip" --verify-tag --title "AI Goblin Gamer $tag" --notes "Unzip, then open README.txt inside. Windows 10 or 11, with BizHawk (EmuHawk) 2.9 or newer." @flags

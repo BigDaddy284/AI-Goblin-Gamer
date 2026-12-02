@@ -1,4 +1,4 @@
-"""The "Start EmuHawk" launcher in the test build (Windows only: it is a batch file).
+"""The "Start EmuHawk" launcher in the release (Windows only: it is a batch file).
 
 A copy of the Python interpreter stands in for EmuHawk.exe: the launcher only has to find it,
 remember it and start it; the stand-in exits at once on EmuHawk's options.
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-LAUNCHER = Path(__file__).parents[2] / "packaging" / "2 - Start EmuHawk.bat"
+LAUNCHER = Path(__file__).parents[2] / "packaging" / "Start EmuHawk.bat"
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="a Windows batch file")
 

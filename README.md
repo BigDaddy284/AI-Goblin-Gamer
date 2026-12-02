@@ -24,6 +24,18 @@ ruff check .
 mypy
 ```
 
+## Windows release
+
+Every push builds the Windows release on GitHub Actions (`.github/workflows/windows-build.yml`):
+PyInstaller builds the app, `packaging/assemble.py` puts it in `AI-Goblin-Gamer-<version>.zip`
+with its start files, the EmuHawk script and `packaging/README.txt`, and the unzipped copy must
+pass `AIGoblinGamer.exe --self-check`. Pushing a tag `v<version>` (matching `__version__`)
+publishes the zip on the Releases page, as a pre-release while the version is a release
+candidate.
+
+To check any copy of the app: `python -m ai_goblin_gamer --self-check`, or "Check this
+copy.bat" in the release.
+
 ## Safety
 
 Works fully offline, never modifies ROM or save files on disk, and ships no ROMs: you supply games you legally own.

@@ -1,7 +1,7 @@
 @echo off
 rem Starts EmuHawk ready to talk to AI Goblin Gamer: the socket settings and the
-rem bridge script are passed on its command line. Run "1 - Run the BizHawk check.bat"
-rem (or press Connect in the app) first, so the app is listening.
+rem bridge script are passed on its command line. Open the app first
+rem ("Open AI Goblin Gamer.bat", then Connect) or "Run the BizHawk check.bat", so the app is listening.
 rem
 rem Optional: drag your game file onto this file to have EmuHawk open it straight
 rem away. EmuHawk opens it, exactly as if you opened it yourself; AI Goblin Gamer

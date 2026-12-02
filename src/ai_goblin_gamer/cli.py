@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from ai_goblin_gamer import __version__
 from ai_goblin_gamer.adapters.bizhawk import DEFAULT_PORT, BizHawkAdapter, bridge_script
+from ai_goblin_gamer.storage import default_folder
 
 if TYPE_CHECKING:
     from ai_goblin_gamer.player.demonstration import DemoSettings
@@ -64,6 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
             "and write a report to REPORT"
         ),
     )
+    parser.add_argument(
+        "--self-check",
+        action="store_true",
+        help="check this copy of the app has everything it needs and that each part works",
+    )
     parser.add_argument("--close-after-ms", type=int, default=None, help=argparse.SUPPRESS)
     return parser
 
@@ -86,6 +92,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Start EmuHawk with --socket_ip=127.0.0.1 --socket_port={args.port}")
         print("then open goblin_bridge.lua in its Lua Console (Tools > Lua Console).")
         return 0
+    if args.self_check:
+        return run_self_check(default_folder())
     if args.check_bizhawk is not None:
         return check_bizhawk(args.port, args.check_bizhawk)
     if args.demonstrate is not None:
@@ -99,6 +107,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"{PROG} {__version__}")
     print("Run with --help for options.")
     return 0
+
+
+def run_self_check(folder: Path) -> int:
+    """Check this copy of the app (T-621a): one line per check; 0 only when all pass."""
+    # Imported here so the command line works without loading Qt.
+    from ai_goblin_gamer.ui.self_check import self_check, summary  # noqa: PLC0415
+
+    print(f"{PROG} {__version__}: checking this copy of the app", flush=True)
+    checks = self_check(folder)
+    for check in checks:
+        print(check.line(), flush=True)
+    print(summary(checks), flush=True)
+    return 0 if all(check.passed for check in checks) else 1
 
 
 def check_bizhawk(

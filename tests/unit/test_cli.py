@@ -1,10 +1,11 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from ai_goblin_gamer import __version__
+from ai_goblin_gamer import __version__, cli
 from ai_goblin_gamer.adapters.bizhawk import bridge_script
 from ai_goblin_gamer.cli import PROG, main
 
@@ -94,3 +95,81 @@ def test_bad_port(port: str, capsys: pytest.CaptureFixture[str]) -> None:
         main(["--port", port])
     assert exc.value.code == 2
     assert "port" in capsys.readouterr().err
+
+
+# --- --self-check (T-621a) ------------------------------------------------------------------
+
+
+def tree(folder: Path) -> list[str]:
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+
+
+def test_self_check_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "AIGoblinGamer" / "notebooks"
+    monkeypatch.setattr(cli, "default_folder", lambda: folder)
+    assert main(["--self-check"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"{PROG} {__version__}: checking this copy of the app"
+    assert [line.split(":")[0] for line in lines[1:-1]] == [
+        "PASS  Version",
+        "PASS  Offline guard",
+        "PASS  Window toolkit",
+        "PASS  Video encoder",
+        "PASS  EmuHawk script",
+        "PASS  Data folder",
+    ]
+    assert str(folder) in lines[-2]
+    assert lines[-1] == "All 6 checks passed."
+    assert tree(tmp_path) == []
+
+
+def test_self_check_failing_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = tmp_path / "notebooks"
+    file.write_text("not a folder", encoding="utf-8")
+    monkeypatch.setattr(cli, "default_folder", lambda: file)
+    assert main(["--self-check"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        lines[-2]
+        == f"FAIL  Data folder: {file} is a file, not a folder, so notebooks can't be kept there"
+    )
+    assert sum(line.startswith("PASS  ") for line in lines) == 5
+    assert lines[-1] == "1 of 6 checks failed."
+    assert file.read_text(encoding="utf-8") == "not a folder"
+
+
+def test_self_check_takes_no_value(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--self-check", "somewhere"])
+    assert exc.value.code == 2
+    assert "somewhere" in capsys.readouterr().err
+
+
+def test_self_check_in_a_new_process(tmp_path: Path) -> None:
+    env = dict(os.environ)
+    env.update(
+        {
+            "XDG_DATA_HOME": str(tmp_path),
+            "LOCALAPPDATA": str(tmp_path),
+            "QT_QPA_PLATFORM": "offscreen",
+        }
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "ai_goblin_gamer", "--self-check"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    assert len(lines) == 8
+    assert all(line.startswith("PASS  ") for line in lines[1:-1])
+    assert str(tmp_path / "AIGoblinGamer" / "notebooks") in lines[-2]
+    assert lines[-1] == "All 6 checks passed."
+    assert tree(tmp_path) == []

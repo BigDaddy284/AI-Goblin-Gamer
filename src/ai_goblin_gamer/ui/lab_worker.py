@@ -25,6 +25,7 @@ from ai_goblin_gamer.understanding import Notebook
 UPDATE_MS = 50
 
 Say = Callable[[str], None]
+Clock = Callable[[], float]
 
 
 class LabStoppedError(Exception):
@@ -41,9 +42,14 @@ class Watch:
     pressed; sends what it sees to the window at most every ``update_ms``."""
 
     def __init__(
-        self, job: LabJob, adapter: EmulatorAdapter, stop: threading.Event, update_ms: int
+        self,
+        job: LabJob,
+        adapter: EmulatorAdapter,
+        stop: threading.Event,
+        update_ms: int,
+        clock: Clock = time.monotonic,
     ) -> None:
-        self._job, self._adapter, self._stop = job, adapter, stop
+        self._job, self._adapter, self._stop, self._clock = job, adapter, stop, clock
         self._every = update_ms / 1000
         self._screen = adapter.capabilities.supports(Capability.SCREEN)
         self.watched = 0
@@ -69,7 +75,7 @@ class Watch:
         if self._stop.is_set():
             raise LabStoppedError("stopped")
         self.watched += count
-        now = time.monotonic()
+        now = self._clock()
         if now - self._last >= self._every:
             self._last = now
             image = self._adapter.screen() if self._screen else None
@@ -99,9 +105,12 @@ class LabWorker(QObject):
     # From the worker thread to this object, on the window's thread: how the job ended.
     _ended = Signal(object, str, object)  # the job, "finished" / "stopped" / "failed", what
 
-    def __init__(self, update_ms: int = UPDATE_MS) -> None:
+    def __init__(self, update_ms: int = UPDATE_MS, clock: Clock = time.monotonic) -> None:
         super().__init__()
+        if not callable(clock):
+            raise InvalidValueError("clock must be a function that gives seconds")
         self.update_ms = update_ms
+        self.clock = clock  # seconds, for the update throttle and the speed
         self.job: LabJob | None = None  # the job running now
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -156,7 +165,7 @@ class LabWorker(QObject):
     # --- the worker thread --------------------------------------------------------------------
 
     def _work(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> None:
-        watch = Watch(job, adapter, self._stop, self.update_ms)
+        watch = Watch(job, adapter, self._stop, self.update_ms, self.clock)
         try:
             result = work(watch, job.line.emit)
         except LabStoppedError:

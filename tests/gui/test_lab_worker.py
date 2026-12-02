@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import threading
 
 import pytest
@@ -16,7 +17,7 @@ from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player import PlayerAI
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
-from ai_goblin_gamer.ui.vision import Vision
+from ai_goblin_gamer.ui.vision import NOMINAL_FPS, Vision
 
 pytestmark = pytest.mark.gui
 
@@ -242,6 +243,8 @@ def test_invalid_input_refused(qapp: QApplication) -> None:
         with pytest.raises(InvalidValueError):
             worker.update_ms = bad  # type: ignore[assignment]
     with pytest.raises(InvalidValueError):
+        LabWorker(clock=12.0)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
         worker.start("job", game, lambda _w, _s: None)  # type: ignore[arg-type]
     with pytest.raises(InvalidValueError):
         worker.start(LabJob(), "game", lambda _w, _s: None)  # type: ignore[arg-type]
@@ -253,7 +256,8 @@ def test_invalid_input_refused(qapp: QApplication) -> None:
 
 def test_what_the_lab_sees_is_sent_before_each_screen(qapp: QApplication) -> None:
     """AI vision (T-610): the named values, read as each update is made, and the speed."""
-    worker = LabWorker(update_ms=0)
+    ticks = itertools.count()
+    worker = LabWorker(update_ms=0, clock=lambda: next(ticks) / 1000)  # a millisecond a frame
     game = connected()
     notebook = lab_notebook(game)  # names health, lives and the level counter
     held: list[tuple[int, ...]] = []  # those in memory after each frame
@@ -282,4 +286,6 @@ def test_what_the_lab_sees_is_sent_before_each_screen(qapp: QApplication) -> Non
     values = [tuple(value for _, value in v.values) for v in heard.visions[3:]]
     assert values == held[3:]
     assert heard.visions[0].speed is None  # nothing to measure against yet
-    assert all(v.badge is not None for v in heard.visions[1:])  # far faster than real time
+    speeds = [v.speed for v in heard.visions[1:]]
+    assert speeds == pytest.approx([1000 / NOMINAL_FPS] * 5)  # a frame a millisecond
+    assert heard.visions[-1].badge == f"{round(1000 / NOMINAL_FPS)}x speed"

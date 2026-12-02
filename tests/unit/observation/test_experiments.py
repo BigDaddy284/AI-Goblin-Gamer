@@ -1,23 +1,33 @@
 from __future__ import annotations
 
+import itertools
+import random
+from collections.abc import Iterator
+
 import pytest
 
-from ai_goblin_gamer.adapters import StateHandle
+from ai_goblin_gamer.adapters import ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
     AdapterError,
     Button,
     Capability,
     CapabilityError,
     Frame,
+    GameId,
     InvalidValueError,
     NotConnectedError,
 )
 from ai_goblin_gamer.observation.experiments import (
+    NO_NOISE,
     Experiment,
+    Noise,
+    Trial,
     consistent,
     differences,
+    noise,
     same_outcome,
 )
+from ai_goblin_gamer.observation.recording import FrameRecord, Recording
 from practice_adapter import PracticeAdapter
 
 
@@ -228,3 +238,197 @@ def test_screen_every_and_keep(adapter: PracticeAdapter) -> None:
             Experiment(adapter, screen_every=bad)
     with pytest.raises(InvalidValueError):
         Experiment(adapter, keep=1)  # type: ignore[arg-type]
+
+
+# T-623c: what changes on its own between replays of the same inputs.
+
+UP = Button("Up")
+
+
+def trial(
+    rams: list[bytes], screens: list[int] | None = None, inputs: list[list[Button]] | None = None
+) -> Trial:
+    """A hand-made trial: one RAM snapshot (and one-pixel picture shade) per record."""
+    recording = Recording(GameId("TEST", "crc32", "00000000"), ("RAM",))
+    held = [frozenset(step) for step in (inputs or [[]] * (len(rams) - 1))]
+    for index, ram in enumerate(rams):
+        shade = None if screens is None else screens[index]
+        picture = None if shade is None else ScreenImage(1, 1, bytes([shade] * 3))
+        pressed = frozenset() if index == 0 else held[index - 1]
+        recording._append(FrameRecord(Frame(10 + index), pressed, {"RAM": ram}, picture))
+    return Trial("t", tuple(held), recording, ())
+
+
+def test_identical_replays_have_no_noise() -> None:
+    a = trial([b"\x00\x01", b"\x02\x03"], [0, 5])
+    found = noise([a, trial([b"\x00\x01", b"\x02\x03"], [0, 5])])
+    assert found == NO_NOISE
+    assert not found
+
+
+def test_noise_holds_bytes_that_differed_on_any_frame() -> None:
+    a = trial([b"\x00\x01\x00", b"\x02\x03\x00", b"\x00\x00\x00"])
+    b = trial([b"\x00\x01\x00", b"\x02\x09\x00", b"\x00\x00\x00"])  # byte 1, frame 1 only
+    c = trial([b"\x07\x01\x00", b"\x02\x03\x00", b"\x00\x00\x00"])  # byte 0 at the start
+    found = noise([a, b, c])
+    assert found == Noise(frozenset({("RAM", 0), ("RAM", 1)}), screen=False)
+    assert found
+    assert noise([a, b]).addresses == {("RAM", 1)}
+
+
+def test_the_picture_at_loading_is_not_noise_but_later_ones_are() -> None:
+    ram = [b"\x00", b"\x00", b"\x00"]
+    assert noise([trial(ram, [1, 5, 5]), trial(ram, [2, 5, 5])]) == NO_NOISE
+    assert noise([trial(ram, [1, 5, 5]), trial(ram, [1, 5, 6])]) == Noise(screen=True)
+    assert noise([trial(ram, [1, 5, 5]), trial(ram, [1, 6, 5])]).screen
+
+
+def test_noise_needs_two_replays_of_the_same_inputs() -> None:
+    a = trial([b"\x00", b"\x00"])
+    with pytest.raises(InvalidValueError):
+        noise([a])
+    with pytest.raises(InvalidValueError):
+        noise([])
+    with pytest.raises(InvalidValueError, match="same inputs"):
+        noise([a, trial([b"\x00", b"\x00"], inputs=[[UP]])])
+    with pytest.raises(InvalidValueError, match="lengths"):
+        noise([a, dataclass_replace_inputs(trial([b"\x00", b"\x00", b"\x00"]), a.inputs)])
+
+
+def dataclass_replace_inputs(t: Trial, inputs: tuple[frozenset[Button], ...]) -> Trial:
+    return Trial(t.label, inputs, t.recording, t.writes)
+
+
+def test_same_outcome_does_not_compare_the_picture_at_loading() -> None:
+    ram = [b"\x00", b"\x01"]
+    assert same_outcome(trial(ram, [1, 5]), trial(ram, [2, 5]))
+    assert not same_outcome(trial(ram, [1, 5]), trial(ram, [1, 6]))
+    assert same_outcome(trial(ram, [1, 5]), trial(ram, [1, 6]), Noise(screen=True))
+    assert not same_outcome(trial([b"\x00", b"\x01"]), trial([b"\x02", b"\x01"]))  # memory is
+
+
+def test_same_outcome_sets_aside_only_the_bytes_given() -> None:
+    a = trial([b"\x00\x00", b"\x01\x00"])
+    b = trial([b"\x00\x00", b"\x07\x00"])
+    c = trial([b"\x00\x00", b"\x07\x04"])
+    only_0 = Noise(frozenset({("RAM", 0)}))
+    assert not same_outcome(a, b)
+    assert same_outcome(a, b, only_0)
+    assert not same_outcome(a, c, only_0)
+    assert same_outcome(a, c, Noise(frozenset({("RAM", 0), ("RAM", 1)})))
+    assert not same_outcome(a, b, Noise(frozenset({("RAM", 1), ("VRAM", 0)})))
+    assert consistent([a, b], only_0)
+    assert not consistent([a, b, c], only_0)
+    with pytest.raises(InvalidValueError):
+        same_outcome(a, b, frozenset({("RAM", 0)}))  # type: ignore[arg-type]
+
+
+def test_set_aside_never_hides_a_different_frame_or_size() -> None:
+    a = trial([b"\x00", b"\x01"])
+    everything = Noise(frozenset({("RAM", 0)}), screen=True)
+    later = Recording(GameId("TEST", "crc32", "00000000"), ("RAM",))
+    for index, ram in enumerate([b"\x00", b"\x01"]):
+        later._append(FrameRecord(Frame(11 + index), frozenset(), {"RAM": ram}))
+    assert not same_outcome(a, Trial("t", a.inputs, later, ()), everything)
+    longer = trial([b"\x00\x00", b"\x01\x00"])
+    assert not same_outcome(a, longer, everything)
+    assert not same_outcome(a, trial([b"\x00", b"\x01", b"\x01"]), everything)
+
+
+class Quirky(PracticeAdapter):
+    """The practice game behind an emulator with quirks: some bytes read randomly, some
+    aren't put back by loading a state, or loading lands a frame late."""
+
+    def __init__(self) -> None:
+        super().__init__(3)
+        self.random: set[int] = set()  # addresses of the first region that read randomly
+        self.unrestored: set[int] = set()  # read one higher once a state has been loaded
+        self.late = False
+        self.sequence: dict[int, Iterator[int]] = {}  # successive values read at an address
+        self.loads = 0
+        self.reads = 0
+        self.rng = random.Random(5)
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        self.reads += 1
+        data = bytearray(super()._do_read_memory(region, address, length))
+        first = region == self.capabilities.regions[0].name
+        for spot in range(address, address + length):
+            if first and spot in self.random:
+                data[spot - address] = self.rng.randrange(256)
+            if first and spot in self.sequence:
+                data[spot - address] = next(self.sequence[spot])
+            if first and spot in self.unrestored and self.loads:
+                data[spot - address] = (data[spot - address] + 1) % 256
+        return bytes(data)
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        super()._do_load_state(handle)
+        self.loads += 1
+        if self.late:
+            self._do_advance_frames(1)
+
+
+@pytest.fixture
+def quirky() -> Quirky:
+    q = Quirky()
+    q.connect()
+    q.advance_frames(30)
+    return q
+
+
+def test_a_byte_not_restored_by_loading_is_refused_and_named(quirky: Quirky) -> None:
+    experiment = Experiment(quirky, [quirky.capabilities.regions[0].name])
+    experiment.run([[]] * 3)  # the first trial sets the start
+    quirky.unrestored = {0x21, 0x40}
+    with pytest.raises(AdapterError, match=r"\(2 bytes, first \w+ 0x0021\); trials would not"):
+        experiment.run([[]] * 3)
+
+
+def test_loading_that_lands_on_another_frame_is_refused(quirky: Quirky) -> None:
+    experiment = Experiment(quirky)
+    experiment.run([[]] * 3)
+    quirky.late = True
+    with pytest.raises(AdapterError, match="put the game at frame 31, not 30"):
+        experiment.run([[]] * 3)
+
+
+def test_bytes_that_read_randomly_are_not_taken_for_a_bad_load(quirky: Quirky) -> None:
+    region = quirky.capabilities.regions[0].name
+    quirky.random = {0x08, 0x09}
+    experiment = Experiment(quirky, [region])
+    trials = experiment.repeat([[]] * 4, 3)
+    found = noise(trials)
+    assert found.addresses == {(region, 0x08), (region, 0x09)}
+    assert not found.screen
+    assert consistent(trials, found)
+    assert not consistent(trials)
+
+
+def test_one_byte_not_restored_among_random_ones_is_still_refused(quirky: Quirky) -> None:
+    quirky.random = {0x08}
+    experiment = Experiment(quirky, [quirky.capabilities.regions[0].name])
+    experiment.run([[]] * 2)
+    quirky.unrestored = {0x30}
+    with pytest.raises(AdapterError, match=r"\(1 byte, first \w+ 0x0030\)"):
+        experiment.run([[]] * 2)
+
+
+def test_memory_is_read_again_only_when_the_start_differs(quirky: Quirky) -> None:
+    experiment = Experiment(quirky, [quirky.capabilities.regions[0].name])
+    experiment.run([[]] * 2)
+    before = quirky.reads
+    experiment.run([[]] * 2)
+    assert quirky.reads - before == 3  # the start and two frames, nothing more
+
+
+def test_a_byte_that_reads_steadily_for_a_while_is_still_found_unsteady(quirky: Quirky) -> None:
+    # The start reads 1, the next start 2, and rereading gives 2, 2, then 3: it changes on its
+    # own, but only the third reread shows it.
+    quirky.sequence = {0x50: itertools.chain([1, 2, 2, 2, 3], itertools.repeat(3))}
+    experiment = Experiment(quirky, [quirky.capabilities.regions[0].name])
+    experiment.run([])
+    experiment.run([])  # not refused
+    quirky.sequence = {0x50: itertools.chain([4, 4, 4, 4], itertools.repeat(4))}
+    with pytest.raises(AdapterError, match="0x0050"):  # steady, and not what the start was
+        experiment.run([])

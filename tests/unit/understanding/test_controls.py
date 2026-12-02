@@ -37,10 +37,16 @@ BUTTONS = (MOVE, FLASH, PAINT, NOTHING, DICE)
 
 class ScriptedGame(EmulatorAdapter):
     """RAM[0] counts held Move frames; RAM[1] is 9 for 3 frames after Flash goes down;
-    the screen's first pixel turns white while Paint is held; Dice writes noise to RAM[2]."""
+    the screen's first pixel turns white while Paint is held; Dice writes noise to RAM[2] and
+    RAM[3]. With ``noisy_idle`` RAM[2] is noise every frame; with ``noisy_picture`` the last
+    pixel is."""
 
     def __init__(
-        self, *, noisy_idle: bool = False, caps: frozenset[Capability] | None = None
+        self,
+        *,
+        noisy_idle: bool = False,
+        noisy_picture: bool = False,
+        caps: frozenset[Capability] | None = None,
     ) -> None:
         super().__init__()
         self.ram = bytearray(8)
@@ -50,6 +56,7 @@ class ScriptedGame(EmulatorAdapter):
         self.painted = False
         self.states: dict[str, tuple[bytes, int, int, bool]] = {}
         self.noisy_idle = noisy_idle
+        self.noisy_picture = noisy_picture
         self.rng = random.Random(1)
         self.caps = frozenset(Capability) if caps is None else caps
         self.fail_after_loads: int | None = None
@@ -78,6 +85,8 @@ class ScriptedGame(EmulatorAdapter):
             self.painted = PAINT in self.held
             if DICE in self.held or self.noisy_idle:
                 self.ram[2] = self.rng.randrange(256)
+            if DICE in self.held:
+                self.ram[3] = self.rng.randrange(256)
             self.frame += 1
 
     def _do_set_speed(self, percent: int) -> None:
@@ -91,7 +100,8 @@ class ScriptedGame(EmulatorAdapter):
 
     def _do_screen(self) -> ScreenImage:
         first = b"\xff\xff\xff" if self.painted else b"\x00\x00\x00"
-        return ScreenImage(2, 2, first + bytes(9))
+        last = bytes([self.rng.randrange(256)] * 3) if self.noisy_picture else bytes(3)
+        return ScreenImage(2, 2, first + bytes(6) + last)
 
     def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
         self.held = pressed
@@ -187,11 +197,102 @@ def test_unrepeatable_effects_are_not_guessed(game: ScriptedGame) -> None:
     assert effects[3].repeatable  # Move is still fine
 
 
-def test_noisy_game_makes_everything_unknown() -> None:
+def test_what_changes_on_its_own_is_set_aside() -> None:
+    # T-623c: RAM[2] changes on its own with nothing pressed. It is set aside, not guessed at,
+    # and the buttons' other effects are still learned and repeatable.
     game = ScriptedGame(noisy_idle=True)
     game.connect()
-    effects = learn_controls(game, frames=3, buttons=[MOVE])
-    assert all(not e.repeatable for e in effects)
+    game.advance_frames(5)
+    effects = {
+        (e.button, e.press): e for e in learn_controls(game, frames=4, buttons=[MOVE, NOTHING])
+    }
+    move = effects[(MOVE, Press.HOLD)]
+    assert move.repeatable
+    assert move.set_aside == (("RAM", 2),)
+    assert move.touched == (("RAM", 0),)
+    assert [(c.region, c.address) for c in move.memory] == [("RAM", 0)]
+    assert move.first_difference == 1
+    assert not move.screen_set_aside
+    assert move.claim() == (
+        "changed 1 memory byte, first after 1 frame "
+        "(1 memory byte that changed on its own with nothing pressed was set aside)"
+    )
+    nothing = effects[(NOTHING, Press.HOLD)]
+    assert nothing.repeatable
+    assert not nothing.did_something
+    finding = move.to_finding()
+    assert finding.confidence is Confidence.CONFIRMED
+    assert finding.evidence[0].details["set_aside"] == (("RAM", 2),)
+    assert finding.evidence[0].details["screen_set_aside"] is False
+
+
+def test_noise_with_nothing_pressed_does_not_excuse_a_button_that_does_not_repeat() -> None:
+    # Dice changes RAM[3] differently each time; only RAM[2] changed with nothing pressed.
+    game = ScriptedGame(noisy_idle=True)
+    game.connect()
+    dice = learn_controls(game, frames=3, buttons=[DICE])[1]
+    assert not dice.repeatable
+    assert dice.set_aside == (("RAM", 2),)
+    assert dice.claim() == (
+        "gave different results each time, so its effect is not known "
+        "(1 memory byte that changed on its own with nothing pressed was set aside)"
+    )
+    assert dice.to_finding().confidence is Confidence.UNKNOWN
+
+
+def test_several_bytes_set_aside_are_counted() -> None:
+    effect = dataclasses.replace(
+        learn_controls(_connected(), frames=2, buttons=[NOTHING])[0],
+        set_aside=(("RAM", 2), ("RAM", 5)),
+    )
+    assert effect.claim() == (
+        "made no difference within 2 frames "
+        "(2 memory bytes that changed on their own with nothing pressed were set aside)"
+    )
+
+
+def _connected(**kwargs: bool) -> ScriptedGame:
+    game = ScriptedGame(**kwargs)  # type: ignore[arg-type]
+    game.connect()
+    return game
+
+
+def test_a_picture_that_changes_on_its_own_is_not_used() -> None:
+    game = _connected(noisy_picture=True)
+    effects = {
+        (e.button, e.press): e for e in learn_controls(game, frames=4, buttons=[PAINT, MOVE])
+    }
+    paint = effects[(PAINT, Press.HOLD)]
+    assert paint.repeatable
+    assert paint.screen_set_aside
+    assert paint.screen_fraction == 0
+    assert not paint.did_something  # Paint only changes the picture
+    assert paint.claim() == (
+        "made no difference within 4 frames "
+        "(the picture changed on its own with nothing pressed, so it was not used)"
+    )
+    move = effects[(MOVE, Press.HOLD)]
+    assert move.repeatable  # memory effects are still learned
+    assert move.touched == (("RAM", 0),)
+    assert move.set_aside == ()
+    assert move.to_finding().evidence[0].details["screen_set_aside"] is True
+
+
+def test_both_notes_together() -> None:
+    game = _connected(noisy_idle=True, noisy_picture=True)
+    move = learn_controls(game, frames=3, buttons=[MOVE])[1]
+    assert move.claim().endswith(
+        "(1 memory byte that changed on its own with nothing pressed was set aside; "
+        "the picture changed on its own with nothing pressed, so it was not used)"
+    )
+
+
+def test_a_repeatable_game_sets_nothing_aside(game: ScriptedGame) -> None:
+    for effect in learn_controls(game, frames=5):
+        assert effect.set_aside == ()
+        assert not effect.screen_set_aside
+        assert "set aside" not in effect.claim()
+        assert "not used" not in effect.claim()
 
 
 def test_affected_candidates(game: ScriptedGame) -> None:

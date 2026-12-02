@@ -1,8 +1,11 @@
 """Controls: what each button does from a given moment, found by experiment (DESIGN.md §3.2).
 
 From one save state the lab plays: nothing, a tap of each button, and each button held. Every
-variation is repeated, and each is compared with doing nothing. Only effects that repeat
-exactly are kept; a variation that doesn't repeat is reported as such, never guessed at.
+variation is repeated, and each is compared with doing nothing. What differed between the
+replays of doing nothing changed on its own (bytes that read differently each time, a picture
+not drawn the same way twice): it is set aside, and the finding says so. Only effects that
+repeat exactly outside that are kept; a variation that doesn't repeat is reported as such,
+never guessed at.
 """
 
 from __future__ import annotations
@@ -16,9 +19,11 @@ from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Button, Capability, Frame, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.experiments import (
     Experiment,
+    Noise,
     Trial,
     consistent,
     differences,
+    noise,
 )
 from ai_goblin_gamer.observation.memory_changes import ByteChange, diff_memory
 from ai_goblin_gamer.observation.screen_changes import diff_screens
@@ -50,6 +55,8 @@ class ControlEffect:
     touched: tuple[tuple[str, int], ...]  # (region, address) that differed at any frame
     screen_fraction: float  # how much of the final screen differs from doing nothing
     first_difference: int | None  # frames until memory first differed, None if never
+    set_aside: tuple[tuple[str, int], ...] = ()  # (region, address) that changed on their own
+    screen_set_aside: bool = False  # the picture changed on its own, so it wasn't used
 
     @property
     def did_something(self) -> bool:
@@ -60,6 +67,22 @@ class ControlEffect:
         return f"button {self.button.name} {self.press.value}, from frame {self.start.number}"
 
     def claim(self) -> str:
+        return self._claim() + self._set_aside_note()
+
+    def _set_aside_note(self) -> str:
+        notes = []
+        if self.set_aside:
+            count = len(self.set_aside)
+            notes.append(
+                f"{count} memory byte{'s' if count != 1 else ''} that changed on "
+                f"{'their' if count != 1 else 'its'} own with nothing pressed "
+                f"{'were' if count != 1 else 'was'} set aside"
+            )
+        if self.screen_set_aside:
+            notes.append("the picture changed on its own with nothing pressed, so it was not used")
+        return "" if not notes else " (" + "; ".join(notes) + ")"
+
+    def _claim(self) -> str:
         if not self.repeatable:
             return "gave different results each time, so its effect is not known"
         if not self.did_something:
@@ -109,32 +132,38 @@ class ControlEffect:
                     {"region": c.region, "address": c.address, "idle": c.before, "pressed": c.after}
                     for c in self.memory
                 ],
+                "set_aside": [[region, address] for region, address in self.set_aside],
+                "screen_set_aside": self.screen_set_aside,
             },
         )
         confidence = Confidence.CONFIRMED if self.repeatable else Confidence.UNKNOWN
         return Finding(self.subject, f"it {self.claim()}", confidence, (evidence,))
 
 
-def _first_difference(idle: Trial, pressed: Trial) -> int | None:
+def _kept(changes: Iterable[ByteChange], ignore: Noise) -> tuple[ByteChange, ...]:
+    return tuple(c for c in changes if (c.region, c.address) not in ignore.addresses)
+
+
+def _first_difference(idle: Trial, pressed: Trial, ignore: Noise) -> int | None:
     for index, (a, b) in enumerate(
         zip(idle.recording.records, pressed.recording.records, strict=True)
     ):
-        if dict(a.memory) != dict(b.memory):
+        if _kept(diff_memory(a.memory, b.memory), ignore):
             return index
     return None
 
 
-def _touched(idle: Trial, pressed: Trial) -> tuple[tuple[str, int], ...]:
+def _touched(idle: Trial, pressed: Trial, ignore: Noise) -> tuple[tuple[str, int], ...]:
     found: set[tuple[str, int]] = set()
     for a, b in zip(idle.recording.records, pressed.recording.records, strict=True):
-        for change in diff_memory(a.memory, b.memory):
+        for change in _kept(diff_memory(a.memory, b.memory), ignore):
             found.add((change.region, change.address))
     return tuple(sorted(found))
 
 
-def _screen_fraction(idle: Trial, pressed: Trial) -> float:
+def _screen_fraction(idle: Trial, pressed: Trial, ignore: Noise) -> float:
     a, b = idle.end.screen, pressed.end.screen
-    if a is None or b is None or (a.width, a.height) != (b.width, b.height):
+    if ignore.screen or a is None or b is None or (a.width, a.height) != (b.width, b.height):
         return 0.0
     return diff_screens(a, b).fraction
 
@@ -178,13 +207,16 @@ def _try_buttons(
 ) -> tuple[ControlEffect, ...]:
     idle_trials = experiment.repeat([[]] * frames, repeats, "nothing pressed")
     idle = idle_trials[0]
-    idle_repeats = consistent(idle_trials)
+    # What differed with nothing pressed changed on its own; only that is set aside.
+    alone = noise(idle_trials)
+    idle_repeats = consistent(idle_trials, alone)
+    set_aside = tuple(sorted(alone.addresses))
     effects = []
     for button in chosen:
         for press in Press:
             steps = [[button]] + [[]] * (frames - 1) if press is Press.TAP else [[button]] * frames
             trials = experiment.repeat(steps, repeats, f"{button.name} {press.value}")
-            repeatable = idle_repeats and consistent(trials)
+            repeatable = idle_repeats and consistent(trials, alone)
             pressed = trials[0]
             effects.append(
                 ControlEffect(
@@ -195,10 +227,12 @@ def _try_buttons(
                     frames,
                     repeats,
                     repeatable,
-                    differences(idle, pressed) if repeatable else (),
-                    _touched(idle, pressed) if repeatable else (),
-                    _screen_fraction(idle, pressed) if repeatable else 0.0,
-                    _first_difference(idle, pressed) if repeatable else None,
+                    _kept(differences(idle, pressed), alone) if repeatable else (),
+                    _touched(idle, pressed, alone) if repeatable else (),
+                    _screen_fraction(idle, pressed, alone) if repeatable else 0.0,
+                    _first_difference(idle, pressed, alone) if repeatable else None,
+                    set_aside,
+                    alone.screen,
                 )
             )
     return tuple(effects)

@@ -16,6 +16,7 @@ from ai_goblin_gamer.observation.memory_changes import ByteChange, diff_memory
 from ai_goblin_gamer.observation.recording import FrameRecord, Recorder, Recording
 
 Inputs = tuple[frozenset[Button], ...]
+UNSTEADY_READS = 3  # rereads that tell a byte that changes on its own from one not restored
 
 
 def _inputs(steps: Iterable[Iterable[Button]]) -> Inputs:
@@ -57,13 +58,74 @@ class Trial:
         return bool(self.writes)
 
 
-def same_outcome(a: Trial, b: Trial) -> bool:
-    """True if two trials saw identical memory and screens on every frame."""
+@dataclass(frozen=True, slots=True)
+class Noise:
+    """What differed between replays of the same inputs from the same state.
+
+    A deterministic game replays exactly, so anything here changed on its own: bytes that read
+    differently each time, or a picture the emulator doesn't draw the same way twice.
+    """
+
+    addresses: frozenset[tuple[str, int]] = frozenset()  # (region, address)
+    screen: bool = False
+
+    def __bool__(self) -> bool:
+        return bool(self.addresses) or self.screen
+
+
+NO_NOISE = Noise()
+
+
+def _memory_equal(
+    a: Mapping[str, bytes], b: Mapping[str, bytes], ignore: frozenset[tuple[str, int]]
+) -> bool:
+    if dict(a) == dict(b):
+        return True
+    if not ignore or a.keys() != b.keys() or any(len(a[r]) != len(b[r]) for r in a):
+        return False
+    return all((change.region, change.address) in ignore for change in diff_memory(a, b))
+
+
+def same_outcome(a: Trial, b: Trial, ignore: Noise = NO_NOISE) -> bool:
+    """True if two trials saw the same memory and screens on every frame.
+
+    The picture at the moment the state was loaded is not compared: an emulator may still show
+    the last frame it drew until it draws again. Memory there is compared (and checked when the
+    state is loaded). What ``ignore`` holds is set aside.
+    """
+    if not isinstance(ignore, Noise):
+        raise InvalidValueError(f"ignore must be a Noise, got {ignore!r}")
     ra, rb = a.recording.records, b.recording.records
     return len(ra) == len(rb) and all(
-        x.frame == y.frame and dict(x.memory) == dict(y.memory) and x.screen == y.screen
-        for x, y in zip(ra, rb, strict=True)
+        x.frame == y.frame
+        and _memory_equal(x.memory, y.memory, ignore.addresses)
+        and (index == 0 or ignore.screen or x.screen == y.screen)
+        for index, (x, y) in enumerate(zip(ra, rb, strict=True))
     )
+
+
+def noise(trials: Sequence[Trial]) -> Noise:
+    """What differed between replays of the same inputs, on any frame after loading.
+
+    Bytes are compared on every frame, the start included; the picture from the first frame
+    played on (see ``same_outcome``).
+    """
+    if len(trials) < 2:
+        raise InvalidValueError("noise needs at least two replays")
+    first = trials[0]
+    if any(t.inputs != first.inputs for t in trials[1:]):
+        raise InvalidValueError("noise is measured only between replays of the same inputs")
+    found: set[tuple[str, int]] = set()
+    screen = False
+    for other in trials[1:]:
+        ra, rb = first.recording.records, other.recording.records
+        if len(ra) != len(rb):
+            raise InvalidValueError("replays of the same inputs recorded different lengths")
+        for index, (x, y) in enumerate(zip(ra, rb, strict=True)):
+            found.update((c.region, c.address) for c in diff_memory(x.memory, y.memory))
+            if index > 0 and x.screen != y.screen:
+                screen = True
+    return Noise(frozenset(found), screen)
 
 
 def differences(a: Trial, b: Trial, step: int = -1) -> tuple[ByteChange, ...]:
@@ -173,7 +235,7 @@ class Experiment:
 
     def _check_start(self, baseline: FrameRecord) -> None:
         memory = dict(baseline.memory)
-        if self._start_frame is None:
+        if self._start_frame is None or self._start_memory is None:
             self._start_frame, self._start_memory = baseline.frame, memory
             return
         if baseline.frame != self._start_frame:
@@ -181,15 +243,36 @@ class Experiment:
                 f"loading the start state put the game at frame {baseline.frame.number}, "
                 f"not {self._start_frame.number}; trials would not be comparable"
             )
-        if memory != self._start_memory:
+        if memory == self._start_memory:
+            return
+        missed = {(c.region, c.address) for c in diff_memory(self._start_memory, memory)}
+        # Bytes that read differently at the same moment change on their own; the rest weren't
+        # restored, and trials from this state can't be compared.
+        kept = sorted(missed - self._unsteady(memory, missed))
+        if kept:
+            region, address = kept[0]
             raise AdapterError(
-                "loading the start state did not restore the same memory; "
+                f"loading the start state did not restore the same memory ({len(kept)} "
+                f"byte{'s' if len(kept) != 1 else ''}, first {region} 0x{address:04X}); "
                 "trials would not be comparable"
             )
 
+    def _unsteady(
+        self, memory: Mapping[str, bytes], among: set[tuple[str, int]]
+    ) -> set[tuple[str, int]]:
+        """Which of ``among`` read differently when read again, with no frame in between."""
+        found: set[tuple[str, int]] = set()
+        for _ in range(UNSTEADY_READS):
+            for region in sorted({r for r, _ in among}):
+                again = self._adapter.read_memory(region, 0, len(memory[region]))
+                found.update(
+                    (region, a) for r, a in among if r == region and again[a] != memory[region][a]
+                )
+        return found
 
-def consistent(trials: Sequence[Trial]) -> bool:
-    """True if every trial saw exactly the same thing (needs at least two)."""
+
+def consistent(trials: Sequence[Trial], ignore: Noise = NO_NOISE) -> bool:
+    """True if every trial saw the same thing, outside what ``ignore`` sets aside (needs two)."""
     if len(trials) < 2:
         raise InvalidValueError("consistency needs at least two trials")
-    return all(same_outcome(trials[0], t) for t in trials[1:])
+    return all(same_outcome(trials[0], t, ignore) for t in trials[1:])

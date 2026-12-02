@@ -8,9 +8,11 @@ ever written. If anything writes while the lab is imagining, that is an error, n
 
 from __future__ import annotations
 
+import contextlib
 import itertools
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+import threading
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
@@ -56,12 +58,49 @@ Evaluate = Callable[[Sequence[FrameRecord]], float | None]
 
 
 @dataclass(frozen=True, slots=True)
+class Future:
+    """One imagined future: the options played from now, and what became of it."""
+
+    line: tuple[str, ...]
+    score: float | None  # None: it broke something the player must not break, and was dropped
+    kept: bool  # it stayed among the best few at its depth (the beam)
+
+
+@dataclass(frozen=True, slots=True)
 class Plan:
     choice: Option | None  # None when every imagined future was dropped
     score: float | None
     line: tuple[str, ...]  # the best imagined sequence of options, first one chosen
     futures: int  # how many imagined futures were played
     reason: str
+    tried: tuple[Future, ...] = ()  # every imagined future, in the order it was imagined
+
+
+# Who is watching the lab's thoughts on each thread (show mode's thinking-ahead tree).
+Listener = Callable[[Plan], object]
+_watchers = threading.local()
+
+
+@contextlib.contextmanager
+def watching_thoughts(listener: Listener) -> Iterator[None]:
+    """While open, tell ``listener`` every plan made on this thread, once the game is back
+    where it was. Nested watchers: the innermost one listens until it closes."""
+    if not callable(listener):
+        raise InvalidValueError("a listener must be a function that takes a Plan")
+    stack: list[Listener] = getattr(_watchers, "stack", [])
+    _watchers.stack = stack
+    stack.append(listener)
+    try:
+        yield
+    finally:
+        stack.pop()
+
+
+def _tell(plan: Plan) -> Plan:
+    stack: list[Listener] = getattr(_watchers, "stack", [])
+    if stack:
+        stack[-1](plan)
+    return plan
 
 
 @dataclass(slots=True)
@@ -70,6 +109,7 @@ class _Node:
     records: list[FrameRecord]
     score: float
     state: StateHandle | None = None
+    tried: int = -1  # where this future is in the search's list of every future tried
 
 
 def _check(options: Sequence[Option], depth: int, beam: int) -> None:
@@ -101,6 +141,7 @@ class _Search:
         self.evaluate, self.beam = evaluate, beam
         self.made: list[StateHandle] = []
         self.futures = 0
+        self.tried: list[Future] = []
 
     def run(self, root: _Node, depth: int) -> _Node | None:
         frontier = [root]
@@ -120,14 +161,20 @@ class _Search:
                 records = node.records + _play(self.adapter, self.regions, option)
                 self.futures += 1
                 score = self.evaluate(records)
+                line = tuple(o.name for o in (*node.line, option))
+                self.tried.append(Future(line, None if score is None else float(score), False))
                 if score is None:
                     continue
-                child = _Node((*node.line, option), records, float(score))
+                child = _Node(
+                    (*node.line, option), records, float(score), tried=len(self.tried) - 1
+                )
                 if keep_states:
                     child.state = self.adapter.save_state()
                     self.made.append(child.state)
                 children.append(child)
         children.sort(key=lambda c: -c.score)  # stable: earlier options win ties
+        for kept in children[: self.beam]:
+            self.tried[kept.tried] = replace(self.tried[kept.tried], kept=True)
         for dropped in children[self.beam :]:
             if dropped.state is not None:
                 self.adapter.release_state(dropped.state)
@@ -175,19 +222,22 @@ def think_ahead(
         adapter.load_state(here)
         for state in (*search.made, here):
             adapter.release_state(state)
-    futures = search.futures
+    futures, tried = search.futures, tuple(search.tried)
     if len(adapter.write_log) != writes:
         raise WroteWhileThinkingError(
             f"{len(adapter.write_log) - writes} memory write(s) happened while imagining futures"
         )
     if best is None:
-        return Plan(None, None, (), futures, "every imagined future broke something")
-    return Plan(
-        best.line[0],
-        best.score,
-        tuple(o.name for o in best.line),
-        futures,
-        f"imagined {futures} futures; the best went {' then '.join(o.name for o in best.line)}",
+        return _tell(Plan(None, None, (), futures, "every imagined future broke something", tried))
+    return _tell(
+        Plan(
+            best.line[0],
+            best.score,
+            tuple(o.name for o in best.line),
+            futures,
+            f"imagined {futures} futures; the best went {' then '.join(o.name for o in best.line)}",
+            tried,
+        )
     )
 
 

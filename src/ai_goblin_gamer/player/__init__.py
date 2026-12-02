@@ -18,12 +18,15 @@ from ai_goblin_gamer.player.showing import replay_with_cheat
 from ai_goblin_gamer.player.thinking import (
     Aim,
     Evaluate,
+    Future,
     Guard,
+    Listener,
     Option,
     Plan,
     Scorer,
     WroteWhileThinkingError,
     think_ahead,
+    watching_thoughts,
 )
 
 __all__ = [
@@ -32,8 +35,10 @@ __all__ = [
     "AttemptReport",
     "AttemptSettings",
     "Evaluate",
+    "Future",
     "Guard",
     "HitGuard",
+    "Listener",
     "Option",
     "Plan",
     "PlayerAI",
@@ -49,4 +54,5 @@ __all__ = [
     "moves",
     "replay_with_cheat",
     "think_ahead",
+    "watching_thoughts",
 ]

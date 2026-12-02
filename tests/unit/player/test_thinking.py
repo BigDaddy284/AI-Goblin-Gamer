@@ -7,6 +7,8 @@ finishes the level (the level value goes up and the position starts again).
 
 from __future__ import annotations
 
+import contextlib
+import threading
 from collections.abc import Iterable, Sequence
 
 import pytest
@@ -32,14 +34,16 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
-from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.observation.recording import FrameRecord, Recorder
 from ai_goblin_gamer.player import (
     Aim,
     Guard,
     Option,
+    Plan,
     Scorer,
     WroteWhileThinkingError,
     think_ahead,
+    watching_thoughts,
 )
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
@@ -237,6 +241,135 @@ def test_a_write_while_thinking_is_an_error() -> None:
 
 def write(game: Scripted) -> None:
     game.write_memory("RAM", HEALTH, b"\x05", source="hook")
+
+
+# --- the tree of futures (T-615a) -----------------------------------------------------------
+
+
+def played_by_hand(
+    game: Scripted, line: tuple[str, ...], options: Sequence[Option]
+) -> float | None:
+    """The scorer's verdict on a line of options, played from where the game is now."""
+    by_name = {o.name: o for o in options}
+    here = game.save_state()
+    try:
+        records = [Recorder(game, ["RAM"], screen=False).start()]
+        for name in line:
+            recorder = Recorder(game, ["RAM"], screen=False)
+            recorder.start()
+            records += [recorder.step(held) for held in by_name[name].steps]
+        return SCORER(records)
+    finally:
+        game.load_state(here)
+        game.release_state(here)
+
+
+def test_the_plan_keeps_every_future_it_tried() -> None:
+    game = connected()
+    game.set_buttons([RIGHT])
+    game.advance_frames(5)
+    wait = Option.hold("wait", [], 5)
+    options = [RUN, DUCK, wait]
+    plan = think_ahead(game, options, SCORER, depth=2, beam=2)
+    first, second = plan.tried[:3], plan.tried[3:]
+    assert [f.line for f in first] == [("run",), ("duck",), ("wait",)]
+    assert all(len(f.line) == 2 for f in second)
+    kept_first = [f.line[0] for f in first if f.kept]
+    assert len(plan.tried) == plan.futures == 3 + 3 * len(kept_first)
+    assert [f.line[0] for f in second] == [n for n in kept_first for _ in options]  # in order
+    assert [f.line[1] for f in second] == ["run", "duck", "wait"] * len(kept_first)
+    for future in plan.tried:  # each score is the scorer's own verdict on that line
+        assert future.score == played_by_hand(game, future.line, options)
+    assert any(f.score is None for f in plan.tried)  # running into the hazard broke a rule
+    assert not any(f.kept for f in plan.tried if f.score is None)
+    for level in (first, second):
+        assert sum(f.kept for f in level) <= 2  # the beam
+        scored = sorted((f for f in level if f.score is not None), key=lambda f: -(f.score or 0))
+        assert {f.line for f in level if f.kept} == {f.line for f in scored[:2]}
+    assert any(f.line == plan.line and f.kept for f in plan.tried)  # the chosen line was kept
+
+
+def test_the_tree_when_nothing_survives_and_one_level_deep() -> None:
+    game = connected()
+    game.set_buttons([])
+    game.advance_frames(8)
+    told: list[Plan] = []
+    with watching_thoughts(told.append):
+        broke = think_ahead(game, [RUN, Option.hold("wait", [], 5)], SCORER)
+    assert told == [broke]  # a thought with no safe move is told too
+    assert [(f.line, f.score, f.kept) for f in broke.tried] == [
+        (("run",), None, False),
+        (("wait",), None, False),
+    ]
+    game = connected()
+    one = think_ahead(game, [RUN, DUCK], SCORER, depth=1, beam=1)
+    assert [f.line for f in one.tried] == [("run",), ("duck",)]
+    assert [f.kept for f in one.tried] == [True, False]  # only the best one, the beam of 1
+    wide = think_ahead(connected(), [RUN, DUCK, Option.hold("wait", [], 5)], SCORER, beam=2)
+    assert [f.kept for f in wide.tried[:3]] == [True, True, False]  # a tie: the earlier kept
+    assert [f.score for f in wide.tried[:3]] == [5.0, 0.0, 0.0]
+    assert sum(f.kept for f in wide.tried[3:]) == 2
+
+
+def test_watching_thoughts_tells_each_plan_once_the_game_is_back() -> None:
+    game = connected()
+    heard: list[tuple[Plan, tuple[Frame, bytes, int]]] = []
+
+    def listen(plan: Plan) -> None:
+        heard.append((plan, snapshot(game)[:3]))
+
+    before = snapshot(game)[:3]
+    with watching_thoughts(listen):
+        plan = think_ahead(game, [RUN, DUCK], SCORER)
+    assert heard == [(plan, before)]  # told the plan made, with the game put back first
+    think_ahead(game, [RUN, DUCK], SCORER)
+    assert len(heard) == 1  # closed: nobody is told
+    elsewhere: list[Plan] = []
+    with watching_thoughts(listen):
+        thread = threading.Thread(target=lambda: elsewhere.append(think_ahead(game, [RUN], SCORER)))
+        thread.start()
+        thread.join()
+    assert len(elsewhere) == 1
+    assert len(heard) == 1  # a plan made on another thread isn't told here
+
+
+def test_watchers_nest_and_a_listener_error_reaches_the_caller() -> None:
+    game = connected()
+    outer: list[Plan] = []
+    inner: list[Plan] = []
+    with watching_thoughts(outer.append):
+        think_ahead(game, [RUN], SCORER)
+        with watching_thoughts(inner.append):
+            think_ahead(game, [RUN], SCORER)
+        think_ahead(game, [RUN], SCORER)
+    assert (len(outer), len(inner)) == (2, 1)
+
+    def broken(_plan: Plan) -> None:
+        raise RuntimeError("the window fell over")
+
+    before = snapshot(game)
+    with watching_thoughts(broken), pytest.raises(RuntimeError, match="fell over"):
+        think_ahead(game, [RUN, DUCK], SCORER)
+    assert snapshot(game)[:3] == before[:3]  # the game was put back before it was told
+    with pytest.raises(InvalidValueError), watching_thoughts("print"):  # type: ignore[arg-type]
+        pass
+
+
+def test_watching_changes_nothing_in_a_counted_run() -> None:
+    def run_it(listen: bool) -> tuple[tuple[tuple[str, ...], ...], int]:
+        game = connected()
+        engine = CheatEngine(game)
+        challenge = Challenge("finish unhurt", Finish.LEVEL, (Rule(RuleKind.NO_DAMAGE),))
+        thinker = Thinker(game)
+        heard: list[Plan] = []
+        with watching_thoughts(heard.append) if listen else contextlib.nullcontext():
+            run = play_counted_run(game, engine, lab_notebook(), challenge, thinker, max_frames=200)
+        assert run.passed
+        if listen:
+            assert len(heard) == thinker.thoughts  # every thought told
+        return run.inputs, thinker.thoughts
+
+    assert run_it(True) == run_it(False)
 
 
 # --- in a counted run ---------------------------------------------------------------------

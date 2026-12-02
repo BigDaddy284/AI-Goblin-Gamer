@@ -44,6 +44,8 @@ from ai_goblin_gamer.ui.cards import Card
 from ai_goblin_gamer.ui.chart_view import ChartView
 from ai_goblin_gamer.ui.charts import Chart, charts
 from ai_goblin_gamer.ui.console_view import LabConsole
+from ai_goblin_gamer.ui.end_card import end_card
+from ai_goblin_gamer.ui.end_card_view import EndCardView
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.memory_grid_view import MemoryGridView
 from ai_goblin_gamer.ui.run_strip import Strip
@@ -159,6 +161,7 @@ class LabView(QWidget):
         session.addWidget(self.clock_label)
         layout.addLayout(session)
         layout.addWidget(self.run_strip)
+        layout.addWidget(self.end_card)
         layout.addWidget(self.card_banner)
         layout.addWidget(self._panels(), stretch=1)
         if screen is None:  # on its own: the screen with the thinking-ahead tree beside it
@@ -217,6 +220,7 @@ class LabView(QWidget):
         self.charts = ChartView()
         self.thinking = ThinkingView()
         self.run_strip = RunStripView()  # the counted run being played: its route and counters
+        self.end_card = EndCardView()  # "You have mastered …", once a pass is proven
         self.card: Card | None = None  # the newest card, and when it came
         self.card_at = 0.0
         self.timer = QTimer(self)
@@ -297,6 +301,7 @@ class LabView(QWidget):
         self.charts.clear()
         self.thinking.clear()
         self.run_strip.clear()
+        self.end_card.clear()
         self.started_at, self.ended_at = self.clock(), None
         self.step_label.setText(step_label(0))
         self._show_rules(rule_lines(CHALLENGE, None))
@@ -407,6 +412,13 @@ class LabView(QWidget):
             self.result = result
             self._colour(result)
             self.step_label.setText(summary(result))
+            card = (
+                end_card(result.run, result.notebook)
+                if result.run is not None and result.notebook is not None
+                else None
+            )
+            if card is not None:
+                self.end_card.show_card(card)
             self._done(summary(result))
             if self.on_result is not None:
                 self.on_result(result)

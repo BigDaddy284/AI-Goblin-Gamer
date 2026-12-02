@@ -38,6 +38,7 @@ from ai_goblin_gamer.ui.attempt_view import (
     AttemptView,
     headline,
 )
+from ai_goblin_gamer.ui.end_card import end_card
 from ai_goblin_gamer.ui.main_window import (
     NEED_CHALLENGE,
     NEED_CONNECTION,
@@ -115,6 +116,9 @@ def test_a_proven_pass_is_shown_with_its_proof_as_attempt_gives_it(
         f"Replay: {wording.plain(run.proof.reason)}",
     )
     assert "#2e7d32" in view.verdict_label.styleSheet()  # green
+    assert view.end_card.isVisible()  # T-616c: the end card, for the proven pass
+    assert view.end_card.card == end_card(run, job.notebook)
+    assert view.end_card.title.text() == f"You have mastered {NO_DAMAGE.name}"
     assert len(stored) == len(report.runs)  # every attempt kept
     # Every real frame of the run and its replay was watched, and the screen was shown.
     assert view.frames == 2 * len(run.inputs)
@@ -218,12 +222,15 @@ def test_a_failed_and_a_cant_be_judged_verdict(qapp: QApplication, view: Attempt
     assert lines[0] == "Failed"
     assert lines[-1] == "No replay: only a pass is replayed to prove it."
     assert "#c62828" in view.verdict_label.styleSheet()
+    assert not view.end_card.isVisible()  # no card for a failed run
+    assert view.end_card.card is None
 
     lives = Challenge("no continues", Finish.LEVEL, (Rule(RuleKind.NO_CONTINUES),))
     view.set_ready(job_for(connected(), lives, settings=one_try))
     view.start()
     finish(qapp, view)
     assert view.verdict_lines()[0] == "Can't be judged"
+    assert not view.end_card.isVisible()
     assert view.line_texts()[0].startswith("attempt 1")  # the earlier attempt's lines went
 
 
@@ -253,6 +260,11 @@ def test_an_error_is_shown_and_the_view_recovers(qapp: QApplication, view: Attem
     view.start()  # and it can try again
     finish(qapp, view)
     assert view.verdict_lines()[0] == PROVEN
+    assert view.end_card.isVisible()
+    view.start()
+    assert not view.end_card.isVisible()  # a new start hides the last card
+    assert view.end_card.card is None
+    finish(qapp, view)
 
 
 def test_invalid_input_refused(qapp: QApplication, view: AttemptView) -> None:

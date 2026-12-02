@@ -25,6 +25,8 @@ from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player import AttemptReport, AttemptSettings, attempt
 from ai_goblin_gamer.storage import GameStore
+from ai_goblin_gamer.ui.end_card import end_card
+from ai_goblin_gamer.ui.end_card_view import EndCardView
 from ai_goblin_gamer.ui.game_view import show_screen
 from ai_goblin_gamer.ui.lab_worker import UPDATE_MS, LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.wording import Wording
@@ -149,6 +151,8 @@ class AttemptView(QWidget):
         self.proof_label = QLabel()
         self.proof_label.setObjectName("attemptProof")
         self.proof_label.setWordWrap(True)
+        self.end_card = EndCardView()  # "You have mastered …", once a pass is proven
+        self._notebook: Notebook | None = None
 
         buttons = QHBoxLayout()
         buttons.addWidget(self.start_button)
@@ -164,6 +168,7 @@ class AttemptView(QWidget):
         layout.addWidget(self.frames_label)
         for label in (self.verdict_label, self.reason_label, self.score_label, self.proof_label):
             layout.addWidget(label)
+        layout.addWidget(self.end_card)
         self._clear_verdict()
 
     # --- readiness ----------------------------------------------------------------------------
@@ -202,6 +207,7 @@ class AttemptView(QWidget):
         self.report = None
         self.frames = 0
         self._wording = Wording(job.notebook)
+        self._notebook = job.notebook  # the attempt's, whatever is set ready while it plays
         self.lines.clear()
         self.screen_label.clear()
         self.frames_label.setText("")
@@ -295,6 +301,7 @@ class AttemptView(QWidget):
         for label in (self.verdict_label, self.reason_label, self.score_label, self.proof_label):
             label.setText("")
         self.verdict_label.setStyleSheet("")
+        self.end_card.clear()
 
     def _show_verdict(self, run: CountedRun) -> None:
         words = headline(run)
@@ -312,6 +319,10 @@ class AttemptView(QWidget):
             self.proof_label.setText(f"Replay: {self._plain(run.proof.reason)}")
         for label in (self.reason_label, self.score_label, self.proof_label):
             label.setVisible(bool(label.text()))
+        notebook = self._notebook
+        card = end_card(run, notebook) if notebook is not None else None
+        if card is not None:
+            self.end_card.show_card(card)
 
     def verdict_lines(self) -> tuple[str, ...]:
         """What the verdict panel says, in order, leaving out what it doesn't show."""

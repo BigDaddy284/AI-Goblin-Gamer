@@ -32,6 +32,7 @@ from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, PROVEN
 from ai_goblin_gamer.ui.charts import ESCAPE_TITLE, Chart, charts
 from ai_goblin_gamer.ui.console import console_line
+from ai_goblin_gamer.ui.end_card import EndCard, end_card
 from ai_goblin_gamer.ui.lab_view import (
     NOT_YET_TICKED,
     STEP_COLOURS,
@@ -190,6 +191,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     charted(view, seen, result)
     thought_shown(window)
     strip_shown(view, seen, result)
+    card_shown(view, result)
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)
@@ -308,6 +310,24 @@ def strip_shown(view: LabView, seen: Seen, result: Demonstration) -> None:
     assert session.indexOf(view.step_label) == 0  # just under the step label
 
 
+def card_shown(view: LabView, result: Demonstration) -> None:
+    """T-616c: the end card for the proven counted run, under the run strip."""
+    run = result.run
+    assert run is not None
+    assert run.proven
+    assert result.notebook is not None
+    card = view.end_card.card
+    assert card is not None
+    assert card == end_card(run, result.notebook)
+    assert card.title == f"You have mastered {run.challenge.name}"
+    assert card.frames == len(run.inputs)  # the counted run's own time, not the cheated one's
+    assert card.hits == 0  # it passed without a hit
+    assert view.end_card.isVisible()
+    column = view.layout()
+    assert column is not None
+    assert column.indexOf(view.end_card) == column.indexOf(view.run_strip) + 1
+
+
 def reconnected(
     qapp: QApplication,
     labs: list[Lab],
@@ -328,9 +348,12 @@ def reconnected(
     view = second.window.lab_view
     view.settings = SHORT
     view.run_strip.show_strip(Strip("an old run", None, (), 0, 0, 5))
+    view.end_card.show_card(EndCard("an old run", 5, 0))
     assert view.start()
     assert view.run_strip.strip is None  # a new start clears the strip
     assert view.run_strip.head.text() == NO_RUN
+    assert view.end_card.card is None  # and hides the end card
+    assert not view.end_card.isVisible()
     wait_until(qapp, lambda: not view.busy, LONG)
     assert second.window.notebook is known  # the same notebook, brought up to date
     newer = second.window.lab_view.result

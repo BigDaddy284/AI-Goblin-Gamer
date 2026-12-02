@@ -82,6 +82,7 @@ from ai_goblin_gamer.understanding.settings import (
     find_settings,
     tap_steps,
 )
+from ai_goblin_gamer.understanding.stages import STAGE, STAGES, find_stages
 from ai_goblin_gamer.understanding.starting import PLAY_START, PlayStart, StartPress, reach_play
 
 __all__ = [
@@ -92,6 +93,8 @@ __all__ = [
     "PLAY_START",
     "SETTING",
     "SETTINGS",
+    "STAGE",
+    "STAGES",
     "ActionResult",
     "Candidate",
     "CandidateKind",
@@ -144,6 +147,7 @@ __all__ = [
     "find_progress",
     "find_relationships",
     "find_settings",
+    "find_stages",
     "finding_from_record",
     "finding_to_record",
     "lab_inputs",

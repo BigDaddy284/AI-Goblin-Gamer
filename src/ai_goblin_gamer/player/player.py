@@ -28,6 +28,7 @@ from ai_goblin_gamer.challenges import (
     CountedRun,
     Outcome,
     RuleKind,
+    hit_kind_place,
     play_counted_run,
     prove_counted_run,
     save_counted_run,
@@ -102,6 +103,28 @@ def moves(buttons: Iterable[Button], frames: int, *, pairs: bool = True) -> tupl
 
 
 @dataclass(frozen=True, slots=True)
+class HitGuard:
+    """Health may go down only while ``kind`` had one of the ``allowed`` values the frame before."""
+
+    health: Watched
+    kind: Watched
+    allowed: tuple[int, ...]
+
+    def broken(self, records: Sequence[FrameRecord]) -> bool:
+        for a, b in itertools.pairwise(records):
+            before, after, kind = (
+                _value(a, self.health),
+                _value(b, self.health),
+                _value(a, self.kind),
+            )
+            if before is None or after is None or kind is None:
+                continue
+            if after < before and kind not in self.allowed:
+                return True
+        return False
+
+
+@dataclass(frozen=True, slots=True)
 class Aims:
     """What the player aims for, from the challenge and the notebook."""
 
@@ -110,10 +133,19 @@ class Aims:
     keep: tuple[Watched, ...]  # values it tries not to lose though no rule protects them
     explore: tuple[tuple[str, int], ...]  # (region, address) moved by buttons, and beside them
     stages: tuple[Watched, ...] = ()  # progress values: novelty is judged stage by stage
+    # Only certain hits: health may go down only while the kind value was allowed the frame
+    # before (as the referee checks); never broken in any future it takes.
+    hits: HitGuard | None = None
 
     def describe(self) -> tuple[str, ...]:
         verbs = {Guard.NEVER_DOWN: "go down", Guard.NEVER_CHANGES: "change"}
         lines = [f"never lets {w.subject} {verbs[g]}" for w, g in self.guards]
+        if self.hits is not None:
+            allowed = " or ".join(str(v) for v in self.hits.allowed)
+            lines.append(
+                f"lets {self.hits.health.subject} go down only while {self.hits.kind.subject} "
+                f"is {allowed}"
+            )
         if self.progress is not None:
             lines.append(f"aims to raise {self.progress.subject} (the end of a level)")
         lines += [f"tries not to lose {w.subject}" for w in self.keep]
@@ -174,7 +206,26 @@ def aims_for(challenge: Challenge, notebook: Notebook) -> Aims:
         )
         if subject in places
     )
-    return Aims(tuple(guards), progress, keep, tuple(sorted(explore)), stages)
+    return Aims(
+        tuple(guards),
+        progress,
+        keep,
+        tuple(sorted(explore)),
+        stages,
+        _hit_guard(challenge, notebook),
+    )
+
+
+def _hit_guard(challenge: Challenge, notebook: Notebook) -> HitGuard | None:
+    rule = challenge.rule(RuleKind.ONLY_HITS)
+    if rule is None or rule.hits is None or rule.allowed is None:
+        return None
+    health = watch_role(notebook, Role.HEALTH)
+    finding = notebook.get(rule.hits)
+    place = hit_kind_place(finding) if finding is not None else None
+    if health is None or place is None:
+        return None  # the referee says why it can't be judged
+    return HitGuard(health, watched_at(rule.place, place), rule.allowed)
 
 
 def _value(record: FrameRecord, watched: Watched) -> int | None:
@@ -277,6 +328,8 @@ class PlayerAI:
     def _evaluate(self, records: Sequence[FrameRecord]) -> float | None:
         aims = self.aims
         if any(_breaks(records, watched, guard) for watched, guard in aims.guards):
+            return None
+        if aims.hits is not None and aims.hits.broken(records):
             return None
         score = 0.0
         if aims.progress is not None:

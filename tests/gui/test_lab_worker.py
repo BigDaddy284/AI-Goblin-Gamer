@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import functools
 import itertools
+import logging
+import re
 import threading
 from collections.abc import Sequence
 
@@ -722,3 +724,66 @@ def test_a_run_moment_must_be_one(qapp: QApplication) -> None:
     wait_until(qapp, lambda: bool(heard.ends))
     assert len(errors) == 1
     assert heard.strips == []
+
+
+# --- the app's log (T-623a) -----------------------------------------------------------------
+
+
+def lab_log(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "ai_goblin_gamer.ui.lab_worker"]
+
+
+@pytest.mark.parametrize("ending", ["finishes", "is stopped", "fails"])
+def test_the_log_records_the_job_in_order(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture, ending: str
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    worker = LabWorker(update_ms=0)
+    game = gated(at_step=2)
+    book = Notebook(GAME)
+    found = finding("b", "found while it works", Confidence.HIGH, {})
+
+    def work(watch: Watch, say: Say) -> None:
+        say("step 1 of 2: looking")
+        watch.look(book)
+        book.record(found)
+        watch.decide("try the left door")
+        game.watch_frames(watch.frames)
+        try:
+            game.arm()
+            for _ in range(5):
+                game.advance_frames(1)
+        finally:
+            game.watch_frames(None)
+        say("step 2 of 2: done")
+        if ending == "fails":
+            raise GoblinError("broke on purpose")
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    assert game.held_up.wait(WAIT_S)
+    if ending == "is stopped":
+        worker.stop()
+    game.go.set()
+    wait_until(qapp, lambda: bool(heard.ends))
+    logged = lab_log(caplog)
+    begun = [
+        "The lab starts",
+        "Lab: step 1 of 2: looking",
+        f"Recorded: {console_line(found)}",
+        "Decided: try the left door",
+    ]
+    assert logged[:4] == begun
+    if ending == "finishes":
+        assert logged[4:] == ["Lab: step 2 of 2: done", "The lab finished after 5 frames"]
+    elif ending == "is stopped":
+        assert len(logged) == 5
+        assert re.fullmatch(r"The lab was stopped after \d+ frames", logged[4])
+    else:
+        assert logged[4:] == ["Lab: step 2 of 2: done", "The lab failed after 5 frames"]
+        failure = next(r for r in caplog.records if r.getMessage().startswith("The lab failed"))
+        assert failure.levelno == logging.ERROR
+        assert failure.exc_info is not None
+        assert "broke on purpose" in caplog.text  # the traceback, in full
+        assert "Traceback" in caplog.text

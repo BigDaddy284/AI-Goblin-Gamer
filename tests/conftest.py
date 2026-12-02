@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -16,6 +17,18 @@ from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
 from ai_goblin_gamer.ui.main_window import MainWindow
 
 Pair = tuple[BizHawkAdapter, FakeBridge]
+
+
+@pytest.fixture(autouse=True)
+def _app_log_restored() -> Iterator[None]:
+    """A test that runs the window or a check sets up the app's log (T-623a); put it back, so
+    no handler outlives the test (and the output stream it captured)."""
+    log = logging.getLogger("ai_goblin_gamer")
+    handlers, level = list(log.handlers), log.level
+    yield
+    for handler in [h for h in log.handlers if h not in handlers]:
+        log.removeHandler(handler)
+    log.setLevel(level)
 
 
 @pytest.fixture(scope="session")

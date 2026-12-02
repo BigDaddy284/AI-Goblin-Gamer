@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -233,3 +234,55 @@ def test_bridge_script_ships_with_the_package() -> None:
     assert "savestate.save" not in on_disk_states
     for forbidden in ("io.open", "os.execute", "os.remove", "client.openrom"):
         assert forbidden not in script
+
+
+# --- the app's log (T-623a) -----------------------------------------------------------------
+
+
+def adapter_log(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == "ai_goblin_gamer.adapters.bizhawk"]
+
+
+def test_connecting_logs_the_domains(make_pair: MakePair, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    adapter, bridge = make_pair()
+    (record,) = adapter_log(caplog)
+    rom = len(bridge.game.rom())
+    caps = adapter.capabilities
+    buttons = ", ".join(b.name for b in caps.buttons)
+    assert record.getMessage() == (
+        f"Connected to EmuHawk: domains RAM {caps.region('RAM').size} bytes, Cartridge ROM "
+        f"{rom} bytes read-only; {len(caps.buttons)} buttons ({buttons})"
+    )
+
+
+def test_a_lost_link_is_logged_with_why(
+    make_pair: MakePair, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    adapter, _ = make_pair(Behaviour(hang_up={"FRAME"}), reconnect=False)
+    with pytest.raises(AdapterError):
+        adapter.current_frame()
+    lost = [r for r in adapter_log(caplog) if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in lost] == [
+        "Lost the link to EmuHawk: EmuHawk closed the connection"
+    ]
+
+
+def test_requests_are_counted_and_summed_up_when_the_connection_ends(
+    make_pair: MakePair, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    adapter, _ = make_pair(Behaviour(error={"GAME"}))
+    adapter.save_state()
+    with pytest.raises(AdapterError):
+        adapter.game_id()
+    adapter.disconnect()
+    summary = adapter_log(caplog)[-1].getMessage()
+    assert summary.startswith("EmuHawk answered 3 requests in "), summary
+    for part in ("CAPS 1 (", "SAVE 1 (", "GAME 1 (", "; 1 failed"):
+        assert part in summary, summary
+    received = re.search(r"CAPS 1 \(average \d+ ms, longest \d+ ms, (\d+) B\)", summary)
+    assert received is not None
+    assert int(received.group(1)) > 20  # the reply's bytes are counted
+    assert re.search(r"GAME 1 \(average \d+ ms, longest \d+ ms, 0 B\)", summary)  # failed

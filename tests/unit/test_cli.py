@@ -1,4 +1,7 @@
+import contextlib
+import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -173,3 +176,56 @@ def test_self_check_in_a_new_process(tmp_path: Path) -> None:
     assert str(tmp_path / "AIGoblinGamer" / "notebooks") in lines[-2]
     assert lines[-1] == "All 6 checks passed."
     assert tree(tmp_path) == []
+
+
+# --- the app's log (T-623a) -----------------------------------------------------------------
+
+
+@pytest.fixture
+def app_log() -> logging.Logger:
+    """The app's logger, with no app handler yet (the suite puts it back after each test)."""
+    log = logging.getLogger("ai_goblin_gamer")
+    for handler in [h for h in log.handlers if isinstance(h, cli._AppLogHandler)]:
+        log.removeHandler(handler)
+    return log
+
+
+def test_logging_is_set_up_once_to_standard_error(
+    app_log: logging.Logger, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = list(app_log.handlers)
+    first = cli.log_to_stderr()
+    assert cli.log_to_stderr() is first
+    assert [h for h in app_log.handlers if h not in before] == [first]
+    assert app_log.level == logging.INFO
+    logging.getLogger("ai_goblin_gamer.lab").info("the lab starts")
+    err = capsys.readouterr().err
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO ai_goblin_gamer\.lab: the lab starts\n", err
+    ), err
+
+
+@pytest.mark.parametrize("args", [["--version"], ["--self-check"], []])
+def test_other_commands_set_no_logging_up(
+    app_log: logging.Logger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    monkeypatch.setattr(cli, "default_folder", lambda: tmp_path)
+    before = list(app_log.handlers)
+    with contextlib.suppress(SystemExit):
+        main(args)
+    assert app_log.handlers == before
+
+
+def test_the_window_and_checks_set_logging_up(
+    app_log: logging.Logger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_goblin_gamer.ui import app  # noqa: PLC0415
+
+    monkeypatch.setattr(app, "run_window", lambda *a, **k: 0)
+    monkeypatch.setattr(cli, "check_bizhawk", lambda *a: 0)
+    monkeypatch.setattr(cli, "demonstrate_bizhawk", lambda *a: 0)
+    for args in (["--window"], ["--check-bizhawk", "r.txt"], ["--demonstrate", "r.txt"]):
+        for handler in [h for h in app_log.handlers if isinstance(h, cli._AppLogHandler)]:
+            app_log.removeHandler(handler)
+        assert main(args) == 0
+        assert any(isinstance(h, cli._AppLogHandler) for h in app_log.handlers), args

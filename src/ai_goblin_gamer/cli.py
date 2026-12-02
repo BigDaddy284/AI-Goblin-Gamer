@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,6 +17,25 @@ if TYPE_CHECKING:
     from ai_goblin_gamer.player.demonstration import DemoSettings
 
 PROG = "ai-goblin-gamer"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+class _AppLogHandler(logging.StreamHandler):  # type: ignore[type-arg]
+    """The app's own log handler, so it is added only once."""
+
+
+def log_to_stderr() -> logging.Handler:
+    """Send the app's log (INFO and up) to standard error, once: to ``app.log`` when the window
+    was double-clicked (T-621b), to the command prompt otherwise."""
+    log = logging.getLogger("ai_goblin_gamer")
+    for handler in log.handlers:
+        if isinstance(handler, _AppLogHandler):
+            return handler
+    handler = _AppLogHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    return handler
 
 
 def _port(text: str) -> int:
@@ -95,10 +116,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.self_check:
         return run_self_check(default_folder())
     if args.check_bizhawk is not None:
+        log_to_stderr()
         return check_bizhawk(args.port, args.check_bizhawk)
     if args.demonstrate is not None:
+        log_to_stderr()
         return demonstrate_bizhawk(args.port, args.demonstrate)
     if args.window:
+        log_to_stderr()
         # Imported here so the command line works without loading Qt.
         from ai_goblin_gamer.ui.app import run_window  # noqa: PLC0415
 

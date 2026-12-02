@@ -7,13 +7,16 @@ starting with ``R<id>``, with or without BizHawk's own length prefix.
 
 from __future__ import annotations
 
+import logging
 import re
 import select
 import socket
+import time
 from importlib import resources
 
 from ai_goblin_gamer.adapters.base import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.png import decode_png, png_end
+from ai_goblin_gamer.adapters.request_log import RequestStats
 from ai_goblin_gamer.core import (
     HASH_HEX_LENGTHS,
     AdapterError,
@@ -26,6 +29,8 @@ from ai_goblin_gamer.core import (
     MemoryRegion,
 )
 from ai_goblin_gamer.core.offline import is_local_address
+
+LOG = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 2
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
@@ -181,6 +186,8 @@ class BizHawkAdapter(EmulatorAdapter):
         self._states: set[str] = set()
         # Domains EmuHawk listed on the last connect but couldn't read; they are not offered.
         self.unreadable: tuple[str, ...] = ()
+        # How fast EmuHawk answers, logged now and then (T-623a).
+        self.stats = RequestStats(LOG.info)
 
     # Capabilities implemented so far; each BizHawk task adds its own.
     SUPPORTED: frozenset[Capability] = frozenset(
@@ -251,6 +258,7 @@ class BizHawkAdapter(EmulatorAdapter):
     def _lose_bridge(self, reason: str) -> AdapterError:
         """The link to EmuHawk is unusable: close it so every later call fails fast."""
         if self._bridge is not None:
+            LOG.warning("Lost the link to EmuHawk: %s", reason)
             self._bridge.close()
             self._bridge = None
         self._reader = FrameReader()
@@ -292,6 +300,20 @@ class BizHawkAdapter(EmulatorAdapter):
         bridge = self._bridge
         if bridge is None:
             raise AdapterError("no bridge connected (the link to EmuHawk was lost)")
+        began = time.monotonic()
+        received = 0
+        ok = False
+        try:
+            payload = self._exchange(bridge, command, args, timeout)
+            received = len(payload)
+            ok = True
+            return payload
+        finally:
+            self.stats.record(command, time.monotonic() - began, received, ok=ok)
+
+    def _exchange(
+        self, bridge: socket.socket, command: str, args: tuple[str, ...], timeout: float | None
+    ) -> str:
         bridge.settimeout(self._reply_timeout if timeout is None else timeout)
         self._next_id += 1
         request_id = self._next_id
@@ -353,12 +375,23 @@ class BizHawkAdapter(EmulatorAdapter):
             reply = self._request("CAPS")
             caps = parse_caps(reply, self.SUPPORTED)
             self.unreadable = unreadable_domains(reply)
+            LOG.info(
+                "Connected to EmuHawk: domains %s; %d buttons (%s)%s",
+                ", ".join(
+                    f"{r.name} {r.size} bytes{'' if r.writable else ' read-only'}"
+                    for r in caps.regions
+                ),
+                len(caps.buttons),
+                ", ".join(b.name for b in caps.buttons),
+                f"; listed but unreadable: {', '.join(self.unreadable)}" if self.unreadable else "",
+            )
             return caps
         except Exception:
             self._close_sockets()
             raise
 
     def _do_disconnect(self) -> None:
+        self.stats.flush()
         try:
             if self._bridge is not None:
                 self._bridge.sendall(frame_command(f"{self._next_id + 1} BYE"))

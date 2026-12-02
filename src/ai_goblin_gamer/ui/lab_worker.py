@@ -10,6 +10,7 @@ result, "stopped" or the error. Stop is honoured at the job's next real frame.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -33,6 +34,9 @@ UPDATE_MS = 50
 
 Say = Callable[[str], None]
 Clock = Callable[[], float]
+
+
+LOG = logging.getLogger(__name__)
 
 
 class LabStoppedError(Exception):
@@ -90,7 +94,9 @@ class Watch:
         self._notebook = None
 
     def _recorded(self, finding: Finding) -> None:
-        self._job.console.emit(console_line(finding))
+        line = console_line(finding)
+        LOG.info("Recorded: %s", line)
+        self._job.console.emit(line)
         if self._notebook is not None:
             card = self._cards.discovery(finding, self._notebook)
             if card is not None:
@@ -98,6 +104,7 @@ class Watch:
 
     def decide(self, text: str) -> None:
         """The lab says a deliberate choice: a decision card (show mode)."""
+        LOG.info("Decided: %s", text)
         self._job.card.emit(self._cards.decision(text))
 
     def thought(self, plan: Plan) -> None:
@@ -238,17 +245,26 @@ class LabWorker(QObject):
 
     def _work(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> None:
         watch = Watch(job, adapter, self._stop, self.update_ms, self.clock)
+
+        def say(text: str) -> None:
+            LOG.info("Lab: %s", text)
+            job.line.emit(text)
+
+        LOG.info("The lab starts")
         try:
             try:
-                result = work(watch, job.line.emit)
+                result = work(watch, say)
             finally:
                 watch.release()  # however it ends, before anyone hears that it has
                 watch.send_last()
         except LabStoppedError:
+            LOG.info("The lab was stopped after %d frames", watch.watched)
             self._ended.emit(job, "stopped", None)
         except Exception as error:  # shown in the window, never hidden
+            LOG.exception("The lab failed after %d frames", watch.watched)
             self._ended.emit(job, "failed", f"{type(error).__name__}: {error}")
         else:
+            LOG.info("The lab finished after %d frames", watch.watched)
             job.frame.emit(watch.watched, -1, None)
             self._ended.emit(job, "finished", result)
 

@@ -8,6 +8,7 @@ checked on any machine; the real functions are only called on Windows.
 from __future__ import annotations
 
 import io
+import logging
 import sys
 from pathlib import Path
 
@@ -175,3 +176,35 @@ def test_log_stream_is_text(tmp_path: Path) -> None:
     with open_log(tmp_path / "deep" / "er" / "app.log") as stream:
         assert isinstance(stream, io.TextIOBase)
         assert stream.line_buffering
+
+
+def test_double_clicked_the_app_log_lands_in_app_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """T-623a: what the lab logs is kept in app.log when the window was double-clicked."""
+    from ai_goblin_gamer import cli  # noqa: PLC0415
+
+    log = logging.getLogger("ai_goblin_gamer")
+    handlers, level = list(log.handlers), log.level
+
+    def window(args: list[str]) -> int:
+        cli.log_to_stderr()
+        logging.getLogger("ai_goblin_gamer.ui.lab_worker").info("The lab starts")
+        return 0
+
+    monkeypatch.setattr("ai_goblin_gamer.cli.main", window)
+    monkeypatch.setattr("ai_goblin_gamer.storage.default_folder", lambda: tmp_path / "n")
+    monkeypatch.setattr(launch, "this_console", lambda: FakeConsole(processes=1))
+    out, err = sys.stdout, sys.stderr
+    try:
+        assert launch.run([]) == 0
+    finally:
+        for handler in [h for h in log.handlers if h not in handlers]:
+            log.removeHandler(handler)
+        log.setLevel(level)
+        for stream in {sys.stdout, sys.stderr} - {out, err}:
+            stream.close()
+        sys.stdout, sys.stderr = out, err
+    lines = (tmp_path / "app.log").read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("--- AI Goblin Gamer ")
+    assert lines[1].endswith(" INFO ai_goblin_gamer.ui.lab_worker: The lab starts")

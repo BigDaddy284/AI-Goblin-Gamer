@@ -19,6 +19,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.ui.cards import CardMaker
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.memory_grid import MemoryWatch
 from ai_goblin_gamer.ui.vision import Readout, SpeedGauge, Vision, read_values, readouts
@@ -60,6 +61,7 @@ class Watch:
         self._gauge = SpeedGauge()
         self._memory = MemoryWatch(adapter)
         self._notebook: Notebook | None = None  # the lab's notebook, watched for the console
+        self._cards = CardMaker()  # this job's discovery and decision cards
 
     @property
     def readouts(self) -> tuple[Readout, ...]:
@@ -81,6 +83,14 @@ class Watch:
 
     def _recorded(self, finding: Finding) -> None:
         self._job.console.emit(console_line(finding))
+        if self._notebook is not None:
+            card = self._cards.discovery(finding, self._notebook)
+            if card is not None:
+                self._job.card.emit(card)
+
+    def decide(self, text: str) -> None:
+        """The lab says a deliberate choice: a decision card (show mode)."""
+        self._job.card.emit(self._cards.decision(text))
 
     def __call__(self, record: FrameRecord) -> None:
         self._seen(record.frame.number, 1)
@@ -110,6 +120,7 @@ class LabJob(QObject):
 
     frame = Signal(int, int, object)  # frames watched, the game's frame (-1 at the end), screen
     vision = Signal(object)  # a Vision, sent just before each screen update
+    card = Signal(object)  # a discovery or decision Card
     console = Signal(str)  # a finding the lab has just recorded, as a console line
     rules = Signal(object)  # the challenge's checklist (RuleLines), sent after each lab step
     line = Signal(str)

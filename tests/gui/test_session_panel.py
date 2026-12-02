@@ -7,10 +7,10 @@ signals sent on the window's thread, as the real worker's arrive.
 from __future__ import annotations
 
 import pytest
+from by_hand import ByHand, Clock
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 
-from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import GameId, InvalidValueError
 from ai_goblin_gamer.player.demonstration import (
     CHALLENGE,
@@ -20,35 +20,11 @@ from ai_goblin_gamer.player.demonstration import (
     StepOutcome,
 )
 from ai_goblin_gamer.ui.lab_view import CLOCK_MS, MET_COLOUR, NOT_YET_TICKED, TICKED, LabView
-from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Work
 from ai_goblin_gamer.ui.session_view import NOT_LOOKED_YET, rule_lines, step_label
 from ai_goblin_gamer.understanding import Notebook
 from practice_adapter import PracticeAdapter
 
 pytestmark = pytest.mark.gui
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-class ByHand(LabWorker):
-    """Takes the job and starts nothing: the test sends what the job would."""
-
-    def start(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> bool:
-        if self.busy:
-            return False
-        self.job = job
-        self.busy_changed.emit(True)
-        return True
-
-    def end(self) -> None:
-        self.job = None
-        self.busy_changed.emit(False)
 
 
 @pytest.fixture

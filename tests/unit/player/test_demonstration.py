@@ -19,12 +19,17 @@ from ai_goblin_gamer.core import (
 )
 from ai_goblin_gamer.player import demonstration
 from ai_goblin_gamer.player.demonstration import (
+    CHEATS_OFF,
+    LEARN_WITH_CHEATS,
+    PLAY_CLEAN,
+    SCOUT_WITH_CHEATS,
+    SHOW_REFUSAL,
     TITLES,
     DemoSettings,
     StepOutcome,
     demonstrate,
 )
-from ai_goblin_gamer.understanding import Notebook
+from ai_goblin_gamer.understanding import Confidence, Notebook
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "512e0000")
@@ -97,7 +102,13 @@ def test_every_step_on_the_practice_game(seed: int) -> None:
     def look(book: Notebook) -> None:
         looked.append((len(said), book, tuple(f.subject for f in book)))
 
-    result = demonstrate(PracticeAdapter(seed), say=said.append, look=look)
+    decided: list[tuple[int, str, set[str]]] = []  # steps said, the decision, writes so far
+    game = PracticeAdapter(seed)
+
+    def decide(text: str) -> None:
+        decided.append((len(said), text, {w.source for w in game.write_log.records}))
+
+    result = demonstrate(game, say=said.append, look=look, decide=decide)
     report = result.report()
     assert result.complete, report
     assert [s.title for s in result.steps] == list(TITLES)
@@ -109,6 +120,17 @@ def test_every_step_on_the_practice_game(seed: int) -> None:
     assert not named & set(looked[0][2])
     assert named <= set(looked[1][2])
     assert all(set(a[2]) <= set(b[2]) for a, b in itertools.pairwise(looked))
+    # each deliberate choice said as it was made, before what it decides (T-613b)
+    assert [(n, text) for n, text, _ in decided] == [
+        (1, LEARN_WITH_CHEATS),
+        (2, SCOUT_WITH_CHEATS),
+        (3, CHEATS_OFF),
+        (4, PLAY_CLEAN),
+        (5, SHOW_REFUSAL),
+    ]
+    assert decided[0][2] == set()  # nothing written before the lab said it would test with cheats
+    assert result.cheat is not None
+    assert f"cheat:{result.cheat.id}" not in decided[1][2]  # said before the cheat first wrote
     mapped = result.steps[1].text()
     for role in ("lives:", "health:", "position:", "progress:"):
         assert role in mapped
@@ -142,6 +164,21 @@ def test_a_missing_capability_stops_at_connecting() -> None:
     assert Capability.SAVE_STATES.value in result.steps[0].text()
     assert [s.outcome for s in result.steps[1:]] == [StepOutcome.SKIPPED] * 6
     assert result.notebook is None
+
+
+def test_saying_decisions_changes_nothing() -> None:
+    quiet = demonstrate(PracticeAdapter(7), settings=SMALL)
+    decided: list[str] = []
+    told = demonstrate(PracticeAdapter(7), settings=SMALL, decide=decided.append)
+    assert decided
+    assert told.report() == quiet.report()
+    assert told.notebook is not None
+    assert quiet.notebook is not None
+
+    def kept(book: Notebook) -> list[tuple[str, str, Confidence]]:
+        return [(f.subject, f.claim, f.confidence) for f in book]
+
+    assert kept(told.notebook) == kept(quiet.notebook)  # the same findings, just as sure
 
 
 def test_look_is_told_only_once_there_is_a_notebook() -> None:
@@ -230,3 +267,5 @@ def test_bad_arguments_refused() -> None:
         demonstrate(Still(), say="loudly")  # type: ignore[arg-type]
     with pytest.raises(InvalidValueError):
         demonstrate(Still(), look="closely")  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        demonstrate(Still(), decide="firmly")  # type: ignore[arg-type]

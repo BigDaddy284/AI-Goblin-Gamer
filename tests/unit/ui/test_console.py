@@ -35,7 +35,8 @@ def test_not_found_and_marks() -> None:
     missing = Finding(
         "role: lives", "not found: no value seen to be lives", Confidence.UNKNOWN, (search,)
     )
-    assert console_line(missing) == "not found: no value seen to be lives (1 piece of evidence)"
+    expected = "[role: lives] not found: no value seen to be lives (1 piece of evidence)"
+    assert console_line(missing) == expected
     cheated = found(Confidence.MEDIUM, 1, with_cheats=True)
     assert console_line(cheated).endswith("(medium, 1 piece of evidence, found with cheats)")
 

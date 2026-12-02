@@ -121,6 +121,35 @@ def test_show_vision_scales_the_screen_and_draws_on_it(qapp: QApplication) -> No
     assert tiny.pixmap().width() == 256
 
 
+def test_a_card_goes_across_the_bottom(qapp: QApplication) -> None:
+    """T-613b: show mode's newest card is drawn across the bottom, leaving the top clear."""
+    image = plain()
+    out = paint_vision(image, Vision(), "AI discovery #1: Health: it goes down when hit")
+    assert changed(image, out, 0, H * 3 // 4, W, H) > 0
+    assert changed(image, out, 0, 0, W, H // 2) == 0
+    assert out.pixelColor(W // 2, H - 2) == GREEN  # a margin is left under it
+    long = paint_vision(image, Vision(), " ".join(["a long card that wraps"] * 12))
+    top = [y for y in range(H) if changed(image, long, W // 4, y, W * 3 // 4, y + 1)]
+    short = [y for y in range(H) if changed(image, out, W // 4, y, W * 3 // 4, y + 1)]
+    assert min(top) < min(short)  # a longer card wraps onto more lines
+    assert max(top) < H  # and stays on the screen
+    both = paint_vision(image, Vision(((readout("health"), 3),), speed=4.0), "AI decision #1: go")
+    assert changed(image, both, 0, 0, W // 3, H // 12) > 0  # readouts and card together
+    assert changed(image, both, 0, H * 3 // 4, W, H) > 0
+
+
+def test_show_vision_draws_a_card_without_a_vision(qapp: QApplication) -> None:
+    label = QLabel()
+    label.resize(W, H)
+    screen = ScreenImage(256, 240, bytes([30, 160, 60]) * (256 * 240))
+    show_vision(label, screen, None)
+    bare = label.pixmap().toImage()
+    show_vision(label, screen, None, "AI decision #1: turn every cheat off")
+    seen = label.pixmap().toImage()
+    assert changed(bare, seen, 0, H * 3 // 4, W, H) > 0
+    assert changed(bare, seen, 0, 0, W, H // 2) == 0
+
+
 def test_the_lab_view_paints_what_the_lab_sees(qapp: QApplication) -> None:
     view = LabView()
     view.screen_label.resize(W, H)
@@ -150,3 +179,6 @@ def test_invalid_input_is_refused(qapp: QApplication) -> None:
         paint_vision(QImage(), Vision())
     with pytest.raises(InvalidValueError):
         paint_vision(plain(), "a vision")  # type: ignore[arg-type]
+    for card in ("", "   ", 5):
+        with pytest.raises(InvalidValueError):
+            paint_vision(plain(), Vision(), card)  # type: ignore[arg-type]

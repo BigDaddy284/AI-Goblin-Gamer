@@ -38,6 +38,7 @@ from ai_goblin_gamer.player.demonstration import (
     demonstrate,
 )
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, STOP
+from ai_goblin_gamer.ui.cards import Card
 from ai_goblin_gamer.ui.console_view import LabConsole
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.memory_grid_view import MemoryGridView
@@ -68,6 +69,8 @@ TICKED = "\u2713"  # a check mark
 NOT_YET_TICKED = "\u25cb"  # an open circle
 MET_COLOUR = "#2e7d32"
 CLOCK_MS = 1000
+CARD_SECONDS = 4.0  # how long the newest card stays drawn on the screen
+CARD_STYLE = "background: #19193c; color: white; padding: 6px; border-radius: 6px;"
 
 
 class LabView(QWidget):
@@ -147,6 +150,7 @@ class LabView(QWidget):
         session.addWidget(self.step_label, stretch=1)
         session.addWidget(self.clock_label)
         layout.addLayout(session)
+        layout.addWidget(self.card_banner)
         layout.addWidget(self._panels(), stretch=1)
         if screen is None:
             layout.addWidget(self.screen_label)
@@ -158,6 +162,7 @@ class LabView(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.addWidget(self.rules_title)
         column.addWidget(self.rules, stretch=1)
+        column.addWidget(self.cards, stretch=1)
         column.addWidget(self.memory, stretch=3)
         side = QSplitter(Qt.Orientation.Horizontal)
         side.setObjectName("labSide")
@@ -188,6 +193,16 @@ class LabView(QWidget):
         self.rules = QListWidget()
         self.rules.setObjectName("labRules")
         self._show_rules(rule_lines(CHALLENGE, None))
+        self.card_banner = QLabel()
+        self.card_banner.setObjectName("labCard")
+        self.card_banner.setWordWrap(True)
+        self.card_banner.setStyleSheet(CARD_STYLE)
+        self.card_banner.hide()
+        self.cards = QListWidget()
+        self.cards.setObjectName("labCards")
+        self.cards.setWordWrap(True)
+        self.card: Card | None = None  # the newest card, and when it came
+        self.card_at = 0.0
         self.timer = QTimer(self)
         self.timer.setInterval(CLOCK_MS)
         self.timer.timeout.connect(self.tick)
@@ -243,6 +258,9 @@ class LabView(QWidget):
         self.vision = None
         self.steps.clear()
         self.console.clear()
+        self.cards.clear()
+        self.card = None
+        self.card_banner.hide()
         self.started_at, self.ended_at = self.clock(), None
         self.step_label.setText(step_label(0))
         self._show_rules(rule_lines(CHALLENGE, None))
@@ -261,6 +279,7 @@ class LabView(QWidget):
         running.line.connect(self._on_step)
         running.rules.connect(self._on_rules)
         running.console.connect(self.console.add)
+        running.card.connect(self._on_card)
         running.finished.connect(self._on_finished)
         running.stopped.connect(self._on_stopped)
         running.failed.connect(self._on_failed)
@@ -273,7 +292,9 @@ class LabView(QWidget):
 
             adapter.watch_frames(watch.frames)  # every frame the lab plays, whatever plays it
             try:
-                return demonstrate(adapter, settings=settings, say=say, look=look)
+                return demonstrate(
+                    adapter, settings=settings, say=say, look=look, decide=watch.decide
+                )
             finally:
                 adapter.watch_frames(None)
 
@@ -295,7 +316,24 @@ class LabView(QWidget):
         if frame >= 0:
             text += f" (game frame {frame})"
         self.frames_label.setText(text)
-        show_vision(self.screen_label, image, self.vision)
+        show_vision(self.screen_label, image, self.vision, self.card_on_screen())
+
+    def card_on_screen(self) -> str | None:
+        """The newest card, for a few seconds after it came."""
+        if self.card is None or self.clock() - self.card_at >= CARD_SECONDS:
+            return None
+        return self.card.title
+
+    @Slot(object)
+    def _on_card(self, card: object) -> None:
+        if not isinstance(card, Card):
+            return
+        self.card, self.card_at = card, self.clock()
+        self.card_banner.setText(card.title)
+        self.card_banner.show()
+        item = QListWidgetItem(card.title)
+        self.cards.addItem(item)
+        self.cards.scrollToItem(item)
 
     @Slot(object)
     def _on_vision(self, vision: object) -> None:

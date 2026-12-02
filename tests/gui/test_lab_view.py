@@ -17,6 +17,11 @@ from ai_goblin_gamer.challenges import load_counted_runs
 from ai_goblin_gamer.cheats import load_cheats
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.demonstration import (
+    CHEATS_OFF,
+    LEARN_WITH_CHEATS,
+    PLAY_CLEAN,
+    SCOUT_WITH_CHEATS,
+    SHOW_REFUSAL,
     TITLES,
     Demonstration,
     DemoSettings,
@@ -164,6 +169,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
         assert item.foreground().color() == green
     seen.check(result)
     session_and_console(view, seen, result)
+    cards_shown(view)
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)
@@ -191,6 +197,27 @@ def session_and_console(view: LabView, seen: Seen, result: Demonstration) -> Non
     ticks = [view.rules.item(i) for i in range(view.rules.count())]
     assert [t.text() for t in ticks if t] == [f"{TICKED} {line.text}" for line in seen.rules[-1]]
     assert all(line.met for line in seen.rules[-1])  # the lab can judge every rule by the end
+
+
+def cards_shown(view: LabView) -> None:
+    """T-613b: the discoveries and the decisions it made, scouting with cheats among them."""
+    titles = [item.text() for i in range(view.cards.count()) if (item := view.cards.item(i))]
+    decisions = [t for t in titles if t.startswith("AI decision #")]
+    discoveries = [t for t in titles if t.startswith("AI discovery #")]
+    assert decisions == [
+        f"AI decision #{n}: {text}"
+        for n, text in enumerate(
+            (LEARN_WITH_CHEATS, SCOUT_WITH_CHEATS, CHEATS_OFF, PLAY_CLEAN, SHOW_REFUSAL), 1
+        )
+    ]
+    assert [t.split(":")[0] for t in discoveries] == [
+        f"AI discovery #{n}" for n in range(1, len(discoveries) + 1)
+    ]
+    found = {t.split(": ")[1] for t in discoveries}
+    assert {"Health", "Lives"} <= found
+    assert len(found) == len(discoveries)  # nothing discovered twice
+    assert len(titles) == len(decisions) + len(discoveries)
+    assert view.card_banner.text() == titles[-1]
 
 
 def reconnected(

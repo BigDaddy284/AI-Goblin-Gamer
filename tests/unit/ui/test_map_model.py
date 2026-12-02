@@ -5,10 +5,15 @@ from __future__ import annotations
 import pytest
 
 from ai_goblin_gamer.core import Frame, GameId, InvalidValueError
-from ai_goblin_gamer.ui.map_model import GROUPS, MapGroup, game_map
+from ai_goblin_gamer.ui.map_model import GROUPS, MapGroup, game_map, is_named
+from ai_goblin_gamer.ui.wording import VALUES, kind_of
 from ai_goblin_gamer.understanding import (
     END_OF_GAME,
     END_OF_LEVEL,
+    HITS,
+    PLAY_START,
+    SETTINGS,
+    STAGES,
     Confidence,
     Evidence,
     EvidenceKind,
@@ -173,6 +178,30 @@ def test_no_address_in_names_or_words() -> None:
         for entry in group.entries:
             assert "0x" not in entry.name
             assert "0x" not in entry.says
+
+
+def test_is_named_says_which_subjects_the_map_lists_by_name() -> None:
+    """T-613b: every subject on the Map but a plain value is named; nothing else is."""
+    other = Notebook(GAME)  # the ones shown only when the full book has none of a kind
+    for subject in (HITS, STAGES, PLAY_START, SETTINGS):
+        other.record(found(subject, "looked; none fits", supports=False))
+    for book in (full(), other):
+        # timers are listed by name among the other values; the rest there are plain
+        plain = {f.subject for f in book if kind_of(f) == VALUES and "countdown" not in f.subject}
+        shown = [e.subject for g in game_map(book) for e in g.entries]
+        for subject in shown:
+            assert is_named(subject) == (subject not in plain), subject
+        for finding in book:
+            if finding.subject not in shown:  # events and links are not on the Map
+                assert not is_named(finding.subject), finding.subject
+    assert set(game_map(other)[0].entries) == set()
+    assert {e.subject for g in game_map(other) for e in g.entries} == {
+        HITS,
+        STAGES,
+        PLAY_START,
+        SETTINGS,
+    }
+    assert len([s for s in (f.subject for f in full()) if is_named(s)]) == 15
 
 
 def test_invalid_input_refused() -> None:

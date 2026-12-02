@@ -111,6 +111,27 @@ def _stage_name(finding: Finding) -> str:
     return f"the stage at {finding.subject.rsplit(' at ', 1)[-1]}"
 
 
+NAMED_SUBJECTS = frozenset(
+    {
+        *(role.subject for role in Role),
+        HITS,
+        END_OF_LEVEL,
+        END_OF_GAME,
+        STAGES,
+        PLAY_START,
+        SETTINGS,
+    }
+)
+NAMED_PREFIXES = (HIT_KIND, PROGRESS, STAGE, REACHED, CONTROL, INPUT_COPY, SETTING, COUNTDOWN)
+
+
+def is_named(subject: str) -> bool:
+    """True for a subject the Map lists by name; False for a plain value or anything else."""
+    if not isinstance(subject, str):
+        raise InvalidValueError(f"a subject is text, got {subject!r}")
+    return subject in NAMED_SUBJECTS or subject.startswith(NAMED_PREFIXES)
+
+
 def game_map(notebook: Notebook) -> tuple[MapGroup, ...]:
     """The groups in order, each with its entries."""
     if not isinstance(notebook, Notebook):

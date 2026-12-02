@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import itertools
 import threading
 
@@ -21,12 +22,14 @@ from scroller_game import (
     finding,
     gated,
     lab_notebook,
+    place,
 )
 
 from ai_goblin_gamer.challenges import CountedRun, play_counted_run
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player import PlayerAI
+from ai_goblin_gamer.ui.cards import Card, CardKind
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
 from ai_goblin_gamer.ui.vision import NOMINAL_FPS, Vision
@@ -46,6 +49,7 @@ class Heard(QObject):
         self.visions: list[Vision] = []
         self.told: list[str] = []  # "vision" and "frame", in the order they were heard
         self.console: list[str] = []
+        self.cards: list[Card] = []
         self.lines: list[str] = []
         self.ends: list[str] = []
         self.results: list[object] = []
@@ -53,6 +57,7 @@ class Heard(QObject):
         job.frame.connect(self.frame)
         job.vision.connect(self.vision)
         job.console.connect(self.console.append)
+        job.card.connect(self.card)
         job.line.connect(self.line)
         job.finished.connect(self.finished)
         job.stopped.connect(self.stopped)
@@ -77,6 +82,11 @@ class Heard(QObject):
         assert isinstance(vision, Vision)
         self.visions.append(vision)
         self.told.append("vision")
+
+    @Slot(object)
+    def card(self, card: object) -> None:
+        assert isinstance(card, Card)
+        self.cards.append(card)
 
     @Slot(str)
     def line(self, text: str) -> None:
@@ -373,7 +383,7 @@ def test_a_new_notebook_is_watched_instead(qapp: QApplication) -> None:
     worker.start(job, game, work)
     wait_until(qapp, lambda: bool(heard.ends))
     assert heard.ends == ["finished"]
-    assert [line.split(" (")[0] for line in heard.console] == ["new book"]
+    assert [line.split(" (")[0] for line in heard.console] == ["[b] new book"]
 
 
 def test_ending_leaves_someone_elses_watcher_alone(qapp: QApplication) -> None:
@@ -394,3 +404,53 @@ def test_ending_leaves_someone_elses_watcher_alone(qapp: QApplication) -> None:
     book.record(finding("a", "after", Confidence.MEDIUM, {}))
     assert len(theirs) == 1
     assert heard.console == []
+
+
+def test_cards_for_what_the_lab_discovers_and_decides(qapp: QApplication) -> None:
+    """T-613b: a discovery card for each named thing found at high, a decision card for each
+    choice said; each kind numbered from 1 in each job."""
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    named = place(0x11, named="RAM 0x0011", role="lives")
+
+    def work(watch: Watch, _say: Say) -> None:
+        book = Notebook(GAME)
+        watch.look(book)
+        watch.decide("learn the game with cheats on")
+        book.record(finding("role: lives", "RAM 0x0011 is lives", Confidence.MEDIUM, named))
+        book.record(finding("RAM 0x0070", "a plain value", Confidence.CONFIRMED, place(0x70)))
+        book.record(finding("role: lives", "RAM 0x0011 is lives", Confidence.CONFIRMED, named))
+        book.record(finding("role: lives", "RAM 0x0011 is lives", Confidence.CONFIRMED, named))
+        watch.decide("turn every cheat off")
+
+    for _ in range(2):  # the second job counts from 1 again
+        job = LabJob()
+        heard = Heard(job)
+        worker.start(job, game, work)
+        wait_until(qapp, functools.partial(lambda h: bool(h.ends), heard))
+        assert heard.ends == ["finished"]
+        assert [(c.kind, c.number) for c in heard.cards] == [
+            (CardKind.DECISION, 1),
+            (CardKind.DISCOVERY, 1),
+            (CardKind.DECISION, 2),
+        ]
+        assert heard.cards[0].text == "learn the game with cheats on"
+        assert heard.cards[1].text.startswith("Lives")
+        assert len(heard.console) == 4  # every finding still goes to the console
+
+
+def test_no_discovery_cards_without_a_notebook_looked_at(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    book = Notebook(GAME)
+    named = place(0x11, named="RAM 0x0011", role="lives")
+
+    def work(watch: Watch, _say: Say) -> None:
+        book.record(finding("role: lives", "RAM 0x0011 is lives", Confidence.CONFIRMED, named))
+        watch.decide("play clean")
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert [(c.kind, c.text) for c in heard.cards] == [(CardKind.DECISION, "play clean")]

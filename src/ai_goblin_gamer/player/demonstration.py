@@ -119,6 +119,20 @@ def _role_line(notebook: Notebook, subject: str, label: str) -> str:
     )
 
 
+# The deliberate choices the demonstration says as it makes them (show mode's decision cards).
+LEARN_WITH_CHEATS = (
+    "test values with cheats on, only to learn what happens at their limits; "
+    "nothing found this way counts toward a run"
+)
+SCOUT_WITH_CHEATS = (
+    "cheat on purpose, only to scout: keep lives from running out to see further; "
+    "nothing played with it counts"
+)
+CHEATS_OFF = "turn every cheat off and check they are off before any counted run"
+PLAY_CLEAN = "play the challenge from the clean start saved when play began, every input its own"
+SHOW_REFUSAL = "replay the same inputs with the cheat on, to show the referee refuses a cheated run"
+
+
 class _Run:
     """The demonstration's state as it goes."""
 
@@ -128,8 +142,10 @@ class _Run:
         settings: DemoSettings,
         say: Callable[[str], None],
         look: Callable[[Notebook], object],
+        decide: Callable[[str], object],
     ) -> None:
         self.adapter, self.settings, self.say, self.look = adapter, settings, say, look
+        self.decide = decide
         self.steps: list[DemoStep] = []
         self.notebook: Notebook | None = None
         self.engine: CheatEngine | None = None
@@ -158,10 +174,12 @@ def demonstrate(
     settings: DemoSettings | None = None,
     say: Callable[[str], None] | None = None,
     look: Callable[[Notebook], object] | None = None,
+    decide: Callable[[str], object] | None = None,
 ) -> Demonstration:
     """Run DESIGN.md §10 steps 1 to 7 in order on the connected game, saying each step.
 
-    ``look`` is told the lab's notebook as it stands after each step (on this thread).
+    ``look`` is told the lab's notebook as it stands after each step (on this thread), and
+    ``decide`` each deliberate choice just before it is carried out.
     """
     plan = DemoSettings() if settings is None else settings
     if not isinstance(plan, DemoSettings):
@@ -170,7 +188,10 @@ def demonstrate(
         raise InvalidValueError("say must be a function that takes a line of text")
     if look is not None and not callable(look):
         raise InvalidValueError("look must be a function that takes a notebook")
-    state = _Run(adapter, plan, say or (lambda _: None), look or (lambda _: None))
+    if decide is not None and not callable(decide):
+        raise InvalidValueError("decide must be a function that takes a line of text")
+    quiet = lambda _: None  # noqa: E731
+    state = _Run(adapter, plan, say or quiet, look or quiet, decide or quiet)
     try:
         for step in (_connect, _map, _reach, _cheats_off, _challenge, _verdicts, _replay):
             done = len(state.steps)
@@ -235,6 +256,7 @@ def _map(state: _Run) -> bool:
         MappingSettings(play_frames=plan.explore_frames, plays=2),
         inputs=state.plays,
     )
+    state.decide(LEARN_WITH_CHEATS)
     check_limits(adapter, engine, book, frames=plan.limit_frames)
     find_running_out_costs(adapter, engine, book, state.plays[0])
     lines = [
@@ -254,6 +276,7 @@ def _reach(state: _Run) -> bool:
     adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
     assert book is not None
     assert engine is not None
+    state.decide(SCOUT_WITH_CHEATS)
     reach = reach_further(adapter, engine, book, frames=plan.reach_frames)
     state.cheat = reach.cheat  # made and tested, whether or not it reached anywhere new
     lines = [f"{reach.outcome.value}"]
@@ -273,6 +296,7 @@ def _reach(state: _Run) -> bool:
 def _cheats_off(state: _Run) -> bool:
     engine = state.engine
     assert engine is not None
+    state.decide(CHEATS_OFF)
     proof = engine.all_off()
     try:
         engine.verify_off(proof)
@@ -288,6 +312,7 @@ def _challenge(state: _Run) -> bool:
     adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
     assert book is not None
     assert engine is not None
+    state.decide(PLAY_CLEAN)
     report = attempt(
         adapter,
         engine,
@@ -313,6 +338,7 @@ def _verdicts(state: _Run) -> bool:
     assert engine is not None
     assert run is not None
     assert cheat is not None
+    state.decide(SHOW_REFUSAL)
     state.cheated = replay_with_cheat(adapter, engine, book, run, cheat)
     verdict = state.cheated.verdict
     lines = [

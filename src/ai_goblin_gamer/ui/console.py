@@ -15,10 +15,12 @@ CONSOLE_LINES = 200
 
 
 def console_line(finding: Finding) -> str:
-    """ "RAM 0x0068 is lives: ... (confirmed, 2 pieces of evidence)"."""
+    """ "[role: lives] RAM 0x0068 is lives: ... (confirmed, 2 pieces of evidence)": the subject
+    first, unless the claim starts with it."""
     if not isinstance(finding, Finding):
         raise InvalidValueError(f"expected a Finding, got {finding!r}")
     count = len(finding.evidence)
     pieces = f"{count} piece{'' if count == 1 else 's'} of evidence"
     sure = [] if finding.confidence is Confidence.UNKNOWN else [badge(finding.confidence).lower()]
-    return f"{finding.claim} ({', '.join([*sure, pieces, *marks(finding)])})"
+    about = "" if finding.claim.startswith(finding.subject) else f"[{finding.subject}] "
+    return f"{about}{finding.claim} ({', '.join([*sure, pieces, *marks(finding)])})"

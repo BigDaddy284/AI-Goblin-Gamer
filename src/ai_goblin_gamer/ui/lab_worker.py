@@ -19,9 +19,11 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.player import Plan
 from ai_goblin_gamer.ui.cards import CardMaker
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.memory_grid import MemoryWatch
+from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.vision import Readout, SpeedGauge, Vision, read_values, readouts
 from ai_goblin_gamer.understanding import Finding, Notebook
 
@@ -62,6 +64,8 @@ class Watch:
         self._memory = MemoryWatch(adapter)
         self._notebook: Notebook | None = None  # the lab's notebook, watched for the console
         self._cards = CardMaker()  # this job's discovery and decision cards
+        self.thoughts = 0  # plans the lab has made in this job
+        self._thought: Thought | None = None  # the newest, until it is sent
 
     @property
     def readouts(self) -> tuple[Readout, ...]:
@@ -92,6 +96,14 @@ class Watch:
         """The lab says a deliberate choice: a decision card (show mode)."""
         self._job.card.emit(self._cards.decision(text))
 
+    def thought(self, plan: Plan) -> None:
+        """The lab thought ahead (a listener for ``watching_thoughts``): keep the newest plan,
+        to send with the next screen update."""
+        if not isinstance(plan, Plan):
+            raise InvalidValueError(f"expected a Plan, got {plan!r}")
+        self.thoughts += 1
+        self._thought = Thought(plan, self.thoughts)
+
     def __call__(self, record: FrameRecord) -> None:
         self._seen(record.frame.number, 1)
 
@@ -109,6 +121,9 @@ class Watch:
             values = read_values(self._adapter, self._readouts) if self._readouts else ()
             speed = self._gauge.note(self.watched, now)
             self._job.vision.emit(Vision(values, speed, self._memory.look(self._readouts)))
+            if self._thought is not None:
+                self._job.thinking.emit(self._thought)
+                self._thought = None
             self._job.frame.emit(self.watched, number, image)
 
 
@@ -124,6 +139,7 @@ class LabJob(QObject):
     console = Signal(str)  # a finding the lab has just recorded, as a console line
     rules = Signal(object)  # the challenge's checklist (RuleLines), sent after each lab step
     charts = Signal(object)  # the charts of what the lab has measured, sent after each step
+    thinking = Signal(object)  # the newest Thought, sent with a screen update when there is one
     line = Signal(str)
     finished = Signal(object)  # what the job returned
     stopped = Signal()

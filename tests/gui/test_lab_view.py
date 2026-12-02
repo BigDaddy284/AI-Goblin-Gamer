@@ -179,6 +179,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     session_and_console(view, seen, result)
     cards_shown(view)
     charted(view, seen, result)
+    thought_shown(window)
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)
@@ -246,6 +247,22 @@ def charted(view: LabView, seen: Seen, result: Demonstration) -> None:
     assert all(not made for steps, made in seen.charts if steps < 2)
     assert all(made for steps, made in seen.charts if steps >= 2)
     assert any(made for _, made in seen.charts)
+
+
+def thought_shown(window: MainWindow) -> None:
+    """T-615b: the newest thought's tree beside the Game tab's screen."""
+    view = window.lab_view
+    thought = view.thinking.thought
+    assert thought is not None
+    assert thought.number > 10  # it thought ahead many times while it played
+    assert len(view.thinking.items()) == thought.plan.futures
+    assert view.thinking.title.text() == thought.text
+    if thought.plan.choice is not None:
+        assert len(view.thinking.chosen_items()) == len(thought.plan.line)
+    beside = view.thinking.parentWidget()
+    assert beside is not None
+    assert beside.objectName() == "gameSeen"
+    assert window.game_view.parentWidget() is beside
 
 
 def reconnected(

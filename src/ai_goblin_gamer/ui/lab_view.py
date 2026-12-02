@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, InvalidValueError
+from ai_goblin_gamer.player import watching_thoughts
 from ai_goblin_gamer.player.demonstration import (
     CHALLENGE,
     TITLES,
@@ -52,6 +53,8 @@ from ai_goblin_gamer.ui.session_view import (
     stopped_label,
     summary,
 )
+from ai_goblin_gamer.ui.thinking_tree import Thought
+from ai_goblin_gamer.ui.thinking_view import ThinkingView
 from ai_goblin_gamer.ui.vision import Vision
 from ai_goblin_gamer.ui.vision_view import show_vision
 from ai_goblin_gamer.understanding import Notebook
@@ -154,8 +157,11 @@ class LabView(QWidget):
         layout.addLayout(session)
         layout.addWidget(self.card_banner)
         layout.addWidget(self._panels(), stretch=1)
-        if screen is None:
-            layout.addWidget(self.screen_label)
+        if screen is None:  # on its own: the screen with the thinking-ahead tree beside it
+            seen = QSplitter(Qt.Orientation.Horizontal)
+            seen.addWidget(self.screen_label)
+            seen.addWidget(self.thinking)
+            layout.addWidget(seen)
 
     def _panels(self) -> QSplitter:
         """The steps, the console and the charts on the left; the rules, cards and memory right."""
@@ -205,6 +211,7 @@ class LabView(QWidget):
         self.cards.setObjectName("labCards")
         self.cards.setWordWrap(True)
         self.charts = ChartView()
+        self.thinking = ThinkingView()
         self.card: Card | None = None  # the newest card, and when it came
         self.card_at = 0.0
         self.timer = QTimer(self)
@@ -251,6 +258,22 @@ class LabView(QWidget):
 
     # --- running ------------------------------------------------------------------------------
 
+    def _job(self) -> LabJob:
+        """A new job, its messages connected to this view."""
+        running = LabJob()
+        running.vision.connect(self._on_vision)
+        running.frame.connect(self._on_frame)
+        running.line.connect(self._on_step)
+        running.rules.connect(self._on_rules)
+        running.charts.connect(self._on_charts)
+        running.thinking.connect(self._on_thinking)
+        running.console.connect(self.console.add)
+        running.card.connect(self._on_card)
+        running.finished.connect(self._on_finished)
+        running.stopped.connect(self._on_stopped)
+        running.failed.connect(self._on_failed)
+        return running
+
     def start(self) -> bool:
         """Start the demonstration on the lab worker. False if it can't start now."""
         adapter, settings = self.adapter, self.settings
@@ -266,6 +289,7 @@ class LabView(QWidget):
         self.card = None
         self.card_banner.hide()
         self.charts.clear()
+        self.thinking.clear()
         self.started_at, self.ended_at = self.clock(), None
         self.step_label.setText(step_label(0))
         self._show_rules(rule_lines(CHALLENGE, None))
@@ -278,17 +302,7 @@ class LabView(QWidget):
         self.frames_label.setText("")
         self.status_label.setText(WORKING_TEXT)
         self.stop_button.setEnabled(True)
-        running = LabJob()
-        running.vision.connect(self._on_vision)
-        running.frame.connect(self._on_frame)
-        running.line.connect(self._on_step)
-        running.rules.connect(self._on_rules)
-        running.charts.connect(self._on_charts)
-        running.console.connect(self.console.add)
-        running.card.connect(self._on_card)
-        running.finished.connect(self._on_finished)
-        running.stopped.connect(self._on_stopped)
-        running.failed.connect(self._on_failed)
+        running = self._job()
         self.running = running
 
         def work(watch: Watch, say: Say) -> Demonstration:
@@ -299,9 +313,10 @@ class LabView(QWidget):
 
             adapter.watch_frames(watch.frames)  # every frame the lab plays, whatever plays it
             try:
-                return demonstrate(
-                    adapter, settings=settings, say=say, look=look, decide=watch.decide
-                )
+                with watching_thoughts(watch.thought):  # every plan it makes, for the tree
+                    return demonstrate(
+                        adapter, settings=settings, say=say, look=look, decide=watch.decide
+                    )
             finally:
                 adapter.watch_frames(None)
 
@@ -362,6 +377,11 @@ class LabView(QWidget):
     def _on_rules(self, lines: object) -> None:
         if isinstance(lines, tuple) and all(isinstance(line, RuleLine) for line in lines):
             self._show_rules(lines)
+
+    @Slot(object)
+    def _on_thinking(self, thought: object) -> None:
+        if isinstance(thought, Thought):
+            self.thinking.show_thought(thought)
 
     @Slot(object)
     def _on_charts(self, made: object) -> None:

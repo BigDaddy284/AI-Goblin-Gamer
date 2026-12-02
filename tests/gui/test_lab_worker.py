@@ -28,10 +28,11 @@ from scroller_game import (
 from ai_goblin_gamer.challenges import CountedRun, play_counted_run
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
-from ai_goblin_gamer.player import PlayerAI
+from ai_goblin_gamer.player import Future, Plan, PlayerAI
 from ai_goblin_gamer.ui.cards import Card, CardKind
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
+from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.vision import NOMINAL_FPS, Vision
 from ai_goblin_gamer.understanding import Confidence, Notebook
 
@@ -50,6 +51,7 @@ class Heard(QObject):
         self.told: list[str] = []  # "vision" and "frame", in the order they were heard
         self.console: list[str] = []
         self.cards: list[Card] = []
+        self.thoughts: list[Thought] = []
         self.lines: list[str] = []
         self.ends: list[str] = []
         self.results: list[object] = []
@@ -58,6 +60,7 @@ class Heard(QObject):
         job.vision.connect(self.vision)
         job.console.connect(self.console.append)
         job.card.connect(self.card)
+        job.thinking.connect(self.thinking)
         job.line.connect(self.line)
         job.finished.connect(self.finished)
         job.stopped.connect(self.stopped)
@@ -82,6 +85,12 @@ class Heard(QObject):
         assert isinstance(vision, Vision)
         self.visions.append(vision)
         self.told.append("vision")
+
+    @Slot(object)
+    def thinking(self, thought: object) -> None:
+        assert isinstance(thought, Thought)
+        self.thoughts.append(thought)
+        self.told.append("thinking")
 
     @Slot(object)
     def card(self, card: object) -> None:
@@ -454,3 +463,72 @@ def test_no_discovery_cards_without_a_notebook_looked_at(qapp: QApplication) -> 
     worker.start(job, game, work)
     wait_until(qapp, lambda: bool(heard.ends))
     assert [(c.kind, c.text) for c in heard.cards] == [(CardKind.DECISION, "play clean")]
+
+
+def thought(name: str) -> Plan:
+    return Plan(None, None, (), 1, name, (Future((name,), None, False),))
+
+
+def test_only_the_newest_thought_is_sent_with_a_screen_update(qapp: QApplication) -> None:
+    """T-615b: thoughts go with the screen updates, never more often; only the newest."""
+    now = [0.0]
+    worker = LabWorker(update_ms=100, clock=lambda: now[0])
+    game = connected()
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            game.advance_frames(1)  # an update, but nothing thought yet
+            watch.thought(thought("first"))
+            watch.thought(thought("second"))
+            now[0] = 0.05
+            game.advance_frames(1)  # too soon for an update
+            now[0] = 0.2
+            game.advance_frames(1)  # an update: the newest thought goes with it
+            now[0] = 0.4
+            game.advance_frames(1)  # an update, nothing new thought
+            watch.thought(thought("third"))
+            now[0] = 0.6
+            game.advance_frames(1)
+        finally:
+            game.watch_frames(None)
+
+    for _ in range(2):  # a new job counts its thoughts from 1 again
+        now[0] = 0.0
+        job = LabJob()
+        heard = Heard(job)
+        worker.start(job, game, work)
+        wait_until(qapp, functools.partial(lambda h: bool(h.ends), heard))
+        assert heard.ends == ["finished"]
+        updates = ["vision", "frame"]
+        assert heard.told == [
+            *updates,
+            "vision",
+            "thinking",
+            "frame",
+            *updates,
+            "vision",
+            "thinking",
+            "frame",
+            "frame",  # the last word
+        ]
+        assert [(t.number, t.plan.reason) for t in heard.thoughts] == [(2, "second"), (3, "third")]
+
+
+def test_a_thought_must_be_a_plan(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    errors: list[str] = []
+
+    def work(watch: Watch, _say: Say) -> None:
+        try:
+            watch.thought("a plan")  # type: ignore[arg-type]
+        except InvalidValueError as exc:
+            errors.append(str(exc))
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert len(errors) == 1
+    assert heard.thoughts == []

@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -29,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.challenges import watching_runs
-from ai_goblin_gamer.core import Capability, InvalidValueError
+from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.player import watching_thoughts
 from ai_goblin_gamer.player.demonstration import (
     CHALLENGE,
@@ -58,6 +61,7 @@ from ai_goblin_gamer.ui.session_view import (
     stopped_label,
     summary,
 )
+from ai_goblin_gamer.ui.show_recorder import ShowRecorder, free_path, video_name
 from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.thinking_view import ThinkingView
 from ai_goblin_gamer.ui.vision import Vision
@@ -79,6 +83,13 @@ TICKED = "\u2713"  # a check mark
 NOT_YET_TICKED = "\u25cb"  # an open circle
 MET_COLOUR = "#2e7d32"
 CLOCK_MS = 1000
+RECORD = "Record a video"
+NO_VIDEOS_FOLDER = "There is no folder to keep videos in."
+RECORDING = "Recording a video to "
+VIDEO_SAVED = "Video saved: "
+NOT_RECORDED = "Couldn't record a video (the lab runs anyway): "
+RECORDING_STOPPED = "The video stopped recording: "
+END_HOLD_S = 3.0  # how long a video holds the end, after a finish
 CARD_SECONDS = 4.0  # how long the newest card stays drawn on the screen
 CARD_STYLE = "background: #19193c; color: white; padding: 6px; border-radius: 6px;"
 
@@ -119,6 +130,9 @@ class LabView(QWidget):
         self.busy = False  # this view's demonstration is running
         self.running: LabJob | None = None
         self._reason = "connect to the emulator first"
+        self.videos_folder: Path | None = None  # where show-mode videos are kept, if anywhere
+        self.recorder: ShowRecorder | None = None  # the video being recorded, while it is
+        self.now: Callable[[], datetime] = datetime.now  # for a video's name
         self._build(screen)
         self.worker.busy_changed.connect(self._worker_busy)
         self._update_start()
@@ -131,6 +145,7 @@ class LabView(QWidget):
         self.stop_button.setObjectName("stopLab")
         self.stop_button.clicked.connect(self.stop)
         self.stop_button.setEnabled(False)
+        self._build_recording()
         self.ready_label = QLabel()
         self.ready_label.setObjectName("labReady")
         self.ready_label.setWordWrap(True)
@@ -150,12 +165,14 @@ class LabView(QWidget):
         buttons = QHBoxLayout()
         buttons.addWidget(self.start_button)
         buttons.addWidget(self.stop_button)
+        buttons.addWidget(self.record_box)
         buttons.addWidget(self.ready_label, stretch=1)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(buttons)
         layout.addWidget(self.status_label)
         layout.addWidget(self.frames_label)
+        layout.addWidget(self.video_label)
         session = QHBoxLayout()
         session.addWidget(self.step_label, stretch=1)
         session.addWidget(self.clock_label)
@@ -191,6 +208,17 @@ class LabView(QWidget):
         side.setStretchFactor(0, 3)
         side.setStretchFactor(1, 2)
         return side
+
+    def _build_recording(self) -> None:
+        """The record switch and the line that says where the video is (T-620b)."""
+        self.record_box = QCheckBox(RECORD)
+        self.record_box.setObjectName("labRecord")
+        self.record_box.setEnabled(False)
+        self.record_box.setToolTip(NO_VIDEOS_FOLDER)
+        self.video_label = QLabel()
+        self.video_label.setObjectName("labVideo")
+        self.video_label.setWordWrap(True)
+        self.video_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
     def _build_session(self) -> None:
         """The step label, the session clock and the rules checklist (DESIGN.md §6.1)."""
@@ -257,6 +285,49 @@ class LabView(QWidget):
         self._reason = reason
         self._update_start()
 
+    def set_videos_folder(self, folder: Path | None) -> None:
+        """Where show-mode videos are kept (made when the first is recorded); None: nowhere,
+        so the record switch is off."""
+        if folder is not None and not isinstance(folder, Path):
+            raise InvalidValueError(f"expected a folder Path or None, got {folder!r}")
+        self.videos_folder = folder
+        self.record_box.setEnabled(folder is not None)
+        self.record_box.setToolTip(NO_VIDEOS_FOLDER if folder is None else f"Kept in {folder}")
+        if folder is None:
+            self.record_box.setChecked(False)
+
+    def _start_recording(self, adapter: EmulatorAdapter) -> None:
+        folder = self.videos_folder
+        self.video_label.setText("")
+        if folder is None or not self.record_box.isChecked():
+            return
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = free_path(folder, video_name(adapter.game_id(), self.now()))
+            recorder = ShowRecorder(self.window(), on_error=self._recording_failed)
+            recorder.start(path)
+        except (OSError, GoblinError) as error:  # the lab runs anyway
+            self.video_label.setText(f"{NOT_RECORDED}{type(error).__name__}: {error}")
+            return
+        self.recorder = recorder
+        self.video_label.setText(f"{RECORDING}{path}")
+
+    def _recording_failed(self, why: str) -> None:
+        recorder, self.recorder = self.recorder, None
+        kept = ", ".join(str(p) for p in recorder.paths) if recorder is not None else ""
+        self.video_label.setText(f"{RECORDING_STOPPED}{why}. What was recorded: {kept}")
+
+    def _stop_recording(self, hold_s: float) -> None:
+        recorder, self.recorder = self.recorder, None
+        if recorder is None:
+            return
+        paths = recorder.stop(hold_s)
+        saved = ", ".join(str(p) for p in paths)
+        if recorder.error is not None:
+            self.video_label.setText(f"{RECORDING_STOPPED}{recorder.error}. Kept: {saved}")
+        else:
+            self.video_label.setText(f"{VIDEO_SAVED}{saved}")
+
     def _update_start(self) -> None:
         self.ready_label.setText("" if self.adapter is not None else NOT_YET + self._reason)
         self.start_button.setEnabled(self.adapter is not None and not self.worker.busy)
@@ -316,6 +387,7 @@ class LabView(QWidget):
         self.stop_button.setEnabled(True)
         running = self._job()
         self.running = running
+        self._start_recording(adapter)
 
         def work(watch: Watch, say: Say) -> Demonstration:
             def look(notebook: Notebook) -> None:  # after each step, on the worker thread
@@ -451,6 +523,7 @@ class LabView(QWidget):
         self.status_label.setText(status)
         self.stop_button.setEnabled(False)
         self._update_start()
+        self._stop_recording(END_HOLD_S if self.end_card.card is not None else 0.0)
 
     def step_texts(self) -> tuple[str, ...]:
         return tuple(item.text() for i in range(self.steps.count()) if (item := self.steps.item(i)))

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QObject, Slot
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
 from scroller_game import gated
@@ -30,26 +31,33 @@ from ai_goblin_gamer.player.demonstration import (
 )
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, PROVEN
+from ai_goblin_gamer.ui.avi import read_avi
 from ai_goblin_gamer.ui.charts import ESCAPE_TITLE, Chart, charts
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.end_card import EndCard, end_card
 from ai_goblin_gamer.ui.lab_view import (
+    END_HOLD_S,
+    NO_VIDEOS_FOLDER,
     NOT_YET_TICKED,
+    RECORDING,
     STEP_COLOURS,
     STOPPED_TEXT,
     TICKED,
+    VIDEO_SAVED,
     WORKING_TEXT,
     LabView,
 )
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
-from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, MainWindow
+from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, VIDEOS, MainWindow
 from ai_goblin_gamer.ui.run_strip import StageState, Strip
 from ai_goblin_gamer.ui.run_strip_view import NO_RUN
 from ai_goblin_gamer.ui.session_view import RuleLine, summary
+from ai_goblin_gamer.ui.show_recorder import fitted, video_name
 from ai_goblin_gamer.ui.vision import Vision, readouts
 from ai_goblin_gamer.understanding import ESCAPES, Finding, Notebook
 from practice_adapter import PracticeAdapter
 
+STARTED = datetime(2026, 12, 2, 13, 5, 9)  # when the recorded run began, as the view is told
 pytestmark = pytest.mark.gui
 
 LONG = 240.0  # a whole demonstration on the practice game takes some seconds
@@ -161,7 +169,9 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     window.game_view.connect_emulator()
     assert window.notebook is None  # nothing kept yet for this game
     assert view.start_button.isEnabled()
+    record_on(view)
     assert view.start()
+    assert view.video_label.text().startswith(RECORDING)
     seen = Seen(view)
     at_start = [view.rules.item(i) for i in range(view.rules.count())]
     assert all(t and t.text().startswith(NOT_YET_TICKED) for t in at_start)  # none ticked yet
@@ -192,6 +202,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     thought_shown(window)
     strip_shown(view, seen, result)
     card_shown(view, result)
+    video_kept(window, game, tmp_path)
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)
@@ -328,6 +339,43 @@ def card_shown(view: LabView, result: Demonstration) -> None:
     assert column.indexOf(view.end_card) == column.indexOf(view.run_strip) + 1
 
 
+def record_on(view: LabView) -> None:
+    """T-620b: there is a folder to keep videos in, so the switch can be turned on."""
+    assert view.record_box.isEnabled()
+    view.record_box.setChecked(True)
+    view.now = lambda: STARTED
+
+
+def rgb(image: QImage, x: int, y: int) -> tuple[int, int, int]:
+    colour = image.pixelColor(x, y)
+    return colour.red(), colour.green(), colour.blue()
+
+
+def video_kept(window: MainWindow, game: PracticeAdapter, folder: Path) -> None:
+    """T-620b: the whole run as a video in the videos folder, ending with the end card held."""
+    view = window.lab_view
+    videos = sorted((folder / VIDEOS).iterdir())
+    assert [v.name for v in videos] == [video_name(game.game_id(), STARTED)]
+    assert view.video_label.text() == f"{VIDEO_SAVED}{videos[0]}"
+    assert view.recorder is None
+    video = read_avi(videos[0])
+    assert len(video.frames) > 2 * 10  # many frames, at 10 a second, while the lab played
+    held = int(END_HOLD_S * video.fps)
+    assert len(set(video.frames[-held - 1 :])) == 1  # the end, held
+    assert len(set(video.frames)) > 2  # and the window changing before it
+    last = QImage.fromData(video.frames[-1])  # Qt's own decoder
+    now = fitted(window.grab().toImage(), video.width, video.height)
+    assert (last.width(), last.height()) == (now.width(), now.height())
+    step = 40
+    points = [(x, y) for x in range(5, now.width(), step) for y in range(5, now.height(), step)]
+    off = [
+        (x, y)
+        for x, y in points
+        if max(abs(a - b) for a, b in zip(rgb(last, x, y), rgb(now, x, y), strict=True)) > 60
+    ]
+    assert len(off) < len(points) // 20  # the window as it was at the end, end card and all
+
+
 def reconnected(
     qapp: QApplication,
     labs: list[Lab],
@@ -355,6 +403,8 @@ def reconnected(
     assert view.end_card.card is None  # and hides the end card
     assert not view.end_card.isVisible()
     wait_until(qapp, lambda: not view.busy, LONG)
+    assert len(list((folder / VIDEOS).iterdir())) == 1  # the switch was off: no new video
+    assert view.video_label.text() == ""
     assert second.window.notebook is known  # the same notebook, brought up to date
     newer = second.window.lab_view.result
     assert newer is not None
@@ -411,6 +461,7 @@ def test_stop_part_way_leaves_nothing_on_and_hands_nothing_over(
     labs.append(lab)
     window, game, view = lab.window, lab.game, lab.window.lab_view
     window.game_view.connect_emulator()
+    view.record_box.setChecked(True)
     view.start()
     wait_until(qapp, lambda: view.frames > 200, LONG)
     view.stop()
@@ -427,6 +478,11 @@ def test_stop_part_way_leaves_nothing_on_and_hands_nothing_over(
     assert len(Notebook.load(store)) == 0  # nor kept
     assert load_cheats(store) == ()
     assert view.start_button.isEnabled()  # and it can start again
+    (video,) = (tmp_path / VIDEOS).iterdir()  # T-620b: stopping the lab stopped the video
+    assert view.video_label.text() == f"{VIDEO_SAVED}{video}"
+    frames = read_avi(video).frames
+    assert len(frames) >= 1
+    assert len(set(frames[-3:])) > 1 or len(frames) < 3  # nothing held after a stop
 
 
 def test_without_a_folder_nothing_is_kept(qapp: QApplication, labs: list[Lab]) -> None:
@@ -434,12 +490,17 @@ def test_without_a_folder_nothing_is_kept(qapp: QApplication, labs: list[Lab]) -
     labs.append(lab)
     lab.window.game_view.connect_emulator()
     assert lab.window.store is None
+    record = lab.window.lab_view.record_box
+    assert not record.isEnabled()  # T-620b: nowhere to keep a video
+    assert record.toolTip() == NO_VIDEOS_FOLDER
     lab.window.lab_view.settings = SHORT
     lab.run(qapp)
     result = lab.window.lab_view.result
     assert result is not None
     assert lab.window.notebook is result.notebook
     assert lab.window.runs_view.message.text().startswith("Runs are kept once")
+    assert lab.window.lab_view.recorder is None
+    assert lab.window.lab_view.video_label.text() == ""
     # However far it got, the summary names the first step that wasn't done, in its colour.
     assert lab.window.lab_view.status_label.text() == summary(result)
     for step in result.steps:

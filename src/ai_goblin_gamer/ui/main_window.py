@@ -61,6 +61,9 @@ def _placeholder(text: str) -> QWidget:
     return page
 
 
+VIDEOS = "videos"  # the folder in the app's data folder where show-mode videos are kept
+
+
 class MainWindow(QMainWindow):
     """The app's main window. Shows what the lab does; never offers game controls."""
 
@@ -109,6 +112,8 @@ class MainWindow(QMainWindow):
             settings=demo_settings,
         )
         self.lab_view.set_ready(None, NEED_CONNECTION)
+        if store_folder is not None:  # show-mode videos are kept beside each game's notebook
+            self.lab_view.set_videos_folder(store_folder / VIDEOS)
         self.notebook_view = NotebookView()
         self.engine: CheatEngine | None = None
         self.notebook: Notebook | None = None

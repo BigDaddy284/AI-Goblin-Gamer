@@ -67,8 +67,8 @@ def test_no_game_controls(window: MainWindow) -> None:
     ]
     # Connecting, showing more of what the lab found, choosing a challenge's rules (each rule
     # is a switch on the form; no cheats is always on), starting and stopping the lab's own
-    # attempt, replaying a kept run and stopping it, and starting and stopping the lab's
-    # demonstration on the Game tab. Cheat switches appear only with
+    # attempt, replaying a kept run and stopping it, starting and stopping the lab's
+    # demonstration on the Game tab, and recording it to a video. Cheat switches appear only with
     # cheats to switch, and are tested with the Cheats view.
     rules = sorted(RULE_TEXT.values())
     assert sorted(b.text() for b in ours) == sorted(
@@ -82,6 +82,7 @@ def test_no_game_controls(window: MainWindow) -> None:
             "Stop",
             "Start the lab",
             "Stop",
+            "Record a video",  # records the window; plays nothing
             *["Show details"] * 3,
             *rules,
         ]

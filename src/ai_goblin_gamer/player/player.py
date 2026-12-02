@@ -24,11 +24,13 @@ from dataclasses import dataclass, replace
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.challenges import (
+    Better,
     Challenge,
     CountedRun,
     Outcome,
     RuleKind,
     hit_kind_place,
+    known_values,
     play_counted_run,
     prove_counted_run,
     save_counted_run,
@@ -52,6 +54,8 @@ from ai_goblin_gamer.understanding.places import first_details, usable, value_pl
 PROGRESS_WEIGHT = 1000.0
 KEEP_WEIGHT = 50.0
 NEW_VALUE_WEIGHT = 1.0
+PROGRESS_DELAY = 1.0  # taken off per frame the progress waits: progress now beats progress later
+WAY_WEIGHT = 2.0  # each point of a particular way's measure, at each of its moments
 REVISIT_SHARE = 0.5  # at most what seen situations add together: less than one new one
 
 _GUARDED = {
@@ -125,6 +129,67 @@ class HitGuard:
 
 
 @dataclass(frozen=True, slots=True)
+class WayAim:
+    """A particular way to do well at: the measure at each moment, higher or lower.
+
+    Read as the referee reads it: on the frame before each moment ``when`` goes up, or before
+    each new press of ``button``; with ``other``, the distance between the two values.
+    """
+
+    measure: Watched
+    higher: bool
+    other: Watched | None = None
+    when: Watched | None = None
+    button: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.when is None) == (self.button is None):
+            raise InvalidValueError("a way's moment is a value going up or a button pressed")
+
+    def _moment(self, a: FrameRecord, b: FrameRecord) -> bool:
+        if self.button is not None:
+            pressed = {x.name for x in b.inputs} - {x.name for x in a.inputs}
+            return self.button in pressed
+        assert self.when is not None
+        before, after = _value(a, self.when), _value(b, self.when)
+        return before is not None and after is not None and after > before
+
+    def score(self, records: Sequence[FrameRecord]) -> float:
+        """The moments in these frames, each worth more the better it was done."""
+        total = 0.0
+        for a, b in itertools.pairwise(records):
+            if not self._moment(a, b):
+                continue
+            value = _value(a, self.measure)
+            other = _value(a, self.other) if self.other is not None else None
+            if value is None or (self.other is not None and other is None):
+                continue
+            measured = abs(value - other) if other is not None else value
+            # Every moment counts for something, so the way never stops the deed itself;
+            # how it was done decides how much.
+            total += measured if self.higher else self.top - measured
+        return total
+
+    @property
+    def top(self) -> int:
+        """The most the measure can be (a distance between two such values too)."""
+        return (1 << (8 * self.measure.size)) - 1
+
+    def describe(self) -> str:
+        what = (
+            self.measure.subject
+            if self.other is None
+            else f"the distance from {self.measure.subject} to {self.other.subject}"
+        )
+        moment = (
+            f"{self.button} is pressed"
+            if self.button is not None
+            else f"{self.when.subject if self.when is not None else ''} goes up"
+        )
+        return f"aims to keep {what} {'high' if self.higher else 'low'} each time {moment}"
+
+
+@dataclass(frozen=True, slots=True)
 class Aims:
     """What the player aims for, from the challenge and the notebook."""
 
@@ -136,6 +201,7 @@ class Aims:
     # Only certain hits: health may go down only while the kind value was allowed the frame
     # before (as the referee checks); never broken in any future it takes.
     hits: HitGuard | None = None
+    way: WayAim | None = None  # a particular way: the score it tries to make good
 
     def describe(self) -> tuple[str, ...]:
         verbs = {Guard.NEVER_DOWN: "go down", Guard.NEVER_CHANGES: "change"}
@@ -148,6 +214,8 @@ class Aims:
             )
         if self.progress is not None:
             lines.append(f"aims to raise {self.progress.subject} (the end of a level)")
+        if self.way is not None:
+            lines.append(self.way.describe())
         lines += [f"tries not to lose {w.subject}" for w in self.keep]
         if self.explore:
             lines.append(
@@ -213,6 +281,24 @@ def aims_for(challenge: Challenge, notebook: Notebook) -> Aims:
         tuple(sorted(explore)),
         stages,
         _hit_guard(challenge, notebook),
+        _way_aim(challenge, notebook),
+    )
+
+
+def _way_aim(challenge: Challenge, notebook: Notebook) -> WayAim | None:
+    rule = challenge.rule(RuleKind.WAY)
+    way = rule.way if rule is not None else None
+    if way is None:
+        return None
+    known = known_values(notebook)
+    if any(v not in known for v in way.values):
+        return None  # the score will say what can't be measured
+    return WayAim(
+        watched_at(way.measure, known[way.measure]),
+        way.better is Better.HIGHER,
+        None if way.apart_from is None else watched_at(way.apart_from, known[way.apart_from]),
+        None if way.button is not None else watched_at(way.when, known[way.when]),
+        way.button,
     )
 
 
@@ -336,9 +422,17 @@ class PlayerAI:
             values = _values(records, aims.progress)
             if values:
                 score += PROGRESS_WEIGHT * (values[-1] - values[0])
+                # Sooner is better: otherwise a future that waits and then makes the same
+                # progress scores as well (or better, by what it sees on the way), and the
+                # player puts the progress off for ever.
+                first = next((k for k, v in enumerate(values) if v > values[0]), None)
+                if first is not None:
+                    score -= PROGRESS_DELAY * first
         for watched in aims.keep:
             values = _values(records, watched)
             score -= KEEP_WEIGHT * sum(max(a - b, 0) for a, b in itertools.pairwise(values))
+        if aims.way is not None:
+            score += WAY_WEIGHT * aims.way.score(records)
         return score + NEW_VALUE_WEIGHT * self._novelty(records)
 
     def _novelty(self, records: Sequence[FrameRecord]) -> float:

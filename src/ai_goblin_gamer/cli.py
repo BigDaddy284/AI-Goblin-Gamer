@@ -5,9 +5,13 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ai_goblin_gamer import __version__
 from ai_goblin_gamer.adapters.bizhawk import DEFAULT_PORT, BizHawkAdapter, bridge_script
+
+if TYPE_CHECKING:
+    from ai_goblin_gamer.player.demonstration import DemoSettings
 
 PROG = "ai-goblin-gamer"
 
@@ -50,6 +54,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="run the real-emulator check against EmuHawk and write a report to REPORT",
     )
+    parser.add_argument(
+        "--demonstrate",
+        metavar="REPORT",
+        type=Path,
+        help=(
+            "run the first demonstration (learn the loaded game, make and test an "
+            "infinite-lives cheat, then play and prove a no-cheats challenge) against EmuHawk "
+            "and write a report to REPORT"
+        ),
+    )
     parser.add_argument("--close-after-ms", type=int, default=None, help=argparse.SUPPRESS)
     return parser
 
@@ -74,6 +88,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.check_bizhawk is not None:
         return check_bizhawk(args.port, args.check_bizhawk)
+    if args.demonstrate is not None:
+        return demonstrate_bizhawk(args.port, args.demonstrate)
     if args.window:
         # Imported here so the command line works without loading Qt.
         from ai_goblin_gamer.ui.app import run_window  # noqa: PLC0415
@@ -124,3 +140,38 @@ def check_bizhawk(
         report.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"Report written to {report}")
     return 0 if passed else 1
+
+
+def demonstrate_bizhawk(
+    port: int, report: Path, *, wait: float = 600.0, settings: DemoSettings | None = None
+) -> int:
+    """DESIGN.md §10 on the game loaded in EmuHawk, run by the person on their own PC."""
+    from ai_goblin_gamer.player.demonstration import demonstrate  # noqa: PLC0415
+
+    lines: list[str] = []
+
+    def say(text: str) -> None:
+        print(text, flush=True)
+        lines.append(text)
+
+    adapter = BizHawkAdapter(port=port, accept_timeout=wait)
+    complete = False
+    try:
+        listening = adapter.start_listening()
+        say(f"{PROG} {__version__}: first demonstration")
+        say(f"Waiting for EmuHawk on 127.0.0.1 port {listening} (up to {wait / 60:.0f} minutes).")
+        say(f"Start EmuHawk with --socket_ip=127.0.0.1 --socket_port={listening}, load a game")
+        say("you own, then open goblin_bridge.lua in Tools > Lua Console.")
+        adapter.connect()
+        say("EmuHawk connected. The lab will restart the game and play it on its own.")
+        result = demonstrate(adapter, settings=settings, say=say)
+        done = sum(1 for step in result.steps if step.outcome.value == "done")
+        say(f"Done: {done} of {len(result.steps)} steps done.")
+        complete = result.complete
+    except Exception as exc:  # report anything, so the person can send it back
+        say(f"The demonstration stopped: {exc}")
+    finally:
+        adapter.close()
+        report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"Report written to {report}")
+    return 0 if complete else 1

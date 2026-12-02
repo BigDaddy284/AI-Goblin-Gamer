@@ -139,3 +139,78 @@ def test_flag_is_parsed(tmp_path: Path, monkeypatch: object) -> None:
     finally:
         cli.check_bizhawk = original
     assert seen == [(45000, tmp_path / "r.txt")]
+
+
+# --- the demonstration command (T-512e) -------------------------------------------------------
+
+
+def test_demonstration_command_writes_a_report(tmp_path: Path) -> None:
+    from ai_goblin_gamer import cli  # noqa: PLC0415
+    from ai_goblin_gamer.player import demonstration  # noqa: PLC0415
+
+    report = tmp_path / "demo.txt"
+    emuhawks: list[MockEmuHawk] = []
+    seen: list[str] = []
+    original_listen = BizHawkAdapter.start_listening
+    original_demo = demonstration.demonstrate
+
+    def listening(self: BizHawkAdapter) -> int:
+        port = original_listen(self)
+        emuhawks.append(MockEmuHawk(port).start())
+        return port
+
+    def quick(adapter: BizHawkAdapter, **kwargs: object) -> demonstration.Demonstration:
+        # The demonstration itself is tested on the practice game; here, only that the
+        # command connects, says each step and writes them down.
+        seen.append(adapter.game_id().system)
+        say = kwargs["say"]
+        steps = tuple(
+            demonstration.DemoStep(n, t, demonstration.StepOutcome.DONE, ("fine",))
+            for n, t in enumerate(demonstration.TITLES, 1)
+        )
+        for step in steps:
+            say(step.text())  # type: ignore[operator]
+        return demonstration.Demonstration(steps)
+
+    BizHawkAdapter.start_listening = listening  # type: ignore[method-assign]
+    demonstration.demonstrate = quick  # type: ignore[assignment]
+    try:
+        code = cli.demonstrate_bizhawk(0, report, wait=5)
+    finally:
+        BizHawkAdapter.start_listening = original_listen  # type: ignore[method-assign]
+        demonstration.demonstrate = original_demo
+        for emuhawk in emuhawks:
+            emuhawk.stop()
+    text = report.read_text(encoding="utf-8")
+    assert code == 0, text
+    assert seen == ["PRACTICE"]
+    assert "7. Replay the passing run" in text
+    assert "Done: 7 of 7 steps done." in text
+
+
+def test_demonstration_command_reports_a_missing_emuhawk(tmp_path: Path) -> None:
+    from ai_goblin_gamer import cli  # noqa: PLC0415
+
+    report = tmp_path / "demo.txt"
+    assert cli.demonstrate_bizhawk(0, report, wait=0.2) == 1
+    assert "The demonstration stopped: EmuHawk did not connect" in report.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_demonstration_flag_is_parsed(tmp_path: Path) -> None:
+    from ai_goblin_gamer import cli  # noqa: PLC0415
+
+    seen: list[tuple[int, Path]] = []
+
+    def fake(port: int, report: Path) -> int:
+        seen.append((port, report))
+        return 0
+
+    original = cli.demonstrate_bizhawk
+    cli.demonstrate_bizhawk = fake  # type: ignore[assignment]
+    try:
+        assert main(["--demonstrate", str(tmp_path / "d.txt"), "--port", "45001"]) == 0
+    finally:
+        cli.demonstrate_bizhawk = original
+    assert seen == [(45001, tmp_path / "d.txt")]

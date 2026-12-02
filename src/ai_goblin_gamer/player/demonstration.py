@@ -1,0 +1,314 @@
+"""The first working demonstration (DESIGN.md §10, T-512e).
+
+Every step of §10 in order, on whatever game the adapter is connected to, with a plain-words
+line for each. A step that can't be done says why, and the steps that needed it say they were
+skipped and why; nothing is claimed that wasn't shown.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum
+
+from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
+from ai_goblin_gamer.challenges import Challenge, CountedRun, Finish, Outcome, Rule, RuleKind
+from ai_goblin_gamer.cheats import (
+    Cheat,
+    CheatEngine,
+    CheatsOnError,
+    check_limits,
+    find_running_out_costs,
+)
+from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.player.exploring import explore_inputs
+from ai_goblin_gamer.player.player import AttemptSettings, attempt
+from ai_goblin_gamer.player.reaching import ReachOutcome, reach_further, recheck_further
+from ai_goblin_gamer.player.showing import replay_with_cheat
+from ai_goblin_gamer.understanding import (
+    END_OF_LEVEL,
+    Confidence,
+    MappingSettings,
+    Notebook,
+    Role,
+    learn_controls,
+    map_game,
+    reach_play,
+    rejudge_end_of_level,
+)
+
+CHALLENGE = Challenge(
+    "finish the first level without losing a life, no cheats",
+    Finish.LEVEL,
+    (Rule(RuleKind.NO_LIVES_LOST), Rule(RuleKind.NO_CHEATS)),
+)
+
+
+class StepOutcome(Enum):
+    DONE = "done"
+    NOT_DONE = "not done"
+    SKIPPED = "skipped"
+
+
+@dataclass(frozen=True, slots=True)
+class DemoStep:
+    number: int
+    title: str
+    outcome: StepOutcome
+    lines: tuple[str, ...]
+
+    def text(self) -> str:
+        head = f"{self.number}. {self.title}: {self.outcome.value}"
+        return "\n".join([head, *(f"   {line}" for line in self.lines)])
+
+
+@dataclass(frozen=True, slots=True)
+class DemoSettings:
+    explore_frames: int = 900  # each of the two steered mapping plays
+    limit_frames: int = 120
+    reach_frames: int = 4500  # with infinite lives, then again without cheats
+    attempt_frames: int = 3000  # the most frames one counted attempt may play
+    tries: int = 3
+
+    def __post_init__(self) -> None:
+        for name in ("explore_frames", "limit_frames", "reach_frames", "attempt_frames", "tries"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise InvalidValueError(f"{name} must be a whole number of at least 1")
+
+
+@dataclass(frozen=True, slots=True)
+class Demonstration:
+    steps: tuple[DemoStep, ...]
+    notebook: Notebook | None = None
+    run: CountedRun | None = None  # the counted run, if one was played
+    cheated: CountedRun | None = None  # the same inputs with a cheat on
+
+    @property
+    def complete(self) -> bool:
+        """Every step of DESIGN.md §10 was done."""
+        return len(self.steps) == len(TITLES) and all(
+            s.outcome is StepOutcome.DONE for s in self.steps
+        )
+
+    def report(self) -> str:
+        return "\n".join(s.text() for s in self.steps)
+
+
+TITLES = (
+    "Connect to the emulator",
+    "Map lives, health, position and progress",
+    "Make an infinite-lives cheat, test it, and reach somewhere new with it",
+    "Turn all cheats off and verify they are off",
+    f'Run the challenge "{CHALLENGE.name}" from a clean start',
+    "Show the verdict, and the same challenge failing with a cheat on",
+    "Replay the passing run from the clean start and get the same verdict",
+)
+
+
+def _role_line(notebook: Notebook, subject: str, label: str) -> str:
+    finding = notebook.get(subject)
+    if finding is None:
+        return f"{label}: not looked for"
+    where = " (seen only with cheats on)" if finding.found_with_cheats else ""
+    return (
+        f"{label}: {finding.claim} [{finding.confidence.value}, {len(finding.evidence)} "
+        f"piece{'s' * (len(finding.evidence) != 1)} of evidence]{where}"
+    )
+
+
+class _Run:
+    """The demonstration's state as it goes."""
+
+    def __init__(
+        self, adapter: EmulatorAdapter, settings: DemoSettings, say: Callable[[str], None]
+    ) -> None:
+        self.adapter, self.settings, self.say = adapter, settings, say
+        self.steps: list[DemoStep] = []
+        self.notebook: Notebook | None = None
+        self.engine: CheatEngine | None = None
+        self.start: StateHandle | None = None
+        self.plays: list[list[list[Button]]] = []
+        self.cheat: Cheat | None = None
+        self.run: CountedRun | None = None
+        self.cheated: CountedRun | None = None
+
+    def add(self, outcome: StepOutcome, *lines: str) -> bool:
+        step = DemoStep(len(self.steps) + 1, TITLES[len(self.steps)], outcome, tuple(lines))
+        self.steps.append(step)
+        self.say(step.text())
+        return outcome is StepOutcome.DONE
+
+    def skip_rest(self, why: str) -> None:
+        while len(self.steps) < len(TITLES):
+            self.add(StepOutcome.SKIPPED, why)
+
+
+def demonstrate(
+    adapter: EmulatorAdapter,
+    *,
+    settings: DemoSettings | None = None,
+    say: Callable[[str], None] | None = None,
+) -> Demonstration:
+    """Run DESIGN.md §10 steps 1 to 7 in order on the connected game, saying each step."""
+    plan = DemoSettings() if settings is None else settings
+    if not isinstance(plan, DemoSettings):
+        raise InvalidValueError(f"expected DemoSettings, got {plan!r}")
+    if say is not None and not callable(say):
+        raise InvalidValueError("say must be a function that takes a line of text")
+    state = _Run(adapter, plan, say or (lambda _: None))
+    for step in (_connect, _map, _reach, _cheats_off, _challenge, _verdicts, _replay):
+        done = len(state.steps)
+        try:
+            ok = step(state)
+        except GoblinError as exc:
+            if len(state.steps) == done:
+                state.add(StepOutcome.NOT_DONE, f"stopped: {exc}")
+            ok = False
+        if not ok:
+            state.skip_rest(f"step {len(state.steps)} wasn't done")
+            break
+    if state.engine is not None:
+        with contextlib.suppress(GoblinError):
+            state.engine.all_off()
+    return Demonstration(tuple(state.steps), state.notebook, state.run, state.cheated)
+
+
+def _connect(state: _Run) -> bool:
+    adapter = state.adapter
+    try:
+        if not adapter.is_connected:
+            adapter.connect()
+        caps = adapter.capabilities
+        game = adapter.game_id()
+    except GoblinError as exc:
+        return state.add(StepOutcome.NOT_DONE, f"couldn't connect: {exc}")
+    missing = [c.value for c in Capability if not caps.supports(c) and c is not Capability.SPEED]
+    if missing:
+        return state.add(
+            StepOutcome.NOT_DONE,
+            f"connected to {game.system} game {game.digest}, but the emulator can't: "
+            + ", ".join(missing),
+        )
+    state.notebook = Notebook(game)
+    state.engine = CheatEngine(adapter)
+    return state.add(
+        StepOutcome.DONE,
+        f"connected: {game.system} game, fingerprint {game.algorithm} {game.digest}",
+        f"buttons: {', '.join(b.name for b in caps.buttons)}",
+        f"memory: {', '.join(f'{r.name} ({r.size} bytes)' for r in caps.regions)}",
+    )
+
+
+def _map(state: _Run) -> bool:
+    adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
+    assert book is not None
+    assert engine is not None
+    adapter.power_on()
+    found = reach_play(adapter)
+    state.start = adapter.save_state()  # only the lab's own buttons on the way: a clean start
+    for effect in learn_controls(adapter, frames=20):
+        book.record(effect.to_finding())
+    state.plays = [explore_inputs(adapter, book, plan.explore_frames) for _ in range(2)]
+    map_game(
+        adapter,
+        book,
+        MappingSettings(play_frames=plan.explore_frames, plays=2),
+        inputs=state.plays,
+    )
+    check_limits(adapter, engine, book, frames=plan.limit_frames)
+    find_running_out_costs(adapter, engine, book, state.plays[0])
+    lines = [
+        f"started from power-on and pressed {len(found.presses)} button(s) to reach play "
+        f"(frame {found.reached.number})",
+        _role_line(book, Role.LIVES.subject, "lives"),
+        _role_line(book, Role.HEALTH.subject, "health"),
+        _role_line(book, Role.POSITION.subject, "position"),
+        _role_line(book, END_OF_LEVEL, "progress"),
+    ]
+    lives = book.get(Role.LIVES.subject)
+    named = lives is not None and lives.confidence > Confidence.UNKNOWN
+    return state.add(StepOutcome.DONE if named else StepOutcome.NOT_DONE, *lines)
+
+
+def _reach(state: _Run) -> bool:
+    adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
+    assert book is not None
+    assert engine is not None
+    reach = reach_further(adapter, engine, book, frames=plan.reach_frames)
+    lines = [f"{reach.outcome.value}"]
+    if reach.cheat is not None:
+        lines.append(f"cheat: {reach.cheat.description} ({reach.cheat.status.value})")
+    for value, (was, now) in sorted(reach.new.items()):
+        lines.append(f"{value} reached {now}; before, the highest seen was {was}")
+    if reach.outcome is not ReachOutcome.REACHED_NEW:
+        return state.add(StepOutcome.NOT_DONE, *lines)
+    state.cheat = reach.cheat
+    rejudge_end_of_level(book, reach.recordings, with_cheats=True)
+    recheck_further(adapter, book, frames=plan.reach_frames)
+    lines.append("what that showed, checked again with a long play and no cheats:")
+    lines.append(_role_line(book, END_OF_LEVEL, "progress"))
+    return state.add(StepOutcome.DONE, *lines)
+
+
+def _cheats_off(state: _Run) -> bool:
+    engine = state.engine
+    assert engine is not None
+    proof = engine.all_off()
+    try:
+        engine.verify_off(proof)
+    except CheatsOnError as exc:
+        return state.add(StepOutcome.NOT_DONE, str(exc))
+    return state.add(
+        StepOutcome.DONE,
+        "every cheat is off, nothing runs before frames, and nothing has been written since",
+    )
+
+
+def _challenge(state: _Run) -> bool:
+    adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
+    assert book is not None
+    assert engine is not None
+    report = attempt(
+        adapter,
+        engine,
+        book,
+        CHALLENGE,
+        start=state.start,
+        settings=AttemptSettings(tries=plan.tries, max_frames=plan.attempt_frames),
+    )
+    state.run = report.proven or (report.runs[-1] if report.runs else None)
+    passed = report.proven is not None
+    return state.add(StepOutcome.DONE if passed else StepOutcome.NOT_DONE, *report.lines)
+
+
+def _verdicts(state: _Run) -> bool:
+    adapter, book, engine, run, cheat = (
+        state.adapter,
+        state.notebook,
+        state.engine,
+        state.run,
+        state.cheat,
+    )
+    assert book is not None
+    assert engine is not None
+    assert run is not None
+    assert cheat is not None
+    state.cheated = replay_with_cheat(adapter, engine, book, run, cheat)
+    verdict = state.cheated.verdict
+    lines = [
+        f"verdict: {run.verdict.outcome.value}: {run.verdict.reason}",
+        f"the same inputs with {cheat.id} on: {verdict.outcome.value}: {verdict.reason}",
+    ]
+    failed = verdict.outcome is Outcome.FAILED
+    return state.add(StepOutcome.DONE if failed else StepOutcome.NOT_DONE, *lines)
+
+
+def _replay(state: _Run) -> bool:
+    run = state.run
+    assert run is not None
+    proof = run.proof
+    if proof is None:
+        return state.add(StepOutcome.NOT_DONE, "the run was never replayed")
+    return state.add(StepOutcome.DONE if proof.holds else StepOutcome.NOT_DONE, proof.reason)

@@ -1,0 +1,155 @@
+"""The first working demonstration, DESIGN.md §10 (T-512e)."""
+
+from __future__ import annotations
+
+import pytest
+
+from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
+from ai_goblin_gamer.challenges import Outcome
+from ai_goblin_gamer.core import (
+    Button,
+    Capabilities,
+    Capability,
+    Frame,
+    GameId,
+    InvalidValueError,
+    MemoryRegion,
+)
+from ai_goblin_gamer.player.demonstration import (
+    TITLES,
+    DemoSettings,
+    StepOutcome,
+    demonstrate,
+)
+from practice_adapter import PracticeAdapter
+
+GAME = GameId("TEST", "crc32", "512e0000")
+SMALL = DemoSettings(
+    explore_frames=60, limit_frames=20, reach_frames=60, attempt_frames=60, tries=1
+)
+
+
+class Still(EmulatorAdapter):
+    """A game where nothing ever happens: there is nothing to name."""
+
+    def __init__(self, capabilities: frozenset[Capability] = frozenset(Capability)) -> None:
+        super().__init__()
+        self.frame = 0
+        self.caps = capabilities
+        self.states: dict[str, int] = {}
+        self.made = 0
+
+    def _do_connect(self) -> Capabilities:
+        return Capabilities(self.caps, (MemoryRegion("RAM", 16, True),), (Button("A"),))
+
+    def _do_disconnect(self) -> None:
+        pass
+
+    def _do_game_id(self) -> GameId:
+        return GAME
+
+    def _do_current_frame(self) -> Frame:
+        return Frame(self.frame)
+
+    def _do_advance_frames(self, count: int) -> None:
+        self.frame += count
+
+    def _do_set_speed(self, percent: int) -> None:
+        pass
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        return bytes(length)
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        pass
+
+    def _do_screen(self) -> ScreenImage:
+        return ScreenImage(1, 1, bytes(3))
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        pass
+
+    def _do_save_state(self) -> StateHandle:
+        self.made += 1
+        handle = StateHandle(f"s{self.made}")
+        self.states[handle.id] = self.frame
+        return handle
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        self.frame = self.states[handle.id]
+
+    def _do_release_state(self, handle: StateHandle) -> None:
+        del self.states[handle.id]
+
+    def _do_power_on(self) -> None:
+        self.frame = 0
+
+
+@pytest.mark.parametrize("seed", [13, 99])
+def test_every_step_on_the_practice_game(seed: int) -> None:
+    said: list[str] = []
+    result = demonstrate(PracticeAdapter(seed), say=said.append)
+    report = result.report()
+    assert result.complete, report
+    assert [s.title for s in result.steps] == list(TITLES)
+    assert said == [s.text() for s in result.steps]  # each step said as it finished
+    mapped = result.steps[1].text()
+    for role in ("lives:", "health:", "position:", "progress:"):
+        assert role in mapped
+    assert "evidence" in mapped
+    assert "infinite lives" in result.steps[2].text()
+    assert "reached" in result.steps[2].text()
+    assert result.run is not None
+    assert result.run.proven
+    assert result.cheated is not None
+    assert result.cheated.verdict.outcome is Outcome.FAILED
+    assert "memory was written" in result.steps[5].text()
+    assert "the referee gave the same verdict (passed)" in result.steps[6].text()
+
+
+def test_nothing_to_name_stops_at_mapping_and_skips_the_rest() -> None:
+    game = Still()
+    result = demonstrate(game, settings=SMALL)
+    outcomes = [s.outcome for s in result.steps]
+    assert outcomes == [StepOutcome.DONE, StepOutcome.NOT_DONE] + [StepOutcome.SKIPPED] * 5
+    assert "lives: not found" in result.steps[1].text()
+    assert all("step 2 wasn't done" in s.text() for s in result.steps[2:])
+    assert result.run is None
+    assert not result.complete
+    assert len(game.write_log) == 0
+
+
+def test_a_missing_capability_stops_at_connecting() -> None:
+    game = Still(frozenset(Capability) - {Capability.SAVE_STATES})
+    result = demonstrate(game, settings=SMALL)
+    assert result.steps[0].outcome is StepOutcome.NOT_DONE
+    assert Capability.SAVE_STATES.value in result.steps[0].text()
+    assert [s.outcome for s in result.steps[1:]] == [StepOutcome.SKIPPED] * 6
+    assert result.notebook is None
+
+
+def test_an_error_mid_way_is_reported_not_raised() -> None:
+    class Broken(Still):
+        def _do_power_on(self) -> None:
+            raise InvalidValueError("the reset button is stuck")
+
+    result = demonstrate(Broken(), settings=SMALL)
+    assert result.steps[1].outcome is StepOutcome.NOT_DONE
+    assert "the reset button is stuck" in result.steps[1].text()
+    assert [s.outcome for s in result.steps[2:]] == [StepOutcome.SKIPPED] * 5
+
+
+@pytest.mark.parametrize(
+    "field", ["explore_frames", "limit_frames", "reach_frames", "attempt_frames", "tries"]
+)
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5])
+def test_bad_settings_refused(field: str, bad: object) -> None:
+    with pytest.raises(InvalidValueError):
+        DemoSettings(**{field: bad})  # type: ignore[arg-type]
+
+
+def test_bad_arguments_refused() -> None:
+    with pytest.raises(InvalidValueError):
+        demonstrate(Still(), settings="fast")  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        demonstrate(Still(), say="loudly")  # type: ignore[arg-type]

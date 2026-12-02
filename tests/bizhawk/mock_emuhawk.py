@@ -16,12 +16,35 @@ from lupa import lua54
 from png_encode import encode_png
 
 from ai_goblin_gamer.adapters.bizhawk import bridge_script
-from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
+from practice_game import BUTTONS, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
 
 class MockEmuHawk:
-    def __init__(self, port: int, *, seed: int = 0, reconnect: bool = True) -> None:
+    """EmuHawk as the bridge sees it, behaving as the real one does where it matters:
+
+    - frames run only while unpaused. A script waiting in ``emu.frameadvance()`` is woken right
+      after a frame runs, so calling it while paused would wait for ever; here it fails at once.
+      While the script yields (``emu.yield()``) and EmuHawk is unpaused, frames run freely.
+    - some cores list memory domains that can't be read (or only partly): ``broken`` maps such
+      an extra domain's name to its size and the addresses that throw when read. They are
+      listed first; one with any such address throws when written, too.
+    """
+
+    def __init__(
+        self,
+        port: int,
+        *,
+        seed: int = 0,
+        reconnect: bool = True,
+        script: str | None = None,
+        broken: dict[str, tuple[int, range]] | None = None,
+    ) -> None:
         self.port = port
+        self.script = bridge_script() if script is None else script
+        self.broken = dict(broken or {})
+        self.broken_memory: dict[str, bytearray] = {}
+        self.free_frames = 0  # frames run while the script yielded, unpaused
+        self.fail_frame: int | None = None  # this frame (the game's count) fails when advanced
         self.seed = seed
         self.game = PracticeGame(seed)
         self.reconnect = reconnect
@@ -105,6 +128,15 @@ class MockEmuHawk:
 
     # --- BizHawk API stand-ins ------------------------------------------------------------
 
+    def _domain(self, name: str) -> bytearray | bytes:
+        if name in self.broken:
+            size = self.broken[name][0]
+            stored = self.broken_memory.setdefault(name, bytearray(size))
+            if len(stored) != size:  # the test changed the domain
+                stored = self.broken_memory[name] = bytearray(size)
+            return stored
+        return self.game.ram if name == "RAM" else self.game.rom()
+
     def _api(self, lua: Any) -> dict[str, dict[str, Callable[..., Any]]]:
         def logged(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
             def wrapper(*args: Any) -> Any:
@@ -113,17 +145,24 @@ class MockEmuHawk:
 
             return wrapper
 
-        def domain(name: str) -> bytearray | bytes:
-            return self.game.ram if name == "RAM" else self.game.rom()
-
         def read(address: int, length: int, name: str) -> Any:
-            data = domain(name)
+            if name in self.broken and set(range(address, address + length)) & set(
+                self.broken[name][1]
+            ):
+                raise RuntimeError(f"System.AccessViolationException reading {name}")
+            data = self._domain(name)
             return lua.table_from(list(data[address : address + length]))
 
         def write(address: int, values: Any, name: str) -> None:
+            data = bytes(values[i] for i in range(1, len(values) + 1))
+            if name in self.broken:
+                if len(self.broken[name][1]):  # a domain that throws when read, throws here too
+                    raise RuntimeError(f"System.AccessViolationException writing {name}")
+                self._domain(name)  # made on first use
+                self.broken_memory[name][address : address + len(data)] = data
+                return
             if name != "RAM":
                 raise ValueError("read-only domain")
-            data = bytes(values[i] for i in range(1, len(values) + 1))
             self.game.ram[address : address + len(data)] = data
 
         def joypad_get() -> Any:
@@ -134,8 +173,22 @@ class MockEmuHawk:
         def joypad_set(state: Any) -> None:
             self.pressed = {k: bool(v) for k, v in state.items()}
 
-        def frameadvance() -> None:
+        def step() -> None:
+            if self.fail_frame is not None and self.game.frame == self.fail_frame:
+                raise RuntimeError("the core failed on this frame")
             self.game.step(tuple(name for name, down in self.pressed.items() if down))
+
+        def frameadvance() -> None:
+            if self.paused:
+                # EmuHawk would wait for ever: frames don't run while paused.
+                raise RuntimeError("emu.frameadvance() while paused never returns")
+            step()
+
+        def idle() -> None:
+            time.sleep(0.001)
+            if not self.paused and self.system != "NULL":  # unpaused, EmuHawk runs freely
+                self.free_frames += 1
+                self.game.step(tuple(name for name, down in self.pressed.items() if down))
 
         def save() -> str:
             self.saved += 1
@@ -166,12 +219,14 @@ class MockEmuHawk:
                 "getsystemid": lambda: self.system,
                 "framecount": lambda: self.game.frame,
                 "frameadvance": frameadvance,
-                "yield": lambda: time.sleep(0.001),
+                "yield": idle,
             },
             "gameinfo": {"getromhash": lambda: self.game.rom_sha1().upper()},
             "memory": {
-                "getmemorydomainlist": lambda: lua.table_from(["RAM", "Cartridge ROM"]),
-                "getmemorydomainsize": lambda n: RAM_SIZE if n == "RAM" else len(self.game.rom()),
+                "getmemorydomainlist": lambda: lua.table_from(
+                    [*self.broken, "RAM", "Cartridge ROM"]  # listed first, as some cores do
+                ),
+                "getmemorydomainsize": lambda n: len(self._domain(n)),
                 "read_bytes_as_array": read,
                 "write_bytes_as_array": write,
             },
@@ -215,7 +270,7 @@ class MockEmuHawk:
             for table, fns in self._api(lua).items():
                 lua.globals()[table] = lua.table_from(fns)
             try:
-                lua.execute(bridge_script())
+                lua.execute(self.script)
             except Exception as exc:
                 if not self._stop.is_set():
                     self.errors.append(repr(exc))

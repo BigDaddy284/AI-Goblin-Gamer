@@ -4,7 +4,7 @@
 -- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
-local PROTOCOL = 1
+local PROTOCOL = 2
 
 local function send(text)
   comm.socketServerSend(text .. "\n")
@@ -52,16 +52,33 @@ local function learn_buttons()
   end
 end
 
+-- A domain is offered only if its first and last bytes can be read; some cores list domains
+-- that throw when read. Those are named in a third part so the lab can say which.
+local function readable(name, size)
+  if size < 1 then return false end
+  local ok = pcall(function()
+    memory.read_bytes_as_array(0, 1, name)
+    memory.read_bytes_as_array(size - 1, 1, name)
+  end)
+  return ok
+end
+
 handlers.CAPS = function(args)
-  local domains = {}
+  local domains, unreadable = {}, {}
   for _, name in pairs(memory.getmemorydomainlist()) do
-    domains[#domains + 1] = tohex(name) .. ":" .. tostring(memory.getmemorydomainsize(name))
+    local size = memory.getmemorydomainsize(name)
+    if readable(name, size) then
+      domains[#domains + 1] = tohex(name) .. ":" .. tostring(size)
+    else
+      unreadable[#unreadable + 1] = tohex(name)
+    end
   end
   local buttons = {}
   for _, name in ipairs(sorted_keys(known_buttons)) do
     buttons[#buttons + 1] = tohex(name)
   end
-  return table.concat(domains, ",") .. ";" .. table.concat(buttons, ",")
+  return table.concat(domains, ",") .. ";" .. table.concat(buttons, ",") .. ";"
+    .. table.concat(unreadable, ",")
 end
 
 local function fromhex(h)
@@ -112,12 +129,21 @@ handlers.WRITE = function(args)
   return ""
 end
 
+-- EmuHawk runs frames only while unpaused, and wakes a script waiting in emu.frameadvance()
+-- right after each frame. So: unpause, let exactly the frames asked for run, and pause again
+-- straight after the last one (before EmuHawk decides whether to run another).
 handlers.ADVANCE = function(args)
   local count = tonumber(args[1])
-  for _ = 1, count do
-    apply_held()
-    emu.frameadvance()
-  end
+  local target = emu.framecount() + count
+  local ok, err = pcall(function()
+    while emu.framecount() < target do
+      apply_held()
+      client.unpause()
+      emu.frameadvance()
+    end
+  end)
+  client.pause()
+  if not ok then error(err) end
   return tostring(emu.framecount())
 end
 

@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QLabel
 
 from ai_goblin_gamer import __version__
-from ai_goblin_gamer.adapters.bizhawk import bridge_script
+from ai_goblin_gamer.adapters.bizhawk import PROTOCOL_VERSION, bridge_script
 from ai_goblin_gamer.core import InvalidValueError, offline
 from ai_goblin_gamer.ui import self_check as module
 from ai_goblin_gamer.ui.avi import AviFile, read_avi
@@ -67,7 +67,7 @@ def test_every_check_passes_on_this_copy(qapp: QApplication, tmp_path: Path) -> 
     assert named[VERSION].why == f"this is version {__version__}"
     assert str(tmp_path) in named[DATA].why
     assert f"{TEST_FRAMES}-frame" in named[VIDEO].why
-    assert "protocol 1" in named[SCRIPT].why
+    assert f"protocol {PROTOCOL_VERSION}" in named[SCRIPT].why
     assert QApplication.platformName() in named[WINDOW].why
     assert summary(checks) == "All 6 checks passed."
     assert snapshot(tmp_path) == {}
@@ -194,8 +194,9 @@ def test_script_empty(qapp: QApplication, tmp_path: Path, text: str) -> None:
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("local PROTOCOL = 1\n", "local PROTOCOL = 2\n"),
-        ("local PROTOCOL = 1\n", "local PROTOCOL = 10\n"),
+        (f"local PROTOCOL = {PROTOCOL_VERSION}\n", f"local PROTOCOL = {PROTOCOL_VERSION + 1}\n"),
+        (f"local PROTOCOL = {PROTOCOL_VERSION}\n", f"local PROTOCOL = {PROTOCOL_VERSION}0\n"),
+        (f"local PROTOCOL = {PROTOCOL_VERSION}\n", f"local PROTOCOL = {PROTOCOL_VERSION - 1}\n"),
         ("HELLO goblin-bridge", "HELLO other-bridge"),
     ],
 )
@@ -204,7 +205,9 @@ def test_script_for_another_version(qapp: QApplication, tmp_path: Path, old: str
     assert old in real
     changed = real.replace(old, new)
     failed = only_failure(self_check(tmp_path, script=lambda: changed), SCRIPT)
-    assert failed.why == "the EmuHawk script isn't the one this version talks to (protocol 1)"
+    assert failed.why == (
+        f"the EmuHawk script isn't the one this version talks to (protocol {PROTOCOL_VERSION})"
+    )
 
 
 def test_data_folder_is_a_file(qapp: QApplication, tmp_path: Path) -> None:

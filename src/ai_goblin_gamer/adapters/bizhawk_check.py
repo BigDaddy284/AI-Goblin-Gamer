@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 import traceback
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from ai_goblin_gamer.adapters.base import EmulatorAdapter
@@ -29,21 +30,34 @@ class CheckResult:
         return f"[{self.outcome}] {self.name}: {self.detail}"
 
 
+# Domains the whole-domain check couldn't read during this run of the checks; later comparisons
+# leave them out so one bad domain doesn't fail every other check. The whole-domain check
+# reports them.
+_LEFT_OUT: ContextVar[frozenset[str]] = ContextVar("left_out", default=frozenset())
+
+
 def _memory(adapter: EmulatorAdapter) -> dict[str, bytes]:
     """Every memory the game can change. Read-only domains (the cartridge) can't change, and on
     systems with large cartridges re-reading them for every comparison would take many minutes;
     the whole-domain check still reads them once in full."""
-    regions = [r for r in adapter.capabilities.regions if r.writable]
+    left_out = _LEFT_OUT.get()
+    regions = [r for r in adapter.capabilities.regions if r.writable and r.name not in left_out]
     return {r.name: adapter.read_memory(r.name, 0, r.size) for r in regions}
 
 
 def _identity(adapter: EmulatorAdapter) -> str:
     game = adapter.game_id()
     caps = adapter.capabilities
-    return (
+    detail = (
         f"system {game.system}, fingerprint {game.algorithm} {game.digest[:16]}...; "
         f"{len(caps.regions)} memory domains, {len(caps.buttons)} buttons"
     )
+    unreadable = getattr(adapter, "unreadable", ())
+    if unreadable:
+        detail += "; EmuHawk lists these but they can't be read, so they're left out: " + (
+            ", ".join(unreadable)
+        )
+    return detail
 
 
 def _domains(adapter: EmulatorAdapter) -> str:
@@ -57,13 +71,29 @@ def _domains(adapter: EmulatorAdapter) -> str:
 
 
 def _read_all(adapter: EmulatorAdapter) -> str:
+    """Read every domain in full; a domain that fails is named, and the rest still checked."""
     sizes = []
+    failed: list[str] = []
     for region in adapter.capabilities.regions:
-        data = adapter.read_memory(region.name, 0, region.size)
+        try:
+            data = adapter.read_memory(region.name, 0, region.size)
+        except AdapterError as exc:
+            try:
+                adapter.current_frame()  # is it this domain, or is EmuHawk gone?
+            except AdapterError:
+                raise exc from None
+            failed.append(f"{region.name}: {exc}")
+            _LEFT_OUT.set(_LEFT_OUT.get() | {region.name})
+            continue
         if len(data) != region.size:
             raise AssertionError(f"{region.name}: read {len(data)} of {region.size} bytes")
         sizes.append(region.size)
     big = sum(1 for s in sizes if s > 4096)
+    if failed:
+        raise AssertionError(
+            f"read {len(sizes)} domains in full, but these failed (left out of later checks): "
+            + "; ".join(failed)
+        )
     return f"read every domain in full ({big} larger than 4096 bytes, read in chunks)"
 
 
@@ -139,7 +169,8 @@ def _screen(adapter: EmulatorAdapter) -> str:
 
 
 def _write(adapter: EmulatorAdapter) -> str:
-    writable = [r for r in adapter.capabilities.regions if r.writable]
+    left_out = _LEFT_OUT.get()
+    writable = [r for r in adapter.capabilities.regions if r.writable and r.name not in left_out]
     if not writable:
         raise AssertionError("no domain was reported writable")
     region = writable[0]
@@ -198,6 +229,7 @@ CHECKS: tuple[tuple[str, Callable[[EmulatorAdapter], str]], ...] = (
 
 def run_checks(adapter: EmulatorAdapter, say: Callable[[str], None]) -> list[CheckResult]:
     """Run every check on a connected adapter, reporting each line as it finishes."""
+    _LEFT_OUT.set(frozenset())  # each run finds its own
     results = [CheckResult("connected [T-111]", "PASS", _identity(adapter))]
     say(results[0].line())
     for name, check in CHECKS:

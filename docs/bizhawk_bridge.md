@@ -20,7 +20,7 @@ How the lab talks to BizHawk / EmuHawk on Windows. This covers emulator mechanic
 - **Who listens.** EmuHawk's built-in Lua socket (`comm.socketServer*`) is an *outbound client*. So the lab opens the TCP server, bound to `127.0.0.1` only, and EmuHawk dials in. The user starts EmuHawk with `--socket_ip=127.0.0.1 --socket_port=<port>` (or sets the same under Config → Customize → External Tools) and loads `goblin_bridge.lua` in the Lua Console. **[verify T-111]** that both ways of setting the address work on the user's BizHawk version.
 - **Offline guard.** Only loopback is used, so the T-007 guard allows it. The adapter refuses any configured address that isn't loopback, even before the guard would.
 - **Why not LuaSocket inside BizHawk.** It needs extra native DLLs dropped into BizHawk, and DESIGN.md §8 rules out running unrestricted third-party scripts. The built-in socket needs nothing installed.
-- **Lockstep.** The bridge only moves the game when it's told to. It pauses the emulator (`client.pause()`) on start. While it waits for a command it calls `emu.yield()`, so the emulator window stays responsive without advancing. `ADVANCE n` runs `emu.frameadvance()` n times with the held buttons set each frame (`joypad.set`). This gives exact frame control for experiments, and it's what makes replays reproducible. **[verify T-116]** that `emu.frameadvance()` advances exactly one frame while paused.
+- **Lockstep.** The bridge only moves the game when it's told to. It pauses the emulator (`client.pause()`) on start. While it waits for a command it calls `emu.yield()`, so the emulator window stays responsive without advancing. `ADVANCE n` unpauses (`client.unpause()`), lets exactly n frames run with the held buttons set before each (`joypad.set`, then `emu.frameadvance()`), and pauses again straight after the last one, also when a frame fails. This gives exact frame control for experiments, and it's what makes replays reproducible. **[settled T-622a]** EmuHawk runs frames only while unpaused, and wakes a script waiting in `emu.frameadvance()` right after each frame (BizHawk 2.11.1: `LuaConsole.UpdateAfter` resumes the scripts after a frame). So `emu.frameadvance()` while paused waits for ever, which is what the user's NES run showed (test-build-3: the first frame advance timed out). Pausing from the post-frame wake-up, before control goes back to EmuHawk, stops it before the next frame. The mock EmuHawk in the tests behaves the same way: a frame advance while paused fails, and frames run freely while the script yields unpaused.
 - **One command in flight.** The lab sends a command and waits for its reply, which keeps both sides simple and ordered. A reply that doesn't arrive within the timeout counts as a lost connection (`AdapterError`), and that's handled in T-118.
 
 ## 2. Framing
@@ -37,11 +37,11 @@ The lab sends commands: `<id> <COMMAND> [args...]`, where `id` is a counter. The
 
 | Command | Args | OK payload | Lua used |
 |---|---|---|---|
-| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `1`) | `comm.socketServerSend` |
-| `CAPS` | – | domains `hex(name):size` comma list; `;`; buttons `hex(name)` comma list | `memory.getmemorydomainlist`, `memory.getmemorydomainsize`, `joypad.get` |
+| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `2` since T-622a; the lab refuses any other) | `comm.socketServerSend` |
+| `CAPS` | – | domains `hex(name):size` comma list; `;`; buttons `hex(name)` comma list; optionally `;` and the domains EmuHawk lists but can't read, `hex(name)` comma list (a domain is offered only if its first and last bytes can be read; some cores list domains that throw when read) | `memory.getmemorydomainlist`, `memory.getmemorydomainsize`, `memory.read_bytes_as_array`, `joypad.get` |
 | `GAME` | – | `<system> <hash>` | `emu.getsystemid`, `gameinfo.getromhash` |
 | `FRAME` | – | frame number | `emu.framecount` |
-| `ADVANCE` | `n` | new frame number | `joypad.set`, `emu.frameadvance` |
+| `ADVANCE` | `n` | new frame number (EmuHawk is paused again afterwards) | `joypad.set`, `client.unpause`, `emu.frameadvance`, `client.pause` |
 | `BUTTONS` | `hex(name)` comma list (may be empty) | – | stored; applied each frame by `joypad.set` |
 | `SPEED` | percent | – | `client.speedmode` |
 | `READ` | `hex(domain) addr len` | hex bytes | `memory.read_bytes_as_array` |
@@ -72,6 +72,7 @@ Notes:
 - EmuHawk closed or the script stopped: the socket closes, and the next command fails with `AdapterError`. The Game tab already turns that into "Lost connection" (T-009).
 - No reply within the timeout (default 5 s, longer for `ADVANCE n` with a large n): `AdapterError`, then disconnect.
 - `ERR` replies become `AdapterError` carrying the bridge's message. A malformed reply or a mismatched id becomes `AdapterError("protocol error")` and disconnects.
+- A `READ` that fails says which domain, address and length it was reading (T-622a), and the connection stays up: a domain that fails part-way doesn't end the session.
 - Only one EmuHawk may connect. A second connection attempt is closed straight away.
 
 ## 5. Testing without BizHawk

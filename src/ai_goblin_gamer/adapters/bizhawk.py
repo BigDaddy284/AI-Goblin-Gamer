@@ -27,7 +27,7 @@ from ai_goblin_gamer.core import (
 )
 from ai_goblin_gamer.core.offline import is_local_address
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
 DEFAULT_PORT = 47811
 MAX_MESSAGE = 1 << 24
@@ -108,11 +108,30 @@ def _unhex(text: str) -> str:
         raise AdapterError(f"protocol error: bad hex name {text[:40]!r}") from None
 
 
-def parse_caps(payload: str, supported: frozenset[Capability] = frozenset()) -> Capabilities:
-    """Parse a CAPS reply: ``hex(domain):size,...;hex(button),...``."""
-    if payload.count(";") != 1:
+def _caps_parts(payload: str) -> list[str]:
+    parts = payload.split(";")
+    if len(parts) not in (2, 3):
         raise AdapterError(f"protocol error: bad CAPS reply {payload[:80]!r}")
-    domain_part, button_part = payload.split(";")
+    return parts
+
+
+def unreadable_domains(payload: str) -> tuple[str, ...]:
+    """The domains a CAPS reply says EmuHawk lists but can't read (its optional third part)."""
+    parts = _caps_parts(payload)
+    names = tuple(_unhex(name) for name in parts[2].split(",") if name) if len(parts) == 3 else ()
+    if len(set(names)) != len(names) or not all(name.strip() for name in names):
+        raise AdapterError(f"protocol error: bad unreadable domain list {parts[2][:80]!r}")
+    return names
+
+
+def parse_caps(payload: str, supported: frozenset[Capability] = frozenset()) -> Capabilities:
+    """Parse a CAPS reply: ``hex(domain):size,...;hex(button),...[;hex(unreadable domain),...]``.
+
+    The third part (domains EmuHawk lists but can't read) is optional; see
+    ``unreadable_domains``. Those domains are not offered.
+    """
+    unreadable = unreadable_domains(payload)
+    domain_part, button_part = payload.split(";")[:2]
     regions = []
     for item in filter(None, domain_part.split(",")):
         name_hex, _, size_text = item.partition(":")
@@ -123,6 +142,8 @@ def parse_caps(payload: str, supported: frozenset[Capability] = frozenset()) -> 
             regions.append(MemoryRegion(_unhex(name_hex), int(size_text), writable))
         except InvalidValueError as exc:
             raise AdapterError(f"EmuHawk reported an invalid memory domain: {exc}") from None
+    if any(region.name in unreadable for region in regions):
+        raise AdapterError("protocol error: a domain was reported both readable and unreadable")
     try:
         buttons = tuple(Button(_unhex(b)) for b in filter(None, button_part.split(",")))
         return Capabilities(supported, tuple(regions), buttons)
@@ -158,6 +179,8 @@ class BizHawkAdapter(EmulatorAdapter):
         self._reader = FrameReader()
         self._next_id = 0
         self._states: set[str] = set()
+        # Domains EmuHawk listed on the last connect but couldn't read; they are not offered.
+        self.unreadable: tuple[str, ...] = ()
 
     # Capabilities implemented so far; each BizHawk task adds its own.
     SUPPORTED: frozenset[Capability] = frozenset(
@@ -327,7 +350,10 @@ class BizHawkAdapter(EmulatorAdapter):
                     f"unexpected greeting {greeting[:60]!r}; expected {GREETING!r} "
                     "(is goblin_bridge.lua the version that came with this app?)"
                 )
-            return parse_caps(self._request("CAPS"), self.SUPPORTED)
+            reply = self._request("CAPS")
+            caps = parse_caps(reply, self.SUPPORTED)
+            self.unreadable = unreadable_domains(reply)
+            return caps
         except Exception:
             self._close_sockets()
             raise
@@ -376,7 +402,14 @@ class BizHawkAdapter(EmulatorAdapter):
         parts = []
         for offset in range(0, length, self.read_chunk):
             size = min(self.read_chunk, length - offset)
-            reply = self._request("READ", domain, str(address + offset), str(size))
+            try:
+                reply = self._request("READ", domain, str(address + offset), str(size))
+            except AdapterError as exc:
+                if self._bridge is None:
+                    raise  # the link is gone; nothing more to say about this read
+                raise AdapterError(
+                    f"reading {region} at 0x{address + offset:X} ({size} bytes): {exc}"
+                ) from None
             try:
                 chunk = bytes.fromhex(reply)
             except ValueError:

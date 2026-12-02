@@ -8,13 +8,14 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 from adapter_contract import AdapterContract
 from mock_emuhawk import MockEmuHawk
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
+from ai_goblin_gamer.adapters.bizhawk import PROTOCOL_VERSION, BizHawkAdapter, bridge_script
 from ai_goblin_gamer.core import AdapterError, Button, Capability, Frame
 from practice_game import BUTTONS, PracticeGame
 
@@ -25,9 +26,9 @@ Pair = tuple[BizHawkAdapter, MockEmuHawk]
 def lua_pair() -> Iterator[Callable[..., Pair]]:
     made: list[Pair] = []
 
-    def make(seed: int = 0) -> Pair:
+    def make(seed: int = 0, **options: Any) -> Pair:
         adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
-        emuhawk = MockEmuHawk(adapter.start_listening(), seed=seed).start()
+        emuhawk = MockEmuHawk(adapter.start_listening(), seed=seed, **options).start()
         made.append((adapter, emuhawk))
         adapter.connect()
         return adapter, emuhawk
@@ -210,3 +211,134 @@ def test_mock_treats_lab_hang_up_during_send_as_lost_connection() -> None:
         assert emuhawk.errors == []
     finally:
         client.close()
+
+
+# --- EmuHawk runs frames only while unpaused (T-622a) ----------------------------------------
+
+OLD_ADVANCE = """handlers.ADVANCE = function(args)
+  local count = tonumber(args[1])
+  for _ = 1, count do
+    apply_held()
+    emu.frameadvance()
+  end
+  return tostring(emu.framecount())
+end
+"""
+
+
+def old_script() -> str:
+    """This version's script with the frame advance it had before T-622a."""
+    script = bridge_script()
+    start = script.index("handlers.ADVANCE")
+    end = script.index("handlers.SPEED")
+    return script[:start] + OLD_ADVANCE + "\n" + script[end:]
+
+
+def test_the_old_frame_advance_fails_as_it_did_on_a_real_emuhawk(
+    lua_pair: Callable[..., Pair],
+) -> None:
+    adapter, emuhawk = lua_pair(script=old_script())
+    with pytest.raises(AdapterError, match="while paused never returns"):
+        adapter.advance_frames(1)
+    assert emuhawk.game.frame == 0
+
+
+@pytest.mark.parametrize("frames", [1, 2, 7, 60])
+def test_advance_runs_exactly_the_frames_asked_for_then_pauses(
+    lua_pair: Callable[..., Pair], frames: int
+) -> None:
+    adapter, emuhawk = lua_pair(seed=3)
+    reference = PracticeGame(3)
+    adapter.set_buttons([Button("Start")])
+    assert adapter.advance_frames(frames) == Frame(frames)
+    for _ in range(frames):
+        reference.step(("Start",))
+    assert emuhawk.paused
+    assert ram(adapter) == bytes(reference.ram)  # the held button acted on every frame
+    time.sleep(0.2)  # the lab is idle: the bridge yields to EmuHawk, which must not run frames
+    assert adapter.current_frame() == Frame(frames)
+    assert emuhawk.free_frames == 0
+    assert emuhawk.calls.count("client.unpause") >= 1
+
+
+def test_a_frame_that_fails_still_leaves_emuhawk_paused(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    emuhawk.fail_frame = 2
+    with pytest.raises(AdapterError, match="the core failed on this frame"):
+        adapter.advance_frames(5)
+    assert emuhawk.paused
+    assert adapter.is_connected
+    assert adapter.current_frame() == Frame(2)  # the two frames before the failure ran
+    time.sleep(0.1)
+    assert emuhawk.free_frames == 0
+    emuhawk.fail_frame = None
+    assert adapter.advance_frames(3) == Frame(5)
+
+
+# --- domains EmuHawk lists but can't read (T-622a) -------------------------------------------
+
+BROKEN = {
+    "Bus": (64, range(64)),  # can't be read at all
+    "Work Bus": (0x2000, range(0x1800, 0x1810)),  # fails part-way only
+}
+
+
+def test_a_domain_that_cant_be_read_is_not_offered_and_is_named(
+    lua_pair: Callable[..., Pair],
+) -> None:
+    adapter, _emuhawk = lua_pair(broken=BROKEN)
+    assert [r.name for r in adapter.capabilities.regions] == ["Work Bus", "RAM", "Cartridge ROM"]
+    assert adapter.unreadable == ("Bus",)
+
+
+@pytest.mark.parametrize(
+    ("size", "bad", "offered"),
+    [
+        (0x100, range(0xFF, 0x100), False),  # only the last byte fails
+        (0x100, range(1), False),  # only the first byte fails
+        (0x100, range(0x80, 0x81), True),  # the middle fails: found by reading it all
+        (0, range(0), False),  # an empty domain: nothing to read
+    ],
+)
+def test_a_domain_is_offered_only_if_both_ends_can_be_read(
+    lua_pair: Callable[..., Pair], size: int, bad: range, offered: bool
+) -> None:
+    adapter, _emuhawk = lua_pair(broken={"Odd": (size, bad)})
+    names = [r.name for r in adapter.capabilities.regions]
+    assert ("Odd" in names) is offered
+    assert adapter.unreadable == (() if offered else ("Odd",))
+
+
+def test_a_read_that_fails_part_way_names_the_domain_and_place(
+    lua_pair: Callable[..., Pair],
+) -> None:
+    adapter, _emuhawk = lua_pair(broken=BROKEN)
+    assert adapter.read_memory("Work Bus", 0, 0x1000) == bytes(0x1000)
+    with pytest.raises(AdapterError) as failed:
+        adapter.read_memory("Work Bus", 0, 0x2000)
+    message = str(failed.value)
+    assert message.startswith("reading Work Bus at 0x1000 (4096 bytes): ")
+    assert "AccessViolationException" in message
+    assert adapter.is_connected
+    assert adapter.read_memory("Work Bus", 0x1FFF, 1) == b"\x00"
+    assert adapter.current_frame() == Frame(0)
+
+
+def test_without_broken_domains_none_are_named(lua_pair: Callable[..., Pair]) -> None:
+    adapter, _emuhawk = lua_pair()
+    assert adapter.unreadable == ()
+
+
+def test_an_old_script_is_refused_saying_why() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    old = bridge_script().replace(
+        f"local PROTOCOL = {PROTOCOL_VERSION}\n", f"local PROTOCOL = {PROTOCOL_VERSION - 1}\n"
+    )
+    emuhawk = MockEmuHawk(adapter.start_listening(), script=old, reconnect=False).start()
+    try:
+        with pytest.raises(AdapterError, match=r"the version that came with this app"):
+            adapter.connect()
+        assert not adapter.is_connected
+    finally:
+        adapter.close()
+        emuhawk.stop()

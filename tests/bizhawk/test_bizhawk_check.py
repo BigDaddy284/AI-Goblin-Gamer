@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 
+from fake_bridge import Behaviour, FakeBridge
 from mock_emuhawk import MockEmuHawk
 
 from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
@@ -214,3 +215,65 @@ def test_demonstration_flag_is_parsed(tmp_path: Path) -> None:
     finally:
         cli.demonstrate_bizhawk = original
     assert seen == [(45001, tmp_path / "d.txt")]
+
+
+def test_a_domain_that_fails_a_full_read_is_named_and_left_out_of_later_checks() -> None:
+    adapter = CountingAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    broken = {"Bus": (64, range(64)), "Work Bus": (0x2000, range(0x1800, 0x1810))}
+    emuhawk = MockEmuHawk(adapter.start_listening(), broken=broken).start()
+    try:
+        adapter.connect()
+        lines: list[str] = []
+        results = run_checks(adapter, lines.append)
+        assert lines[0].endswith(
+            "; EmuHawk lists these but they can't be read, so they're left out: Bus"
+        )
+        failed = [r for r in results if r.outcome not in ("PASS", LOOK)]
+        assert [r.name for r in failed] == ["whole-domain reads [T-113]"]
+        assert failed[0].detail.startswith(
+            "read 2 domains in full, but these failed (left out of later checks): "
+            "Work Bus: reading Work Bus at 0x1000 (4096 bytes): "
+        )
+        assert adapter.reads["Work Bus"] == 1  # once, in the whole-domain check; never again
+        assert adapter.reads["RAM"] > 10
+        assert "Bus" not in adapter.reads
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+
+
+def test_a_connection_lost_during_the_full_read_is_not_blamed_on_a_domain() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    bridge = FakeBridge(adapter.start_listening(), Behaviour(hang_up={"READ"}), reconnect=False)
+    bridge.start()
+    try:
+        adapter.connect()
+        results = run_checks(adapter, lambda _line: None)
+        whole = next(r for r in results if r.name == "whole-domain reads [T-113]")
+        assert whole.outcome == "FAIL"
+        assert "left out" not in whole.detail
+        assert "closed the connection" in whole.detail
+    finally:
+        adapter.close()
+        bridge.stop()
+
+
+def test_left_out_domains_are_forgotten_between_runs() -> None:
+    adapter = CountingAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(
+        adapter.start_listening(), broken={"Work Bus": (0x2000, range(0x1800, 0x1810))}
+    ).start()
+    try:
+        adapter.connect()
+        first = run_checks(adapter, lambda _line: None)
+        assert [r.outcome for r in first].count("FAIL") == 1
+        emuhawk.broken["Work Bus"] = (0x2000, range(0))  # readable now
+        adapter.reads.clear()
+        second = run_checks(adapter, lambda _line: None)
+        assert [r.outcome for r in second if r.outcome not in ("PASS", LOOK)] == []
+        assert adapter.reads["Work Bus"] > 1  # read again in the later checks
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []

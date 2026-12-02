@@ -141,7 +141,10 @@ def test_bad_save_reply(make_pair: MakePair, reply: str) -> None:
 
 def test_lua_frames_speed_states() -> None:
     script = bridge_script()
-    assert script.index("apply_held()\n    emu.frameadvance()") > 0
+    advance = script[script.index("handlers.ADVANCE") : script.index("handlers.SPEED")]
+    # EmuHawk runs frames only while unpaused (T-622a): unpause, advance, pause again.
+    order = ["apply_held()", "client.unpause()", "emu.frameadvance()", "client.pause()"]
+    assert [advance.index(step) for step in order] == sorted(advance.index(s) for s in order)
     for needed in (
         "client.speedmode",
         "memorysavestate.savecorestate()",

@@ -58,8 +58,20 @@ def test_bad_replies(make_pair: MakePair, reply: str) -> None:
 
 def test_bridge_error(make_pair: MakePair) -> None:
     adapter, _ = make_pair(Behaviour(error={"READ"}))
-    with pytest.raises(AdapterError, match="core is busy"):
+    with pytest.raises(AdapterError, match="core is busy") as failed:
+        adapter.read_memory("RAM", 3, 4)
+    # Which domain, address and length (T-622a); the connection stays up.
+    assert str(failed.value).startswith("reading RAM at 0x3 (4 bytes): ")
+    assert adapter.is_connected
+
+
+def test_a_read_when_the_connection_goes_says_only_that(make_pair: MakePair) -> None:
+    adapter, _ = make_pair(Behaviour(hang_up={"READ"}), reconnect=False)
+    with pytest.raises(AdapterError, match="closed the connection") as failed:
         adapter.read_memory("RAM", 0, 4)
+    assert not str(failed.value).startswith("reading")
+    with pytest.raises(AdapterError, match="link to EmuHawk was lost"):
+        adapter.current_frame()  # and later calls fail at once
 
 
 def test_out_of_range_sends_nothing(make_pair: MakePair) -> None:

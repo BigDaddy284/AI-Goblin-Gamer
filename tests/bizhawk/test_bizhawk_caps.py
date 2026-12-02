@@ -5,7 +5,12 @@ from collections.abc import Callable
 import pytest
 from fake_bridge import Behaviour, FakeBridge
 
-from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter, bridge_script, parse_caps
+from ai_goblin_gamer.adapters.bizhawk import (
+    BizHawkAdapter,
+    bridge_script,
+    parse_caps,
+    unreadable_domains,
+)
 from ai_goblin_gamer.core import AdapterError, Button, Capability, MemoryRegion
 
 MakePair = Callable[..., tuple[BizHawkAdapter, FakeBridge]]
@@ -37,6 +42,23 @@ def test_parse_empty_lists(payload: str, regions: int, buttons: int) -> None:
     assert (len(caps.regions), len(caps.buttons)) == (regions, buttons)
 
 
+@pytest.mark.parametrize(
+    ("payload", "unreadable"),
+    [
+        (f"{h('RAM')}:4;", ()),
+        (f"{h('RAM')}:4;;", ()),
+        (f"{h('RAM')}:4;;{h('Bus')}", ("Bus",)),
+        (f"{h('RAM')}:4;{h('A')};{h('Bus')},{h('Work Bus')}", ("Bus", "Work Bus")),
+        (f";;,{h('Bus')},", ("Bus",)),
+    ],
+)
+def test_parse_unreadable_domains(payload: str, unreadable: tuple[str, ...]) -> None:
+    """The third part names domains EmuHawk lists but can't read; it is optional (T-622a)."""
+    assert unreadable_domains(payload) == unreadable
+    caps = parse_caps(payload)
+    assert not {r.name for r in caps.regions} & set(unreadable)
+
+
 def test_writable_only_with_write_capability_and_not_rom() -> None:
     payload = f"{h('RAM')}:4,{h('Cartridge ROM')}:4;"
     assert not any(r.writable for r in parse_caps(payload).regions)
@@ -50,7 +72,11 @@ def test_writable_only_with_write_capability_and_not_rom() -> None:
     [
         "",
         f"{h('RAM')}:4",
-        f"{h('RAM')}:4;;",
+        f"{h('RAM')}:4;;;",
+        f"{h('RAM')}:4;;zz",
+        f"{h('RAM')}:4;;{h('Bus')},{h('Bus')}",
+        f"{h('RAM')}:4;;{h(' ')}",
+        f"{h('RAM')}:4;;{h('RAM')}",
         "zz:4;",
         f"{h('RAM')};",
         f"{h('RAM')}:x;",

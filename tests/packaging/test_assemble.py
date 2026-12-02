@@ -26,7 +26,7 @@ from assemble import (
 )
 
 from ai_goblin_gamer import __version__
-from ai_goblin_gamer.adapters.bizhawk import bridge_script
+from ai_goblin_gamer.adapters.bizhawk import PROTOCOL_VERSION, bridge_script
 
 PACKAGING = Path(__file__).parents[2] / "packaging"
 WORKFLOW = Path(__file__).parents[2] / ".github" / "workflows" / "windows-build.yml"
@@ -83,7 +83,7 @@ def test_the_script_in_the_zip_is_the_one_inside_the_app(tmp_path: Path) -> None
     with zipfile.ZipFile(archive) as zipped:
         script = zipped.read(f"{release_name(__version__)}/{SCRIPT}").decode("utf-8")
     assert script == bridge_script()
-    assert "local PROTOCOL = 1\n" in script
+    assert f"local PROTOCOL = {PROTOCOL_VERSION}\n" in script
 
 
 def test_start_files_and_readme_use_windows_line_endings() -> None:

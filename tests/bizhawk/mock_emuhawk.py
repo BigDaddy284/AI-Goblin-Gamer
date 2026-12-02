@@ -6,6 +6,7 @@ the way EmuHawk's built-in Lua socket does (outgoing messages length-prefixed).
 
 from __future__ import annotations
 
+import random
 import socket
 import threading
 import time
@@ -25,6 +26,8 @@ class MockEmuHawk:
     - frames run only while unpaused. A script waiting in ``emu.frameadvance()`` is woken right
       after a frame runs, so calling it while paused would wait for ever; here it fails at once.
       While the script yields (``emu.yield()``) and EmuHawk is unpaused, frames run freely.
+    - with ``noisy``, some addresses read differently every time; with ``stale_screen``, the
+      picture is redrawn only when a frame runs (not when a state is loaded).
     - some cores list memory domains that can't be read (or only partly): ``broken`` maps such
       an extra domain's name to its size and the addresses that throw when read. They are
       listed first; one with any such address throws when written, too.
@@ -38,15 +41,25 @@ class MockEmuHawk:
         reconnect: bool = True,
         script: str | None = None,
         broken: dict[str, tuple[int, range]] | None = None,
+        noisy: dict[str, range] | None = None,
+        stale_screen: bool = False,
+        screen_noise: bool = False,
     ) -> None:
         self.port = port
         self.script = bridge_script() if script is None else script
         self.broken = dict(broken or {})
         self.broken_memory: dict[str, bytearray] = {}
+        # Addresses that read differently every time (hardware registers seen through a bus).
+        self.noisy = dict(noisy or {})
+        self._noise = random.Random(seed)
+        # The picture is the last frame drawn: loading a state doesn't redraw it.
+        self.stale_screen = stale_screen
+        self.screen_noise = screen_noise  # one pixel changes in every picture (an overlay)
         self.free_frames = 0  # frames run while the script yielded, unpaused
         self.fail_frame: int | None = None  # this frame (the game's count) fails when advanced
         self.seed = seed
         self.game = PracticeGame(seed)
+        self.shown = self.game.render()
         self.reconnect = reconnect
         self.calls: list[str] = []
         self.pressed: dict[str, bool] = {}
@@ -122,8 +135,15 @@ class MockEmuHawk:
                 return "0 BYE"
             self._buffer += chunk
 
+    def _drawn(self) -> None:
+        self.shown = self.game.render()
+
     def _screenshot(self) -> None:
-        png = encode_png(SCREEN_WIDTH, SCREEN_HEIGHT, self.game.render(), alpha=True)
+        pixels = self.shown if self.stale_screen else self.game.render()
+        if self.screen_noise:
+            spot = self._noise.randrange(len(pixels))
+            pixels = pixels[:spot] + bytes([pixels[spot] ^ 0xFF]) + pixels[spot + 1 :]
+        png = encode_png(SCREEN_WIDTH, SCREEN_HEIGHT, pixels, alpha=True)
         self._sendall(str(len(png)).encode() + b" " + png)
 
     # --- BizHawk API stand-ins ------------------------------------------------------------
@@ -137,6 +157,17 @@ class MockEmuHawk:
             return stored
         return self.game.ram if name == "RAM" else self.game.rom()
 
+    def _read(self, address: int, length: int, name: str) -> list[int]:
+        if name in self.broken and set(range(address, address + length)) & set(
+            self.broken[name][1]
+        ):
+            raise RuntimeError(f"System.AccessViolationException reading {name}")
+        data = list(self._domain(name)[address : address + length])
+        for noisy in self.noisy.get(name, ()):
+            if address <= noisy < address + length:
+                data[noisy - address] = self._noise.randrange(256)
+        return data
+
     def _api(self, lua: Any) -> dict[str, dict[str, Callable[..., Any]]]:
         def logged(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
             def wrapper(*args: Any) -> Any:
@@ -146,12 +177,7 @@ class MockEmuHawk:
             return wrapper
 
         def read(address: int, length: int, name: str) -> Any:
-            if name in self.broken and set(range(address, address + length)) & set(
-                self.broken[name][1]
-            ):
-                raise RuntimeError(f"System.AccessViolationException reading {name}")
-            data = self._domain(name)
-            return lua.table_from(list(data[address : address + length]))
+            return lua.table_from(self._read(address, length, name))
 
         def write(address: int, values: Any, name: str) -> None:
             data = bytes(values[i] for i in range(1, len(values) + 1))
@@ -177,6 +203,7 @@ class MockEmuHawk:
             if self.fail_frame is not None and self.game.frame == self.fail_frame:
                 raise RuntimeError("the core failed on this frame")
             self.game.step(tuple(name for name, down in self.pressed.items() if down))
+            self._drawn()
 
         def frameadvance() -> None:
             if self.paused:
@@ -189,6 +216,7 @@ class MockEmuHawk:
             if not self.paused and self.system != "NULL":  # unpaused, EmuHawk runs freely
                 self.free_frames += 1
                 self.game.step(tuple(name for name, down in self.pressed.items() if down))
+                self._drawn()
 
         def save() -> str:
             self.saved += 1
@@ -207,6 +235,7 @@ class MockEmuHawk:
 
         def reboot_core() -> None:
             self.game = PracticeGame(self.seed)
+            self._drawn()
 
         api: dict[str, dict[str, Callable[..., Any]]] = {
             "comm": {

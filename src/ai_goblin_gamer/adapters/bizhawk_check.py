@@ -127,16 +127,93 @@ def _buttons(adapter: EmulatorAdapter) -> str:
     return f"holding these changed memory within 30 frames: {', '.join(moved)}"
 
 
+NAMED = 8  # addresses named per domain; the rest are counted
+
+
+def differing(first: dict[str, bytes], second: dict[str, bytes]) -> str:
+    """Which bytes differ, by domain: "RAM: 3 bytes (0x0010, 0x0011, 0x0400)"."""
+    parts = []
+    for name in sorted(set(first) | set(second)):
+        a, b = first.get(name, b""), second.get(name, b"")
+        places = [i for i in range(max(len(a), len(b))) if a[i : i + 1] != b[i : i + 1]]
+        if places:
+            shown = ", ".join(f"0x{i:04X}" for i in places[:NAMED])
+            more = f", and {len(places) - NAMED} more" if len(places) > NAMED else ""
+            parts.append(
+                f"{name}: {len(places)} byte{'s' if len(places) > 1 else ''} ({shown}{more})"
+            )
+    return "; ".join(parts)
+
+
 def _states(adapter: EmulatorAdapter) -> str:
     handle = adapter.save_state()
-    frame, memory = adapter.current_frame(), _memory(adapter)
-    adapter.advance_frames(60)
-    for _ in range(2):
-        adapter.load_state(handle)
-        if adapter.current_frame() != frame or _memory(adapter) != memory:
-            raise AssertionError("loading the state did not bring back the same frame and memory")
+    try:
+        frame, memory = adapter.current_frame(), _memory(adapter)
+        adapter.advance_frames(60)
+        for _ in range(2):
+            adapter.load_state(handle)
+            now, loaded = adapter.current_frame(), _memory(adapter)
+            if now != frame:
+                raise AssertionError(
+                    f"loading the state put the game at frame {now.number}, not {frame.number}"
+                )
+            if loaded != memory:
+                raise AssertionError(
+                    "loading the state did not bring back the same memory: "
+                    + differing(memory, loaded)
+                )
+    finally:
+        adapter.release_state(handle)
     return (
         "saving, playing 60 frames and loading twice restored the frame and all changeable memory"
+    )
+
+
+REPLAY_FRAMES = 30
+REPLAYS = 3
+
+
+def _replays(adapter: EmulatorAdapter) -> str:
+    """Nothing pressed, played again and again from one state: does everything repeat?"""
+    screens = adapter.capabilities.supports(Capability.SCREEN)
+    first = _memory(adapter)
+    again = _memory(adapter)  # no frame between: only reading happened
+    start = adapter.save_state()
+    loaded_pictures, ends = [], []
+    try:
+        for _ in range(REPLAYS):
+            adapter.load_state(start)
+            loaded_pictures.append(adapter.screen() if screens else None)
+            adapter.set_buttons([])
+            adapter.advance_frames(REPLAY_FRAMES)
+            ends.append((_memory(adapter), adapter.screen() if screens else None))
+        adapter.load_state(start)  # the game is left where it was
+    finally:
+        adapter.release_state(start)
+    problems = []
+    read = differing(first, again)
+    if read:
+        problems.append("these bytes changed just from being read: " + read)
+    replayed = "; ".join(filter(None, (differing(ends[0][0], m) for m, _ in ends[1:])))
+    if replayed:
+        problems.append(f"after {REPLAY_FRAMES} frames, replays differed in " + replayed)
+    same_end = all(picture == ends[0][1] for _, picture in ends)
+    if not same_end:
+        problems.append(f"the picture after {REPLAY_FRAMES} frames differed between replays")
+    note = ""
+    if screens:
+        same_loaded = all(p == loaded_pictures[0] for p in loaded_pictures)
+        note = "; the picture right after loading the state was " + (
+            "the same each time"
+            if same_loaded
+            else "not the same each time (EmuHawk shows the last frame it drew until it draws "
+            "another)"
+        )
+    if problems:
+        raise AssertionError("; ".join(problems) + note)
+    return (
+        f"{REPLAYS} replays of {REPLAY_FRAMES} frames with nothing pressed from one state gave "
+        f"the same memory{' and picture' if screens else ''}, and reading changed nothing" + note
     )
 
 
@@ -219,6 +296,7 @@ CHECKS: tuple[tuple[str, Callable[[EmulatorAdapter], str]], ...] = (
     ("exact frame advance [T-116]", _advance),
     ("held buttons act [T-112]", _buttons),
     ("save and load restore [T-115]", _states),
+    ("replays repeat [T-623b]", _replays),
     ("dropping states [T-510a]", _release),
     ("speed [T-116]", _speed),
     ("screen capture [T-114]", _screen),
@@ -236,12 +314,13 @@ def run_checks(adapter: EmulatorAdapter, say: Callable[[str], None]) -> list[Che
         if name.startswith("power-on") and not adapter.capabilities.supports(Capability.POWER_ON):
             result = CheckResult(name, "FAIL", "the adapter doesn't report power-on")
         else:
+            began = time.monotonic()
             try:
                 detail = check(adapter)
                 outcome = LOOK if name.startswith(("screen", "held buttons")) else "PASS"
-                result = CheckResult(name, outcome, detail)
             except (AssertionError, GoblinError) as exc:
-                result = CheckResult(name, "FAIL", str(exc) or traceback.format_exc(limit=1))
+                detail, outcome = str(exc) or traceback.format_exc(limit=1), "FAIL"
+            result = CheckResult(name, outcome, f"{detail} ({time.monotonic() - began:.1f} s)")
         results.append(result)
         say(result.line())
     return results

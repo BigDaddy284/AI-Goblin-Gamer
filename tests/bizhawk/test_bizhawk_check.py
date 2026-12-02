@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
+import re
 import threading
 import time
 from pathlib import Path
 
+import pytest
 from fake_bridge import Behaviour, FakeBridge
 from mock_emuhawk import MockEmuHawk
 
+from ai_goblin_gamer.adapters import bizhawk_check
+from ai_goblin_gamer.adapters.base import StateHandle
 from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
-from ai_goblin_gamer.adapters.bizhawk_check import LOOK, run_checks, wait_for_loss
+from ai_goblin_gamer.adapters.bizhawk_check import (
+    LOOK,
+    CheckResult,
+    differing,
+    run_checks,
+    wait_for_loss,
+)
 from ai_goblin_gamer.cli import check_bizhawk, main
+from ai_goblin_gamer.core import Button, Frame
 
 
 def test_every_check_passes_against_the_mock() -> None:
@@ -22,7 +34,7 @@ def test_every_check_passes_against_the_mock() -> None:
         lines: list[str] = []
         results = run_checks(adapter, lines.append)
         assert [r.outcome for r in results if r.outcome not in ("PASS", LOOK)] == []
-        assert len(lines) == len(results) == 11
+        assert len(lines) == len(results) == 12  # T-623b added the replay check
         assert "power-on" in lines[-1]
         assert any("dropping states" in line and "PASS" in line for line in lines)
         assert len(emuhawk.states) < 10  # the 200 short-lived states were all dropped
@@ -115,7 +127,7 @@ def test_command_line_check_writes_a_report(tmp_path: Path) -> None:
             emuhawk.stop()
     text = report.read_text(encoding="utf-8")
     assert code == 0, text
-    assert "Done: 12 of 12 checks without a failure." in text
+    assert "Done: 13 of 13 checks without a failure." in text
     assert "[FAIL]" not in text
 
 
@@ -277,3 +289,186 @@ def test_left_out_domains_are_forgotten_between_runs() -> None:
         adapter.close()
         emuhawk.stop()
     assert emuhawk.errors == []
+
+
+# --- what doesn't repeat (T-623b) -----------------------------------------------------------
+
+
+def checked(**options: object) -> tuple[dict[str, CheckResult], list[str], MockEmuHawk]:
+    """Every check against a mock EmuHawk with ``options``."""
+    adapter = CountingAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening(), **options).start()  # type: ignore[arg-type]
+    try:
+        adapter.connect()
+        lines: list[str] = []
+        results = run_checks(adapter, lines.append)
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+    return {r.name: r for r in results}, lines, emuhawk
+
+
+REPLAY = "replays repeat [T-623b]"
+STATES = "save and load restore [T-115]"
+
+
+def test_on_a_repeatable_emulator_replays_repeat() -> None:
+    results, lines, _ = checked()
+    assert results[REPLAY].outcome == "PASS"
+    assert results[REPLAY].detail.startswith(
+        "3 replays of 30 frames with nothing pressed from one state gave the same memory and "
+        "picture, and reading changed nothing; the picture right after loading the state was "
+        "the same each time ("
+    )
+    # Every line but the first says how long its check took.
+    assert all(re.search(r" \(\d+\.\d s\)$", line) for line in lines[1:]), lines
+    assert not re.search(r" s\)$", lines[0])
+
+
+def test_bytes_that_change_when_read_are_named() -> None:
+    results, _, _ = checked(noisy={"RAM": range(0x10, 0x1A)})
+    replay = results[REPLAY]
+    assert replay.outcome == "FAIL"
+    assert replay.detail.startswith(
+        "these bytes changed just from being read: RAM: 10 bytes (0x0010, 0x0011, 0x0012, "
+        "0x0013, 0x0014, 0x0015, 0x0016, 0x0017, and 2 more); after 30 frames, replays "
+        "differed in RAM: 10 bytes ("
+    )
+    states = results[STATES]
+    assert states.outcome == "FAIL"
+    assert states.detail.startswith(
+        "loading the state did not bring back the same memory: RAM: 10 bytes (0x0010, "
+    )
+    failed = sorted(name for name, r in results.items() if r.outcome == "FAIL")
+    assert REPLAY in failed
+    assert STATES in failed
+
+
+def test_one_noisy_byte_is_named_alone() -> None:
+    results, _, _ = checked(noisy={"RAM": range(0x40, 0x41)})
+    assert "RAM: 1 byte (0x0040)" in results[REPLAY].detail
+
+
+def test_a_picture_not_redrawn_on_loading_is_reported_not_failed() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening(), stale_screen=True).start()
+    try:
+        adapter.connect()
+        adapter.advance_frames(5)
+        # What EmuHawk last drew isn't this moment's picture (as after loading a state); only
+        # drawing a frame shows the game again.
+        emuhawk.shown = bytes(len(emuhawk.shown))
+        detail = bizhawk_check._replays(adapter)
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert "gave the same memory and picture" in detail
+    assert detail.endswith(
+        "; the picture right after loading the state was not the same each time (EmuHawk "
+        "shows the last frame it drew until it draws another)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "text"),
+    [
+        ({"RAM": b"\x00\x01"}, {"RAM": b"\x00\x01"}, ""),
+        ({"RAM": b"\x00\x01"}, {"RAM": b"\x00\x02"}, "RAM: 1 byte (0x0001)"),
+        (
+            {"B": b"\x00", "A": b"\x01\x02"},
+            {"B": b"\x01", "A": b"\x00\x00"},
+            "A: 2 bytes (0x0000, 0x0001); B: 1 byte (0x0000)",
+        ),
+        ({"RAM": b"\x00"}, {"RAM": b"\x00\x00"}, "RAM: 1 byte (0x0001)"),
+        ({"RAM": b"\x00"}, {}, "RAM: 1 byte (0x0000)"),
+        (
+            {"RAM": bytes(20)},
+            {"RAM": bytes([1] * 20)},
+            "RAM: 20 bytes (0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, "
+            "and 12 more)",
+        ),
+    ],
+)
+def test_differing(first: dict[str, bytes], second: dict[str, bytes], text: str) -> None:
+    assert differing(first, second) == text
+
+
+@pytest.mark.parametrize("noisy", [{}, {"RAM": range(0x10, 0x12)}])
+def test_the_replay_check_leaves_the_game_where_it_was(noisy: dict[str, range]) -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening(), noisy=noisy).start()
+    try:
+        adapter.connect()
+        adapter.advance_frames(7)
+        states = dict(emuhawk.states)
+        ram = bytes(emuhawk.game.ram)
+        with contextlib.suppress(AssertionError):
+            bizhawk_check._replays(adapter)
+        assert adapter.current_frame().number == 7
+        assert bytes(emuhawk.game.ram) == ram
+        assert emuhawk.states == states  # its state was let go, pass or fail
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+
+
+def test_a_picture_that_differs_after_the_same_frames_fails() -> None:
+    results, _, _ = checked(screen_noise=True)
+    replay = results[REPLAY]
+    assert replay.outcome == "FAIL"
+    assert replay.detail.startswith(
+        "the picture after 30 frames differed between replays; the picture right after loading "
+        "the state was not the same each time"
+    )
+
+
+def test_replays_are_played_with_nothing_pressed() -> None:
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
+    emuhawk = MockEmuHawk(adapter.start_listening()).start()
+    try:
+        adapter.connect()
+        adapter.set_buttons([Button("Right")])  # held before the check
+        bizhawk_check._replays(adapter)
+        assert not any(emuhawk.pressed.values())
+    finally:
+        adapter.close()
+        emuhawk.stop()
+
+
+class WrongFrameAfterLoad(BizHawkAdapter):
+    """Reports one frame more than the truth once a state has been loaded."""
+
+    loaded = False
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        super()._do_load_state(handle)
+        self.loaded = True
+
+    def _do_current_frame(self) -> Frame:
+        frame = super()._do_current_frame()
+        return frame.advance(1) if self.loaded else frame
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+def test_the_save_and_load_check_names_the_frame_and_lets_go(wrong: bool) -> None:
+    adapter = (WrongFrameAfterLoad if wrong else BizHawkAdapter)(
+        port=0, accept_timeout=5, reply_timeout=2
+    )
+    emuhawk = MockEmuHawk(adapter.start_listening()).start()
+    try:
+        adapter.connect()
+        adapter.advance_frames(4)
+        states = dict(emuhawk.states)
+        if wrong:
+            with pytest.raises(
+                AssertionError, match=r"^loading the state put the game at frame 5, not 4$"
+            ):
+                bizhawk_check._states(adapter)
+        else:
+            bizhawk_check._states(adapter)
+        assert emuhawk.states == states  # its state was let go, pass or fail
+    finally:
+        adapter.close()
+        emuhawk.stop()

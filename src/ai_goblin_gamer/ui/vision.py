@@ -10,6 +10,7 @@ import math
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
@@ -24,6 +25,9 @@ from ai_goblin_gamer.understanding import (
 )
 from ai_goblin_gamer.understanding.countdowns import COUNTDOWN
 from ai_goblin_gamer.understanding.places import first_details, usable
+
+if TYPE_CHECKING:
+    from ai_goblin_gamer.ui.memory_grid import Grid
 
 MOST_READOUTS = 6  # small readouts along the screen's edge, not a wall of numbers
 NOMINAL_FPS = 60  # real time: the frames a second most retro systems show (A-020)
@@ -59,10 +63,12 @@ class Readout:
 @dataclass(frozen=True, slots=True)
 class Vision:
     """What the lab sees at one moment: each readout's value (None: it couldn't be read),
-    and how many times faster than real time it plays (None: not measured yet)."""
+    how many times faster than real time it plays (None: not measured yet), and the page of
+    memory holding the named values (None: the emulator can't read memory)."""
 
     values: tuple[tuple[Readout, int | None], ...] = ()
     speed: float | None = None
+    memory: Grid | None = None  # the page of memory holding the named values (T-611)
 
     def texts(self) -> tuple[str, ...]:
         """ "health: 3", one a readout; "health: can't read" when it couldn't be."""

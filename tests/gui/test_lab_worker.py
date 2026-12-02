@@ -286,6 +286,12 @@ def test_what_the_lab_sees_is_sent_before_each_screen(qapp: QApplication) -> Non
     values = [tuple(value for _, value in v.values) for v in heard.visions[3:]]
     assert values == held[3:]
     assert heard.visions[0].speed is None  # nothing to measure against yet
+    grids = [v.memory for v in heard.visions]  # the page of memory with each update (T-611)
+    assert all(g is not None and g.data is not None for g in grids)
+    assert [g.named for g in grids[:3] if g is not None] == [(), (), ()]
+    assert all(g is not None and [n.name for n in g.named] == names[0] for g in grids[3:])
+    seen = [tuple(g.data[a] for a in (HEALTH, LIVES, LEVEL)) for g in grids if g and g.data]
+    assert seen == held
     speeds = [v.speed for v in heard.visions[1:]]
     assert speeds == pytest.approx([1000 / NOMINAL_FPS] * 5)  # a frame a millisecond
     assert heard.visions[-1].badge == f"{round(1000 / NOMINAL_FPS)}x speed"

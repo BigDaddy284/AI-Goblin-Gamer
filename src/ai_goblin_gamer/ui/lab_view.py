@@ -4,7 +4,8 @@
 lab worker (A-019): it connects, maps the game, makes and tests a cheat, turns every cheat
 off, attempts a challenge from a clean start, shows the verdict and replays the pass. Every
 frame it plays shows on the Game tab's screen, with the values it has named read out live and a
-speed badge (AI vision, DESIGN.md §6.1), and each step appears as it is done. What it
+speed badge (AI vision, DESIGN.md §6.1), and each step appears as it is done beside the page of
+the game's memory that holds the values it has named. What it
 learned is handed to the window when it ends.
 """
 
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Qt, Slot
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -20,12 +21,13 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.core import Capability, InvalidValueError
 from ai_goblin_gamer.player.demonstration import (
     TITLES,
     Demonstration,
@@ -35,6 +37,7 @@ from ai_goblin_gamer.player.demonstration import (
 )
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, STOP
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
+from ai_goblin_gamer.ui.memory_grid_view import MemoryGridView
 from ai_goblin_gamer.ui.vision import Vision
 from ai_goblin_gamer.ui.vision_view import show_vision
 
@@ -113,6 +116,7 @@ class LabView(QWidget):
         self.steps.setObjectName("labSteps")
         self.steps.setWordWrap(True)
         self.screen_label = screen if screen is not None else QLabel()
+        self.memory = MemoryGridView()  # the game's memory, the named values picked out
 
         buttons = QHBoxLayout()
         buttons.addWidget(self.start_button)
@@ -123,7 +127,13 @@ class LabView(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(self.status_label)
         layout.addWidget(self.frames_label)
-        layout.addWidget(self.steps, stretch=1)
+        side = QSplitter(Qt.Orientation.Horizontal)
+        side.setObjectName("labSide")
+        side.addWidget(self.steps)
+        side.addWidget(self.memory)
+        side.setStretchFactor(0, 3)
+        side.setStretchFactor(1, 2)
+        layout.addWidget(side, stretch=1)
         if screen is None:
             layout.addWidget(self.screen_label)
 
@@ -159,6 +169,10 @@ class LabView(QWidget):
         self.frames = 0
         self.vision = None
         self.steps.clear()
+        if adapter.capabilities.supports(Capability.READ_MEMORY):
+            self.memory.clear()
+        else:
+            self.memory.show_unreadable()
         self.frames_label.setText("")
         self.status_label.setText(WORKING_TEXT)
         self.stop_button.setEnabled(True)
@@ -202,6 +216,8 @@ class LabView(QWidget):
     def _on_vision(self, vision: object) -> None:
         if isinstance(vision, Vision):
             self.vision = vision
+            if vision.memory is not None:
+                self.memory.show_grid(vision.memory)
 
     @Slot(str)
     def _on_step(self, text: str) -> None:

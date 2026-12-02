@@ -4,8 +4,8 @@ A job is a function ``work(watch, say)`` that plays on the emulator and returns 
 While it runs, the window leaves the emulator alone. The worker tells the window what the job
 sees through a ``LabJob``'s signals, queued to the window's thread: frames (at most every
 ``update_ms`` milliseconds, with the screen when the emulator can capture it, and what the lab
-sees: the values it has named and its speed), lines, then the result, "stopped" or the error.
-Stop is honoured at the job's next real frame.
+sees: the values it has named, its speed and the page of memory they are on), lines, then the
+result, "stopped" or the error. Stop is honoured at the job's next real frame.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.ui.memory_grid import MemoryWatch
 from ai_goblin_gamer.ui.vision import Readout, SpeedGauge, Vision, read_values, readouts
 from ai_goblin_gamer.understanding import Notebook
 
@@ -56,6 +57,7 @@ class Watch:
         self._last = float("-inf")
         self._readouts: tuple[Readout, ...] = ()
         self._gauge = SpeedGauge()
+        self._memory = MemoryWatch(adapter)
 
     @property
     def readouts(self) -> tuple[Readout, ...]:
@@ -80,7 +82,8 @@ class Watch:
             self._last = now
             image = self._adapter.screen() if self._screen else None
             values = read_values(self._adapter, self._readouts) if self._readouts else ()
-            self._job.vision.emit(Vision(values, self._gauge.note(self.watched, now)))
+            speed = self._gauge.note(self.watched, now)
+            self._job.vision.emit(Vision(values, speed, self._memory.look(self._readouts)))
             self._job.frame.emit(self.watched, number, image)
 
 

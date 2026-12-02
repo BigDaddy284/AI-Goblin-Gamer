@@ -86,6 +86,15 @@ class Seen(QObject):
         assert {"health", "lives"} <= {r.name for r, _ in last.values}
         assert all(value is not None for _, value in last.values)
         assert any(v.badge for _, v in self.visions)  # far faster than real time
+        grids = [(steps, v.memory) for steps, v in self.visions if v.memory is not None]
+        assert len(grids) == len(self.visions)  # the page of memory with every update (T-611)
+        assert all(not g.named for steps, g in grids if steps < 2)
+        assert any(g.named for steps, g in grids if steps >= 2)
+        shown = self.view.memory
+        assert shown.showing_grid
+        assert shown.grid is not None
+        assert shown.legend_texts() == tuple(f"{n.name}: {n.place}" for n in shown.grid.named)
+        assert {n.name for n in shown.grid.named} <= {r.name for r, _ in last.values}
 
 
 @pytest.fixture

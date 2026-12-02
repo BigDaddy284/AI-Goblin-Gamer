@@ -1,0 +1,190 @@
+"""The game's memory on screen (DESIGN.md §6.1): one page in hex, the named values coloured.
+
+Sixteen bytes to a row with each row's address; the values the lab has named are coloured and
+listed in a legend by plain name and place; the bytes that changed since the last look are bold.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.ui.memory_grid import ROW_BYTES, Grid
+
+NAMED_COLOURS = ("#e53935", "#1e88e5", "#43a047", "#fb8c00", "#8e24aa", "#00897b")
+NAMED_TEXT = QColor("#ffffff")
+CHANGED_BACK = QColor("#fff59d")
+UNREAD = "--"
+TITLE = "The game's memory"
+NOTHING_YET = "No memory looked at yet."
+CANT_READ_PAGE = "This page of memory couldn't be read just now."
+NO_MEMORY = "This emulator can't read memory, so there is no memory to show."
+
+
+def named_colour(index: int) -> QColor:
+    """The colour of the ``index``-th named value on the page."""
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise InvalidValueError(f"index must be a whole number >= 0, got {index!r}")
+    return QColor(NAMED_COLOURS[index % len(NAMED_COLOURS)])
+
+
+class MemoryGridView(QWidget):
+    """One page of the game's memory, kept up to date with ``show_grid``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.grid: Grid | None = None
+        self.title = QLabel(TITLE)
+        self.title.setObjectName("memoryTitle")
+        self.note = QLabel(NOTHING_YET)
+        self.note.setObjectName("memoryNote")
+        self.note.setWordWrap(True)
+        self.table = QTableWidget(0, ROW_BYTES)
+        self.table.setObjectName("memoryGrid")
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.setHorizontalHeaderLabels([f"{c:X}" for c in range(ROW_BYTES)])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setMinimumSectionSize(1)
+        self.table.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        self.table.setFont(fixed)
+        self.legend = QListWidget()
+        self.legend.setObjectName("memoryLegend")
+        self.legend.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.legend.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.note)
+        self.stack.addWidget(self.table)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.title)
+        layout.addWidget(self.stack, stretch=3)
+        layout.addWidget(self.legend, stretch=1)
+
+    # --- what to show -------------------------------------------------------------------------
+
+    def clear(self) -> None:
+        """Nothing looked at yet."""
+        self._say(NOTHING_YET)
+
+    def show_unreadable(self) -> None:
+        """The emulator can't read memory."""
+        self._say(NO_MEMORY)
+
+    def _say(self, text: str) -> None:
+        self.grid = None
+        self.note.setText(text)
+        self.stack.setCurrentWidget(self.note)
+        self.legend.clear()
+        self.table.setRowCount(0)
+
+    def show_grid(self, grid: Grid) -> None:
+        """Show one look at the page."""
+        if not isinstance(grid, Grid):
+            raise InvalidValueError(f"expected a Grid, got {grid!r}")
+        self.grid = grid
+        page = grid.page
+        self.title.setText(f"{TITLE}: {page.region} 0x{page.start:04X}-0x{page.end - 1:04X}")
+        rows = (page.size + ROW_BYTES - 1) // ROW_BYTES
+        if self.table.rowCount() != rows:
+            self.table.setRowCount(rows)
+        self.table.setVerticalHeaderLabels(
+            [f"0x{page.start + r * ROW_BYTES:04X}" for r in range(rows)]
+        )
+        colour_at = self._colours(grid)
+        bold = QFont(self.table.font())
+        bold.setBold(True)
+        for offset in range(rows * ROW_BYTES):
+            self._cell(grid, offset, colour_at.get(offset), bold)
+        self.stack.setCurrentWidget(self.table)
+        self._legend(grid)
+
+    def _colours(self, grid: Grid) -> dict[int, QColor]:
+        colour_at: dict[int, QColor] = {}
+        for index, named in enumerate(grid.named):
+            for offset in range(named.offset, named.offset + named.size):
+                colour_at.setdefault(offset, named_colour(index))
+        return colour_at
+
+    def _cell(self, grid: Grid, offset: int, colour: QColor | None, bold: QFont) -> None:
+        row, column = divmod(offset, ROW_BYTES)
+        item = self.table.item(row, column)
+        if item is None:
+            item = QTableWidgetItem()
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.table.setItem(row, column, item)
+        on_page = offset < grid.page.size
+        if not on_page:
+            item.setText("")
+        elif grid.data is None:
+            item.setText(UNREAD)
+        else:
+            item.setText(f"{grid.data[offset]:02X}")
+        changed = offset in grid.changed
+        item.setFont(bold if changed else self.table.font())
+        if colour is not None:
+            item.setBackground(QBrush(colour))
+            item.setForeground(QBrush(NAMED_TEXT))
+        else:
+            item.setBackground(QBrush(CHANGED_BACK) if changed else QBrush())
+            item.setForeground(QBrush())
+
+    def _legend(self, grid: Grid) -> None:
+        self.legend.clear()
+        if grid.data is None:
+            self.legend.addItem(CANT_READ_PAGE)
+        for index, named in enumerate(grid.named):
+            item = QListWidgetItem(f"{named.name}: {named.place}")
+            item.setBackground(QBrush(named_colour(index)))
+            item.setForeground(QBrush(NAMED_TEXT))
+            self.legend.addItem(item)
+
+    # --- reading back (tests and recordings) --------------------------------------------------
+
+    def cell_text(self, offset: int) -> str:
+        item = self.table.item(*divmod(offset, ROW_BYTES))
+        return "" if item is None else item.text()
+
+    def cell_colour(self, offset: int) -> QColor | None:
+        """The named value's colour at ``offset``; None for a byte no value names."""
+        item = self.table.item(*divmod(offset, ROW_BYTES))
+        if item is None or item.background().style() == Qt.BrushStyle.NoBrush:
+            return None
+        colour = item.background().color()
+        return None if colour == CHANGED_BACK else colour
+
+    def is_marked_changed(self, offset: int) -> bool:
+        item = self.table.item(*divmod(offset, ROW_BYTES))
+        return item is not None and item.font().bold()
+
+    def row_labels(self) -> tuple[str, ...]:
+        out = []
+        for r in range(self.table.rowCount()):
+            header = self.table.verticalHeaderItem(r)
+            out.append("" if header is None else header.text())
+        return tuple(out)
+
+    def legend_texts(self) -> tuple[str, ...]:
+        return tuple(
+            item.text() for i in range(self.legend.count()) if (item := self.legend.item(i))
+        )
+
+    @property
+    def showing_grid(self) -> bool:
+        return self.stack.currentWidget() is self.table

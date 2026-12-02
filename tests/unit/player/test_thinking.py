@@ -42,6 +42,7 @@ from ai_goblin_gamer.player import (
     Plan,
     Scorer,
     WroteWhileThinkingError,
+    imagining,
     think_ahead,
     watching_thoughts,
 )
@@ -370,6 +371,68 @@ def test_watching_changes_nothing_in_a_counted_run() -> None:
         return run.inputs, thinker.thoughts
 
     assert run_it(True) == run_it(False)
+
+
+# --- imagined frames and real ones (T-616a) ------------------------------------------------
+
+
+def test_every_imagined_frame_is_told_apart_from_the_real_run() -> None:
+    game = connected()
+    frames: list[tuple[bool, int]] = []
+    game.watch_frames(lambda _frame, count: frames.append((imagining(), count)))
+    futures: list[int] = []
+    challenge = Challenge("finish unhurt", Finish.LEVEL, (Rule(RuleKind.NO_DAMAGE),))
+    thinker = Thinker(game)
+    with watching_thoughts(lambda plan: futures.append(plan.futures)):
+        assert not imagining()
+        run = play_counted_run(
+            game, CheatEngine(game), lab_notebook(), challenge, thinker, max_frames=200
+        )
+    game.watch_frames(None)
+    assert run.passed
+    imagined = sum(count for flag, count in frames if flag)
+    real = sum(count for flag, count in frames if not flag)
+    assert imagined == 5 * sum(futures)  # every option is five frames
+    assert real == len(run.inputs)  # and every frame of the run itself is real
+    assert not imagining()
+
+
+def test_imagining_inside_the_search_only_and_on_its_own_thread() -> None:
+    game = connected()
+    inside: list[bool] = []
+    elsewhere: list[bool] = []
+
+    def evaluate(records: Sequence[FrameRecord]) -> float | None:
+        inside.append(imagining())
+        if not elsewhere:
+            thread = threading.Thread(target=lambda: elsewhere.append(imagining()))
+            thread.start()
+            thread.join()
+        return SCORER(records)
+
+    think_ahead(game, [RUN, DUCK], evaluate)
+    assert inside
+    assert all(inside)
+    assert elsewhere == [False]  # another thread isn't imagining
+    assert not imagining()
+
+    def broken(_records: Sequence[FrameRecord]) -> float | None:
+        raise RuntimeError("bad evaluation")
+
+    with pytest.raises(RuntimeError):
+        think_ahead(game, [RUN], broken)
+    assert not imagining()  # an error ends it too
+
+    def nested(records: Sequence[FrameRecord]) -> float | None:
+        think_ahead(game, [RUN], SCORER)  # thinking inside thinking
+        inside.append(imagining())
+        return SCORER(records)
+
+    inside.clear()
+    think_ahead(game, [RUN], nested)
+    assert inside
+    assert all(inside)  # still imagining once the inner one ends
+    assert not imagining()
 
 
 # --- in a counted run ---------------------------------------------------------------------

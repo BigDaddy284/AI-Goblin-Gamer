@@ -96,6 +96,21 @@ def watching_thoughts(listener: Listener) -> Iterator[None]:
         stack.pop()
 
 
+def imagining() -> bool:
+    """True while ``think_ahead`` on this thread is playing imagined futures: a frame played
+    now is not part of the real timeline."""
+    return getattr(_watchers, "imagining", 0) > 0
+
+
+@contextlib.contextmanager
+def _imagining() -> Iterator[None]:
+    _watchers.imagining = getattr(_watchers, "imagining", 0) + 1
+    try:
+        yield
+    finally:
+        _watchers.imagining -= 1
+
+
 def _tell(plan: Plan) -> Plan:
     stack: list[Listener] = getattr(_watchers, "stack", [])
     if stack:
@@ -213,15 +228,16 @@ def think_ahead(
         caps.require(needed)
     regions = [r.name for r in caps.regions if r.writable] or [r.name for r in caps.regions]
     writes = len(adapter.write_log)
-    here = adapter.save_state()
-    now = Recorder(adapter, regions, screen=False).start()
-    search = _Search(adapter, regions, options, evaluate, beam)
-    try:
-        best = search.run(_Node((), [now], 0.0, here), depth)
-    finally:
-        adapter.load_state(here)
-        for state in (*search.made, here):
-            adapter.release_state(state)
+    with _imagining():  # from the first save until the game is put back
+        here = adapter.save_state()
+        now = Recorder(adapter, regions, screen=False).start()
+        search = _Search(adapter, regions, options, evaluate, beam)
+        try:
+            best = search.run(_Node((), [now], 0.0, here), depth)
+        finally:
+            adapter.load_state(here)
+            for state in (*search.made, here):
+                adapter.release_state(state)
     futures, tried = search.futures, tuple(search.tried)
     if len(adapter.write_log) != writes:
         raise WroteWhileThinkingError(

@@ -19,7 +19,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
-from ai_goblin_gamer.player import Plan
+from ai_goblin_gamer.player import Plan, imagining
 from ai_goblin_gamer.ui.cards import CardMaker
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.memory_grid import MemoryWatch
@@ -113,7 +113,9 @@ class Watch:
     def _seen(self, number: int, count: int) -> None:
         if self._stop.is_set():
             raise LabStoppedError("stopped")
-        self.watched += count
+        self.watched += count  # every frame the lab plays, imagined ones too
+        if imagining():
+            return  # the screen shows the real game, never a future the lab is imagining
         now = self._clock()
         if now - self._last >= self._every:
             self._last = now

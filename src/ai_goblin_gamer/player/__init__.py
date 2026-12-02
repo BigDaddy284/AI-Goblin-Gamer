@@ -25,6 +25,7 @@ from ai_goblin_gamer.player.thinking import (
     Plan,
     Scorer,
     WroteWhileThinkingError,
+    imagining,
     think_ahead,
     watching_thoughts,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "attempt",
     "explore_inputs",
     "explorer_for",
+    "imagining",
     "moves",
     "replay_with_cheat",
     "think_ahead",

@@ -6,6 +6,7 @@ import contextlib
 import functools
 import itertools
 import threading
+from collections.abc import Sequence
 
 import pytest
 from PySide6.QtCore import QObject, Slot
@@ -17,6 +18,8 @@ from scroller_game import (
     LEVEL,
     LIVES,
     NO_DAMAGE,
+    POS_LO,
+    RIGHT,
     Scroller,
     connected,
     finding,
@@ -28,7 +31,8 @@ from scroller_game import (
 from ai_goblin_gamer.challenges import CountedRun, play_counted_run
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
-from ai_goblin_gamer.player import Future, Plan, PlayerAI
+from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.player import Future, Option, Plan, PlayerAI, think_ahead
 from ai_goblin_gamer.ui.cards import Card, CardKind
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
@@ -532,3 +536,60 @@ def test_a_thought_must_be_a_plan(qapp: QApplication) -> None:
     wait_until(qapp, lambda: bool(heard.ends))
     assert len(errors) == 1
     assert heard.thoughts == []
+
+
+def test_the_screen_shows_only_real_frames_while_the_lab_imagines(qapp: QApplication) -> None:
+    """T-616a: imagined futures are counted, but never sent to the window as the screen."""
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    run, wait = Option.hold("run", [RIGHT], 4), Option.hold("wait", [], 4)
+
+    def unhurt(records: Sequence[FrameRecord]) -> float | None:
+        ram = [r.memory["RAM"] for r in records]
+        return None if ram[-1][HEALTH] < ram[0][HEALTH] else float(ram[-1][POS_LO])
+
+    plans: list[Plan] = []
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            game.advance_frames(1)  # real
+            plans.append(think_ahead(game, [run, wait], unhurt))  # imagined
+            game.advance_frames(2)  # real
+        finally:
+            game.watch_frames(None)
+
+    job = LabJob()
+    heard = Heard(job, worker)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    imagined = 4 * plans[0].futures
+    sent = [w for w, n, _ in heard.frames if n >= 0]  # the screen updates (not the last word)
+    assert sent == [1, 1 + imagined + 2]  # the real frames only, the imagined ones counted
+    assert heard.frames[-1][0] == 3 + imagined
+
+
+def test_a_stop_reaches_the_lab_while_it_imagines(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    before: list[bytes] = []
+
+    def stopping(records: Sequence[FrameRecord]) -> float | None:
+        worker.stop()  # asked for while the lab is imagining
+        return 1.0
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            before.append(bytes(game.ram))
+            think_ahead(game, [Option.hold("run", [RIGHT], 4)], stopping)
+        finally:
+            game.watch_frames(None)
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["stopped"]
+    assert bytes(game.ram) == before[0]  # the game was put back as the stop came through

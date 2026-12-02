@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import itertools
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
@@ -30,6 +30,7 @@ from ai_goblin_gamer.challenges import (
     CountedRun,
     Outcome,
     RuleKind,
+    Watch,
     bonus_stages,
     hit_kind_place,
     known_values,
@@ -578,7 +579,7 @@ class AttemptReport:
         return next((r for r in self.runs if r.proven), None)
 
 
-def attempt(
+def attempt(  # noqa: PLR0913 - the attempt's parts, each a keyword after the first four
     adapter: EmulatorAdapter,
     engine: CheatEngine,
     notebook: Notebook,
@@ -588,26 +589,40 @@ def attempt(
     start: StateHandle | None = None,
     book: RuleBook | None = None,
     store: GameStore | None = None,
+    watch: Watch | None = None,
+    say: Callable[[str], object] | None = None,
 ) -> AttemptReport:
     """Attempt a challenge in counted runs, thinking harder after each failure.
 
     Stops at the first pass proven by replay, when a run can't be judged (more thought
     won't change that), or after ``settings.tries`` attempts. Every attempt is kept in
-    ``store``.
+    ``store``. ``watch(record)`` is told each real frame of every run and replay;
+    ``say(line)`` each attempt's line as soon as it is made. If ``watch`` raises, the attempt
+    stops there and the error goes to the caller: the unfinished run isn't judged or kept.
     """
     plan = AttemptSettings() if settings is None else settings
     if not isinstance(plan, AttemptSettings):
         raise InvalidValueError("settings must be AttemptSettings")
+    for told, what in ((watch, "watch"), (say, "say")):
+        if told is not None and not callable(told):
+            raise InvalidValueError(f"{what} must be a function")
     current = plan.player
     runs: list[CountedRun] = []
     lines: list[str] = []
     for number in range(1, plan.tries + 1):
         player = PlayerAI(adapter, notebook, challenge, settings=current, book=book)
         run = play_counted_run(
-            adapter, engine, notebook, challenge, player, start=start, max_frames=plan.max_frames
+            adapter,
+            engine,
+            notebook,
+            challenge,
+            player,
+            start=start,
+            max_frames=plan.max_frames,
+            watch=watch,
         )
         if run.passed:
-            run = prove_counted_run(adapter, engine, notebook, run)
+            run = prove_counted_run(adapter, engine, notebook, run, watch=watch)
         if store is not None:
             save_counted_run(store, run)
         runs.append(run)
@@ -622,6 +637,8 @@ def attempt(
         if player.stopped is not None:
             line += f"; the player stopped ({player.stopped})"
         lines.append(line)
+        if say is not None:
+            say(line)
         if run.proven or run.verdict.outcome is Outcome.CANT_BE_JUDGED:
             break
         current = current.deeper()

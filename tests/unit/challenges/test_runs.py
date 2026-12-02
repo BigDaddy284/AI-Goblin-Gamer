@@ -828,3 +828,51 @@ def test_the_proof_round_trips_and_a_stored_run_can_be_updated(tmp_path: Path) -
 
 def test_a_proof_without_a_verdict_is_allowed() -> None:
     assert ReplayProof(False, "never started").verdict is None
+
+
+# --- watching (T-605a) ------------------------------------------------------------------------
+
+
+class StopWatchingError(Exception):
+    pass
+
+
+def test_watching_a_run_and_its_replay_sees_each_recorded_frame() -> None:
+    game = connected()
+    seen: list[FrameRecord] = []
+    run = play(game, watch=seen.append)
+    assert run.passed
+    assert run.record is not None
+    assert seen == list(run.record.recording.records[1:])
+    replayed: list[FrameRecord] = []
+    proven = prove_counted_run(game, CheatEngine(game), lab_notebook(), run, watch=replayed.append)
+    assert proven.proven
+    assert [r.frame for r in replayed] == [r.frame for r in seen]
+    assert [r.inputs for r in replayed] == [r.inputs for r in seen]
+
+
+def test_a_watcher_that_raises_stops_the_run_with_nothing_held() -> None:
+    game = connected()
+
+    def stop(record: FrameRecord) -> None:
+        if record.frame.number == 10:
+            raise StopWatchingError
+
+    with pytest.raises(StopWatchingError):
+        play(game, watch=stop)
+    assert game.held == frozenset()
+    assert game.frame == 10
+    run = play(connected())
+    with pytest.raises(StopWatchingError):
+        prove_counted_run(game, CheatEngine(game), lab_notebook(), run, watch=stop)
+    assert game.held == frozenset()
+    assert len(game.write_log) == 0
+
+
+def test_a_watch_that_isnt_a_function_is_refused() -> None:
+    game = connected()
+    with pytest.raises(InvalidValueError):
+        play(game, watch="frames")
+    run = play(game)
+    with pytest.raises(InvalidValueError):
+        prove_counted_run(game, CheatEngine(game), lab_notebook(), run, watch=5)  # type: ignore[arg-type]

@@ -7,6 +7,7 @@ real timeline. The referee gives the verdict; any write during the run can never
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import Any
@@ -26,6 +27,7 @@ from ai_goblin_gamer.core import (
     Button,
     Capability,
     Frame,
+    GoblinError,
     InvalidValueError,
     StorageError,
 )
@@ -44,6 +46,7 @@ RUNS = "challenge run"
 
 # The lab's player: given the latest frame, the buttons to hold next, or None to stop.
 Player = Callable[[FrameRecord], Iterable[Button] | None]
+Watch = Callable[[FrameRecord], object]  # told each real frame of a run as it is recorded
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,12 +163,24 @@ class _Played:
     looked_ahead: list[Frame]
 
 
+def _check_watch(watch: Watch | None) -> None:
+    if watch is not None and not callable(watch):
+        raise InvalidValueError("watch must be a function that takes each recorded frame")
+
+
+def _release_buttons(adapter: EmulatorAdapter) -> None:
+    """Nothing left held when a run stops early (a watcher raised)."""
+    with contextlib.suppress(GoblinError):
+        adapter.set_buttons(frozenset())
+
+
 def _play(
     adapter: EmulatorAdapter,
     recorder: Recorder,
     player: Player,
     place: dict[str, Any] | None,
     max_frames: int,
+    watch: Watch | None = None,
 ) -> _Played:
     played = _Played(recorder.start(), [], [], [])
     first_progress = _progress(played.latest, place)
@@ -185,13 +200,15 @@ def _play(
             break  # the real timeline was broken: the run ends here
         played.latest = recorder.step(held)
         played.inputs.append(tuple(sorted(b.name for b in held)))
+        if watch is not None:
+            watch(played.latest)  # a real frame of the run, never an imagined one
         progress = _progress(played.latest, place)
         if first_progress is not None and progress is not None and progress > first_progress:
             break  # a level was finished
     return played
 
 
-def play_counted_run(
+def play_counted_run(  # noqa: PLR0913 - the run's parts, each a keyword after the first five
     adapter: EmulatorAdapter,
     engine: CheatEngine,
     notebook: Notebook,
@@ -201,12 +218,16 @@ def play_counted_run(
     start: StateHandle | None = None,
     max_frames: int = 36000,
     ending_frames: int = 900,
+    watch: Watch | None = None,
 ) -> CountedRun:
     """Play one counted run with the lab's player and judge it.
 
     ``start`` is None for power-on, or a save state whose history is a clean start.
+    ``watch(record)`` is told each real frame as it is recorded; if it raises, the run stops
+    there and the error goes to the caller (nothing is judged).
     """
     _check_arguments(adapter, notebook, challenge, player, max_frames)
+    _check_watch(watch)
     # Every cheat off and verified off before the first frame.
     cheats_off = engine.all_off()
     engine.verify_off(cheats_off)
@@ -215,7 +236,12 @@ def play_counted_run(
     clean_start = adapter.history.clean_start
     writes_before = len(adapter.write_log)
     recorder = _recorder(adapter)
-    played = _play(adapter, recorder, player, _level_place(notebook, challenge.finish), max_frames)
+    place = _level_place(notebook, challenge.finish)
+    try:
+        played = _play(adapter, recorder, player, place, max_frames, watch)
+    except BaseException:
+        _release_buttons(adapter)
+        raise
     record, verdict = _close(
         adapter,
         engine,
@@ -313,14 +339,17 @@ def prove_counted_run(
     run: CountedRun,
     *,
     ending_frames: int = 900,
+    watch: Watch | None = None,
 ) -> CountedRun:
     """Replay the run's inputs from the same clean start and judge again (DESIGN.md §3.5).
 
     No player, no save state loaded after the start, no memory written. Returns the run with
     its proof attached; the proof holds only if the replay reached exactly the same verdict.
+    ``watch(record)`` is told each replayed frame, as with a run.
     """
     if not isinstance(run, CountedRun):
         raise InvalidValueError(f"expected a CountedRun, got {run!r}")
+    _check_watch(watch)
     challenge = run.challenge
     _check_game(adapter, notebook, challenge)
     named = {b.name: b for b in adapter.capabilities.buttons}
@@ -347,8 +376,13 @@ def prove_counted_run(
     try:
         for step in run.inputs:
             latest = recorder.step(named[name] for name in step)
+            if watch is not None:
+                watch(latest)
     except AdapterError as exc:
         return replace(run, proof=ReplayProof(False, f"the replay was broken: {exc}"))
+    except BaseException:
+        _release_buttons(adapter)
+        raise
     # What the run did off the timeline is taken from the run, as with a fresh notebook.
     ran = _Ran(
         recorder,

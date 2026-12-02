@@ -401,3 +401,90 @@ def test_bad_player_arguments_refused() -> None:
 
 def test_player_settings_get_deeper() -> None:
     assert PlayerSettings(depth=2, beam=3).deeper() == PlayerSettings(depth=3, beam=4)
+
+
+# --- watching an attempt (T-605a) -----------------------------------------------------------
+
+
+class StopWatchingError(Exception):
+    pass
+
+
+def test_watching_sees_every_real_frame_and_each_line_as_it_is_made() -> None:
+    game = connected()
+    notebook = lab_notebook(game)
+    shallow = PlayerSettings(move_frames=4, depth=1, beam=1, pairs=False)
+    settings = AttemptSettings(player=shallow, tries=4, max_frames=900)
+    seen: list[int] = []
+    said: list[tuple[str, int]] = []
+    report = attempt(
+        game,
+        CheatEngine(game),
+        notebook,
+        NO_DAMAGE,
+        settings=settings,
+        watch=lambda record: seen.append(record.frame.number),
+        say=lambda line: said.append((line, len(seen))),
+    )
+    assert [line for line, _ in said] == list(report.lines)
+    # Each line came as soon as its attempt was done: after its run (and replay), not later.
+    expected = 0
+    for run, (_, frames_seen) in zip(report.runs, said, strict=True):
+        assert run.record is not None
+        recorded = [r.frame.number for r in run.record.recording.records[1:]]
+        assert seen[expected : expected + len(recorded)] == recorded  # the run, frame by frame
+        expected += len(recorded)
+        if run.passed:
+            replayed = seen[expected : expected + len(run.inputs)]
+            assert replayed == recorded  # the replay: the same frames again
+            expected += len(run.inputs)
+        assert frames_seen == expected
+    assert len(seen) == expected  # nothing imagined while thinking ahead was shown
+
+
+def test_watching_changes_nothing() -> None:
+    first = connected()
+    plain = attempt(first, CheatEngine(first), lab_notebook(first), NO_DAMAGE)
+    game = connected()
+    watched = attempt(
+        game, CheatEngine(game), lab_notebook(game), NO_DAMAGE, watch=lambda _: None, say=len
+    )
+    assert [r.verdict for r in watched.runs] == [r.verdict for r in plain.runs]
+    assert [r.inputs for r in watched.runs] == [r.inputs for r in plain.runs]
+    assert [r.proof for r in watched.runs] == [r.proof for r in plain.runs]
+
+
+def test_a_watcher_that_raises_stops_the_attempt(tmp_path: Path) -> None:
+    game = connected()
+    notebook = lab_notebook(game)
+    count = 0
+
+    def stop_soon(record: FrameRecord) -> None:
+        nonlocal count
+        count += 1
+        if count == 30:
+            raise StopWatchingError
+
+    said: list[str] = []
+    with GameStore(tmp_path, GAME) as store, pytest.raises(StopWatchingError):
+        attempt(
+            game,
+            CheatEngine(game),
+            notebook,
+            NO_DAMAGE,
+            store=store,
+            watch=stop_soon,
+            say=said.append,
+        )
+    with GameStore(tmp_path, GAME) as store:
+        assert load_counted_runs(store) == {}  # the unfinished run isn't kept
+    assert said == []
+    assert len(game.write_log) == 0
+    assert game.held == frozenset()  # no button left held
+
+
+@pytest.mark.parametrize("bad", [{"watch": "frames"}, {"say": 3}])
+def test_a_watcher_that_isnt_a_function_is_refused(bad: dict[str, object]) -> None:
+    game = connected()
+    with pytest.raises(InvalidValueError):
+        attempt(game, CheatEngine(game), lab_notebook(game), NO_DAMAGE, **bad)  # type: ignore[arg-type]

@@ -39,6 +39,8 @@ from ai_goblin_gamer.player.demonstration import (
 )
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, STOP
 from ai_goblin_gamer.ui.cards import Card
+from ai_goblin_gamer.ui.chart_view import ChartView
+from ai_goblin_gamer.ui.charts import Chart, charts
 from ai_goblin_gamer.ui.console_view import LabConsole
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.memory_grid_view import MemoryGridView
@@ -156,7 +158,7 @@ class LabView(QWidget):
             layout.addWidget(self.screen_label)
 
     def _panels(self) -> QSplitter:
-        """The steps over the console on the left; the rules over the memory on the right."""
+        """The steps, the console and the charts on the left; the rules, cards and memory right."""
         right = QWidget()
         column = QVBoxLayout(right)
         column.setContentsMargins(0, 0, 0, 0)
@@ -170,6 +172,7 @@ class LabView(QWidget):
         left.setObjectName("labLeft")
         left.addWidget(self.steps)
         left.addWidget(self.console)
+        left.addWidget(self.charts)
         side.addWidget(left)
         side.addWidget(right)
         side.setStretchFactor(0, 3)
@@ -201,6 +204,7 @@ class LabView(QWidget):
         self.cards = QListWidget()
         self.cards.setObjectName("labCards")
         self.cards.setWordWrap(True)
+        self.charts = ChartView()
         self.card: Card | None = None  # the newest card, and when it came
         self.card_at = 0.0
         self.timer = QTimer(self)
@@ -261,6 +265,7 @@ class LabView(QWidget):
         self.cards.clear()
         self.card = None
         self.card_banner.hide()
+        self.charts.clear()
         self.started_at, self.ended_at = self.clock(), None
         self.step_label.setText(step_label(0))
         self._show_rules(rule_lines(CHALLENGE, None))
@@ -278,6 +283,7 @@ class LabView(QWidget):
         running.frame.connect(self._on_frame)
         running.line.connect(self._on_step)
         running.rules.connect(self._on_rules)
+        running.charts.connect(self._on_charts)
         running.console.connect(self.console.add)
         running.card.connect(self._on_card)
         running.finished.connect(self._on_finished)
@@ -289,6 +295,7 @@ class LabView(QWidget):
             def look(notebook: Notebook) -> None:  # after each step, on the worker thread
                 watch.look(notebook)
                 running.rules.emit(rule_lines(CHALLENGE, notebook))
+                running.charts.emit(charts(notebook))
 
             adapter.watch_frames(watch.frames)  # every frame the lab plays, whatever plays it
             try:
@@ -355,6 +362,11 @@ class LabView(QWidget):
     def _on_rules(self, lines: object) -> None:
         if isinstance(lines, tuple) and all(isinstance(line, RuleLine) for line in lines):
             self._show_rules(lines)
+
+    @Slot(object)
+    def _on_charts(self, made: object) -> None:
+        if isinstance(made, tuple) and all(isinstance(c, Chart) for c in made):
+            self.charts.show_charts(made)
 
     @Slot(object)
     def _on_finished(self, result: object) -> None:

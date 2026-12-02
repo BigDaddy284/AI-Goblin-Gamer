@@ -30,6 +30,7 @@ from ai_goblin_gamer.player.demonstration import (
 )
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, PROVEN
+from ai_goblin_gamer.ui.charts import ESCAPE_TITLE, Chart, charts
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.lab_view import (
     NOT_YET_TICKED,
@@ -43,7 +44,7 @@ from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
 from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, MainWindow
 from ai_goblin_gamer.ui.session_view import RuleLine, summary
 from ai_goblin_gamer.ui.vision import Vision, readouts
-from ai_goblin_gamer.understanding import Finding, Notebook
+from ai_goblin_gamer.understanding import ESCAPES, Finding, Notebook
 from practice_adapter import PracticeAdapter
 
 pytestmark = pytest.mark.gui
@@ -85,9 +86,16 @@ class Seen(QObject):
         self.visions: list[tuple[int, Vision]] = []
         self.rules: list[tuple[RuleLine, ...]] = []
         self.console: list[tuple[int, str]] = []  # T-613a: with the steps shown when heard
+        self.charts: list[tuple[int, tuple[Chart, ...]]] = []  # T-614b: likewise
         view.running.vision.connect(self.vision)
         view.running.console.connect(self.logged)
         view.running.rules.connect(self.checklist)
+        view.running.charts.connect(self.charted)
+
+    @Slot(object)
+    def charted(self, made: object) -> None:
+        assert isinstance(made, tuple)
+        self.charts.append((len(self.view.step_texts()), made))
 
     @Slot(str)
     def logged(self, line: str) -> None:
@@ -170,6 +178,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     seen.check(result)
     session_and_console(view, seen, result)
     cards_shown(view)
+    charted(view, seen, result)
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)
@@ -218,6 +227,25 @@ def cards_shown(view: LabView) -> None:
     assert len(found) == len(discoveries)  # nothing discovered twice
     assert len(titles) == len(decisions) + len(discoveries)
     assert view.card_banner.text() == titles[-1]
+
+
+def charted(view: LabView, seen: Seen, result: Demonstration) -> None:
+    """T-614b: the escape and damage charts, a bar per action, from step 2 on."""
+    assert result.notebook is not None
+    assert view.charts.charts == charts(result.notebook)
+    titles = [c.title for c in view.charts.charts]
+    assert titles[0] == ESCAPE_TITLE
+    assert titles[1].endswith("each move loses on average")
+    escaping = {
+        f.subject.removeprefix(ESCAPES) for f in result.notebook if f.subject.startswith(ESCAPES)
+    }
+    assert {b.label for b in view.charts.charts[0].bars} == escaping
+    assert {b.label for b in view.charts.charts[1].bars} == escaping
+    # nothing to chart until step 2 has measured; charts from then on (the listener may have
+    # missed the first few looks on a fast machine, so only what it heard is checked)
+    assert all(not made for steps, made in seen.charts if steps < 2)
+    assert all(made for steps, made in seen.charts if steps >= 2)
+    assert any(made for _, made in seen.charts)
 
 
 def reconnected(

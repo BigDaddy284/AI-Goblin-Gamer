@@ -123,6 +123,7 @@ class LabJob(QObject):
     card = Signal(object)  # a discovery or decision Card
     console = Signal(str)  # a finding the lab has just recorded, as a console line
     rules = Signal(object)  # the challenge's checklist (RuleLines), sent after each lab step
+    charts = Signal(object)  # the charts of what the lab has measured, sent after each step
     line = Signal(str)
     finished = Signal(object)  # what the job returned
     stopped = Signal()

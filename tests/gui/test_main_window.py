@@ -57,11 +57,12 @@ def test_cheats_banner_rejects_non_bool(window: MainWindow, value: object) -> No
 
 
 def test_no_game_controls(window: MainWindow) -> None:
-    # Tab bar scroll arrows are Qt's own; Connect and Disconnect are not game controls.
+    # Tab bar scroll arrows are Qt's own; Connect and Disconnect are not game controls, and
     ours = [
         b for b in window.findChildren(QAbstractButton) if b.parent() is not window.tabs.tabBar()
     ]
-    assert sorted(b.text() for b in ours) == ["Connect", "Disconnect"]
+    # Show details only shows more of a finding.
+    assert sorted(b.text() for b in ours) == ["Connect", "Disconnect", "Show details"]
 
 
 def test_cli_opens_window_headless() -> None:

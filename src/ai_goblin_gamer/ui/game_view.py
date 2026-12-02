@@ -47,6 +47,19 @@ def to_qimage(image: ScreenImage) -> QImage:
     return qimage.copy()
 
 
+def show_screen(label: QLabel, image: object) -> None:
+    """Show a captured screen in ``label``, scaled to fit (anything else changes nothing)."""
+    if isinstance(image, ScreenImage):
+        pixmap = QPixmap.fromImage(to_qimage(image))
+        label.setPixmap(
+            pixmap.scaled(
+                label.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.FastTransformation,
+            )
+        )
+
+
 class GameView(QWidget):
     """Shows the live game. Offers Connect and Disconnect; never game controls."""
 

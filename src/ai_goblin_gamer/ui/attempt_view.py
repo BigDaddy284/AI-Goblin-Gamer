@@ -1,19 +1,15 @@
 """Attempting a challenge from the window: start, watch it live, stop, see the verdict (§6).
 
-The lab plays on one worker thread (A-019). While it plays, the window touches the emulator
-for nothing else; the worker sends what it sees to the window through Qt signals, at most
-every ``update_ms`` milliseconds. Stop is honoured at the run's next real frame.
+The lab plays on the window's lab worker (A-019, ``ui/lab_worker.py``). Stop is honoured at
+the run's next real frame.
 """
 
 from __future__ import annotations
 
-import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -23,18 +19,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.challenges import Challenge, CountedRun, Outcome
 from ai_goblin_gamer.cheats import CheatEngine
-from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
-from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player import AttemptReport, AttemptSettings, attempt
 from ai_goblin_gamer.storage import GameStore
-from ai_goblin_gamer.ui.game_view import to_qimage
+from ai_goblin_gamer.ui.game_view import show_screen
+from ai_goblin_gamer.ui.lab_worker import UPDATE_MS, LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.wording import Wording
 from ai_goblin_gamer.understanding import Notebook
 
-UPDATE_MS = 50
 START = "Start attempt"
 STOP = "Stop"
 PLAYING_TEXT = "Playing. Every input comes from the lab."
@@ -53,10 +48,6 @@ HEADLINE_COLOURS = {
     "Failed": ("#c62828", "#ffffff"),
     "Can't be judged": ("#9e9e9e", "#000000"),
 }
-
-
-class StopAttemptError(GoblinError):
-    """Stop was pressed: the unfinished run ends here, not judged and not kept."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,16 +83,6 @@ def headline(run: CountedRun) -> str:
     return HEADLINES[run.verdict.outcome]
 
 
-class _Signals(QObject):
-    """What the worker tells the window; queued to the window's thread."""
-
-    frame = Signal(int, int, object)  # frames watched, the game's frame, a ScreenImage or None
-    line = Signal(str)
-    finished = Signal(object)  # the AttemptReport
-    stopped = Signal()
-    failed = Signal(str)
-
-
 class AttemptView(QWidget):
     """Start and stop the lab's attempt at the set challenge, watch it, see the verdict.
 
@@ -113,27 +94,25 @@ class AttemptView(QWidget):
         on_busy: Callable[[bool], None] | None = None,
         *,
         update_ms: int = UPDATE_MS,
+        worker: LabWorker | None = None,
     ) -> None:
         super().__init__()
         if on_busy is not None and not callable(on_busy):
             raise InvalidValueError("on_busy must be a function that takes True or False")
-        if isinstance(update_ms, bool) or not isinstance(update_ms, int) or update_ms < 0:
-            raise InvalidValueError(f"update_ms must be a whole number >= 0, got {update_ms!r}")
+        if worker is not None and not isinstance(worker, LabWorker):
+            raise InvalidValueError(f"expected a LabWorker or None, got {worker!r}")
         self.on_busy = on_busy
-        self.update_ms = update_ms
+        # Shared with the window's other lab jobs, so only one plays at a time.
+        self.worker = worker if worker is not None else LabWorker(update_ms)
+        if worker is None:
+            self.worker.update_ms = update_ms
         self.job: AttemptJob | None = None  # the attempt Start would begin, when ready
         self.report: AttemptReport | None = None  # the last finished attempt
         self.frames = 0
-        self.busy = False
-        self._thread: threading.Thread | None = None
-        self._stop = threading.Event()
+        self.busy = False  # this view's attempt is playing
+        self.running: LabJob | None = None
         self._wording: Wording | None = None
-        self._signals = _Signals()
-        self._signals.frame.connect(self._on_frame)
-        self._signals.line.connect(self._on_line)
-        self._signals.finished.connect(self._on_finished)
-        self._signals.stopped.connect(self._on_stopped)
-        self._signals.failed.connect(self._on_failed)
+        self.worker.busy_changed.connect(self._worker_busy)
         self._build()
         self.set_ready(None, "set a challenge first")
 
@@ -197,17 +176,29 @@ class AttemptView(QWidget):
             raise InvalidValueError("say why the lab can't start an attempt yet")
         self.job = job
         self.ready_label.setText("" if job is not None else NOT_YET + reason)
-        self.start_button.setEnabled(job is not None and not self.busy)
+        self.start_button.setEnabled(job is not None and not self.worker.busy)
+
+    @property
+    def update_ms(self) -> int:
+        return self.worker.update_ms
+
+    @update_ms.setter
+    def update_ms(self, value: int) -> None:
+        self.worker.update_ms = value
+
+    @Slot(bool)
+    def _worker_busy(self, busy: bool) -> None:
+        """Another job (a replay) holds the emulator: no attempt can start meanwhile."""
+        self.start_button.setEnabled(self.job is not None and not busy)
 
     # --- actions ------------------------------------------------------------------------------
 
     def start(self) -> bool:
         """Begin the attempt on the worker thread. False if it can't start now."""
         job = self.job
-        if job is None or self.busy:
+        if job is None or self.worker.busy:
             return False
         self.busy = True
-        self._stop.clear()
         self.report = None
         self.frames = 0
         self._wording = Wording(job.notebook)
@@ -220,49 +211,16 @@ class AttemptView(QWidget):
         self.stop_button.setEnabled(True)
         if self.on_busy is not None:
             self.on_busy(True)
-        self._thread = threading.Thread(
-            target=self._work, args=(job,), name="goblin-attempt", daemon=True
-        )
-        self._thread.start()
-        return True
+        running = LabJob()
+        running.frame.connect(self._on_frame)
+        running.line.connect(self._on_line)
+        running.finished.connect(self._on_finished)
+        running.stopped.connect(self._on_stopped)
+        running.failed.connect(self._on_failed)
+        self.running = running
 
-    def stop(self) -> None:
-        """Stop at the next real frame; the unfinished attempt isn't judged or kept."""
-        if not self.busy:
-            return
-        self._stop.set()
-        self.stop_button.setEnabled(False)
-        self.status_label.setText(STOPPING_TEXT)
-
-    def wait(self, timeout: float) -> bool:
-        """Wait up to ``timeout`` seconds for the worker to end. True once it has."""
-        thread = self._thread
-        if thread is None:
-            return True
-        thread.join(timeout)
-        return not thread.is_alive()
-
-    # --- the worker thread --------------------------------------------------------------------
-
-    def _work(self, job: AttemptJob) -> None:
-        signals, stop, every = self._signals, self._stop, self.update_ms / 1000
-        screen = job.adapter.capabilities.supports(Capability.SCREEN)
-        watched = 0
-        last = float("-inf")
-
-        def watch(record: FrameRecord) -> None:
-            nonlocal watched, last
-            if stop.is_set():
-                raise StopAttemptError("stopped")
-            watched += 1
-            now = time.monotonic()
-            if now - last >= every:
-                last = now
-                image = job.adapter.screen() if screen else None
-                signals.frame.emit(watched, record.frame.number, image)
-
-        try:
-            report = attempt(
+        def work(watch: Watch, say: Say) -> AttemptReport:
+            return attempt(
                 job.adapter,
                 job.engine,
                 job.notebook,
@@ -270,15 +228,23 @@ class AttemptView(QWidget):
                 settings=job.settings,
                 store=job.store,
                 watch=watch,
-                say=signals.line.emit,
+                say=say,
             )
-        except StopAttemptError:
-            signals.stopped.emit()
-        except Exception as error:  # shown in the window, never hidden
-            signals.failed.emit(f"{type(error).__name__}: {error}")
-        else:
-            signals.frame.emit(watched, -1, None)
-            signals.finished.emit(report)
+
+        self.worker.start(running, job.adapter, work)
+        return True
+
+    def stop(self) -> None:
+        """Stop at the next real frame; the unfinished attempt isn't judged or kept."""
+        if not self.busy:
+            return
+        self.worker.stop()
+        self.stop_button.setEnabled(False)
+        self.status_label.setText(STOPPING_TEXT)
+
+    def wait(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds for the worker to end. True once it has."""
+        return self.worker.wait(timeout)
 
     # --- on the window's thread ---------------------------------------------------------------
 
@@ -289,15 +255,7 @@ class AttemptView(QWidget):
         if frame >= 0:
             text += f" (game frame {frame})"
         self.frames_label.setText(text)
-        if isinstance(image, ScreenImage):
-            pixmap = QPixmap.fromImage(to_qimage(image))
-            self.screen_label.setPixmap(
-                pixmap.scaled(
-                    self.screen_label.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.FastTransformation,
-                )
-            )
+        show_screen(self.screen_label, image)
 
     @Slot(str)
     def _on_line(self, line: str) -> None:
@@ -320,13 +278,11 @@ class AttemptView(QWidget):
         self._done(f"Couldn't finish the attempt: {error}")
 
     def _done(self, status: str) -> None:
-        if self._thread is not None:
-            self._thread.join()  # it has sent its last word; this returns at once
-            self._thread = None
+        self.running = None
         self.busy = False
         self.status_label.setText(status)
         self.stop_button.setEnabled(False)
-        self.start_button.setEnabled(self.job is not None)
+        self.start_button.setEnabled(self.job is not None and not self.worker.busy)
         if self.on_busy is not None:
             self.on_busy(False)
 

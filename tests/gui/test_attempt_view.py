@@ -3,26 +3,28 @@
 from __future__ import annotations
 
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
+from qt_wait import WAIT_S, wait_until
 from scroller_game import (
     GAME,
     HEALTH,
     NO_DAMAGE,
+    Gated,
     Scroller,
     connected,
+    gated,
     lab_notebook,
 )
 
 from ai_goblin_gamer.challenges import Challenge, Finish, Rule, RuleKind, load_counted_runs
 from ai_goblin_gamer.cheats import Cheat, CheatEngine, CheatKind, make_cheat
-from ai_goblin_gamer.core import AdapterError, InvalidValueError
+from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player import AttemptSettings, PlayerSettings, attempt
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import (
@@ -47,68 +49,6 @@ from ai_goblin_gamer.ui.wording import Wording
 from ai_goblin_gamer.understanding import Evidence, EvidenceKind, Role
 
 pytestmark = pytest.mark.gui
-
-WAIT_S = 30.0
-
-
-def wait_until(qapp: QApplication, done: Callable[[], bool], timeout: float = WAIT_S) -> None:
-    """Let the window handle its events until ``done()``; fail after ``timeout`` seconds."""
-    end = time.monotonic() + timeout
-    while not done():
-        assert time.monotonic() < end, "timed out"
-        qapp.processEvents()
-        time.sleep(0.002)
-
-
-class Gated(Scroller):
-    """The scroller, holding the lab's thread at a chosen point until the test lets it go.
-
-    ``at_power_on``: hold at that power-on (counted from ``arm()``); ``at_step``: hold before
-    that call to advance frames. Records the threads that played it.
-    """
-
-    def __init__(self, *, at_power_on: int | None = None, at_step: int | None = None) -> None:
-        super().__init__()
-        self.at_power_on, self.at_step = at_power_on, at_step
-        self.power_ons = 0
-        self.steps = 0
-        self.armed = False
-        self.held_up = threading.Event()
-        self.go = threading.Event()
-        self.threads: set[threading.Thread] = set()
-        self.fail_at_step: int | None = None
-
-    def arm(self) -> None:
-        self.armed = True
-        self.power_ons = self.steps = 0
-
-    def _hold(self) -> None:
-        self.held_up.set()
-        assert self.go.wait(WAIT_S)
-
-    def _do_power_on(self) -> None:
-        if self.armed:
-            self.threads.add(threading.current_thread())
-            self.power_ons += 1
-            if self.power_ons == self.at_power_on:
-                self._hold()
-        super()._do_power_on()
-
-    def _do_advance_frames(self, count: int) -> None:
-        if self.armed:
-            self.threads.add(threading.current_thread())
-            self.steps += 1
-            if self.steps == self.at_step:
-                self._hold()
-            if self.steps == self.fail_at_step:
-                raise AdapterError("the emulator stopped answering")
-        super()._do_advance_frames(count)
-
-
-def gated(**kwargs: int) -> Gated:
-    game = Gated(**kwargs)
-    game.connect()
-    return game
 
 
 SHALLOW = AttemptSettings(
@@ -212,23 +152,6 @@ def test_it_plays_off_the_window_thread_and_lines_come_as_made(
     assert report.proven is report.runs[-1]
     assert len(view.line_texts()) == len(report.runs) >= 2
     assert view.verdict_lines()[0] == PROVEN
-
-
-@pytest.mark.parametrize(("update_ms", "updates"), [(0, "every frame"), (60_000, "first and last")])
-def test_frame_updates_are_sent_at_most_every_update_ms(
-    qapp: QApplication, update_ms: int, updates: str
-) -> None:
-    view = AttemptView(update_ms=update_ms)
-    sent: list[int] = []
-    view._signals.frame.connect(lambda watched, _frame, _image: sent.append(watched))
-    view.set_ready(job_for(connected()))
-    view.start()
-    finish(qapp, view)
-    assert view.frames > 2
-    if updates == "every frame":
-        assert sent == [*range(1, view.frames + 1), view.frames]  # then the last word
-    else:
-        assert sent == [1, view.frames]
 
 
 def test_stop_part_way_keeps_nothing_of_the_unfinished_attempt(

@@ -17,9 +17,11 @@ from ai_goblin_gamer.ui.attempt_view import AttemptJob, AttemptView
 from ai_goblin_gamer.ui.challenge_builder import ChallengeBuilder
 from ai_goblin_gamer.ui.cheats_view import CheatsView
 from ai_goblin_gamer.ui.game_view import GameView
+from ai_goblin_gamer.ui.lab_worker import LabWorker
 from ai_goblin_gamer.ui.map_view import MapView
 from ai_goblin_gamer.ui.notebook_view import NotebookView
 from ai_goblin_gamer.ui.on_main import OnMain
+from ai_goblin_gamer.ui.runs_view import ReplayParts, RunsView
 from ai_goblin_gamer.understanding import Notebook
 
 WINDOW_TITLE = "AI Goblin Gamer"
@@ -80,15 +82,21 @@ class MainWindow(QMainWindow):
         self.cheats_view = CheatsView()
         self.challenge_builder = ChallengeBuilder(on_set=lambda _challenge: self.refresh_attempt())
         self.challenge_builder.set_button.clicked.connect(self.refresh_attempt)
-        self.attempt_view = AttemptView(on_busy=self._attempt_busy)
+        self.worker = LabWorker()  # attempts and replays: one at a time (A-019)
+        self.worker.busy_changed.connect(self._lab_busy)
+        self.attempt_view = AttemptView(worker=self.worker)
+        self.runs_view = RunsView(worker=self.worker)
         self.notebook_view = NotebookView()
         self.engine: CheatEngine | None = None
         self.notebook: Notebook | None = None
         self.store: GameStore | None = None
-        challenges = QSplitter(Qt.Orientation.Vertical)
+        playing = QSplitter(Qt.Orientation.Vertical)
+        playing.addWidget(self.attempt_view)
+        playing.addWidget(self.runs_view)
+        challenges = QSplitter(Qt.Orientation.Horizontal)
         challenges.setObjectName("challengesTab")
         challenges.addWidget(self.challenge_builder)
-        challenges.addWidget(self.attempt_view)
+        challenges.addWidget(playing)
         views: dict[str, QWidget] = {
             "Game": self.game_view,
             "Map": self.map_view,
@@ -109,9 +117,9 @@ class MainWindow(QMainWindow):
         self.refresh_attempt()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
-        if self.attempt_view.busy:  # stop the lab first; it is using the connection
-            self.attempt_view.stop()
-            self.attempt_view.wait(CLOSE_WAIT_S)
+        if self.worker.busy:  # stop the lab first; it is using the connection
+            self.worker.stop()
+            self.worker.wait(CLOSE_WAIT_S)
             self.game_view.paused = False
         if self.game_view.adapter is not None or self.game_view.waiting is not None:
             self.game_view.disconnect_emulator()
@@ -159,35 +167,43 @@ class MainWindow(QMainWindow):
         if store is not None and not isinstance(store, GameStore):
             raise InvalidValueError(f"expected a GameStore or None, got {store!r}")
         self.store = store
+        self.runs_view.show_runs(store)
         self.refresh_attempt()
 
     def refresh_attempt(self) -> None:
-        """Offer Start when the lab is ready to attempt the set challenge, or say why not."""
+        """Offer Start and Replay when the lab is ready for them, or say why not."""
         adapter = self.game_view.adapter
         challenge = self.challenge_builder.challenge
+        engine, notebook = self.engine, self.notebook
         if adapter is None:
-            self.attempt_view.set_ready(None, NEED_CONNECTION)
-        elif self.notebook is None:
-            self.attempt_view.set_ready(None, NEED_NOTEBOOK)
-        elif self.engine is None or not self.engine.serves(adapter):
-            self.attempt_view.set_ready(None, NEED_ENGINE)
-        elif not isinstance(challenge, Challenge):
-            self.attempt_view.set_ready(None, NEED_CHALLENGE)
+            reason = NEED_CONNECTION
+        elif notebook is None:
+            reason = NEED_NOTEBOOK
+        elif engine is None or not engine.serves(adapter):
+            reason = NEED_ENGINE
         else:
-            job = AttemptJob(adapter, self.engine, self.notebook, challenge, store=self.store)
-            self.attempt_view.set_ready(job)
+            self.runs_view.set_ready(ReplayParts(adapter, engine, notebook))
+            if isinstance(challenge, Challenge):
+                job = AttemptJob(adapter, engine, notebook, challenge, store=self.store)
+                self.attempt_view.set_ready(job)
+            else:
+                self.attempt_view.set_ready(None, NEED_CHALLENGE)
+            return
+        self.runs_view.set_ready(None, reason)
+        self.attempt_view.set_ready(None, reason)
 
     def _game_status(self, message: str) -> None:
         self.statusBar().showMessage(message)
         if self._built:
             self.refresh_attempt()  # connected or disconnected
 
-    def _attempt_busy(self, busy: bool) -> None:
+    def _lab_busy(self, busy: bool) -> None:
         """While the lab plays, nothing else in the window touches the emulator."""
         if busy:
             self.game_view.pause()
         else:
             self.game_view.resume()
+            self.runs_view.show_runs(self.store)  # an attempt keeps its runs
         self.cheats_view.setEnabled(not busy)
         self.challenge_builder.setEnabled(not busy)
 

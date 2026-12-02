@@ -1,0 +1,153 @@
+"""The one worker thread the window's lab jobs run on: attempts and replays (A-019).
+
+A job is a function ``work(watch, say)`` that plays on the emulator and returns its result.
+While it runs, the window leaves the emulator alone. The worker tells the window what the job
+sees through a ``LabJob``'s signals, queued to the window's thread: frames (at most every
+``update_ms`` milliseconds, with the screen when the emulator can capture it), lines, then the
+result, "stopped" or the error. Stop is honoured at the job's next real frame.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, Signal, Slot
+
+from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.observation.recording import FrameRecord
+
+UPDATE_MS = 50
+
+Watch = Callable[[FrameRecord], None]
+Say = Callable[[str], None]
+Work = Callable[[Watch, Say], object]
+
+
+class LabStoppedError(GoblinError):
+    """Stop was pressed: the unfinished run ends here, not judged and not kept."""
+
+
+class LabJob(QObject):
+    """One job's messages to the window. Connect to them before the job starts."""
+
+    frame = Signal(int, int, object)  # frames watched, the game's frame (-1 at the end), screen
+    line = Signal(str)
+    finished = Signal(object)  # what the job returned
+    stopped = Signal()
+    failed = Signal(str)
+
+
+class LabWorker(QObject):
+    """Runs one lab job at a time off the window's thread."""
+
+    busy_changed = Signal(bool)
+
+    def __init__(self, update_ms: int = UPDATE_MS) -> None:
+        super().__init__()
+        self.update_ms = update_ms
+        self.job: LabJob | None = None  # the job running now
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    @property
+    def update_ms(self) -> int:
+        return self._update_ms
+
+    @update_ms.setter
+    def update_ms(self, value: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise InvalidValueError(f"update_ms must be a whole number >= 0, got {value!r}")
+        self._update_ms = value
+
+    @property
+    def busy(self) -> bool:
+        return self.job is not None
+
+    def start(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> bool:
+        """Run ``work`` on the worker thread, telling ``job``. False if a job is running."""
+        if not isinstance(job, LabJob):
+            raise InvalidValueError(f"expected a LabJob, got {job!r}")
+        if not isinstance(adapter, EmulatorAdapter):
+            raise InvalidValueError(f"expected an EmulatorAdapter, got {adapter!r}")
+        if not callable(work):
+            raise InvalidValueError("work must be a function that takes watch and say")
+        if self.busy:
+            return False
+        # Connected before the caller's own slots see the end: the worker is free by then.
+        job.finished.connect(self._finished)
+        job.stopped.connect(self._stopped)
+        job.failed.connect(self._failed)
+        self.job = job
+        self._stop.clear()
+        self.busy_changed.emit(True)
+        self._thread = threading.Thread(
+            target=self._work, args=(job, adapter, work), name="goblin-lab", daemon=True
+        )
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        """Stop the running job at its next real frame (nothing if none is running)."""
+        if self.busy:
+            self._stop.set()
+
+    def wait(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds for the job's thread to end. True once it has."""
+        thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    # --- the worker thread --------------------------------------------------------------------
+
+    def _work(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> None:
+        stop, every = self._stop, self.update_ms / 1000
+        screen = adapter.capabilities.supports(Capability.SCREEN)
+        watched = 0
+        last = float("-inf")
+
+        def watch(record: FrameRecord) -> None:
+            nonlocal watched, last
+            if stop.is_set():
+                raise LabStoppedError("stopped")
+            watched += 1
+            now = time.monotonic()
+            if now - last >= every:
+                last = now
+                image = adapter.screen() if screen else None
+                job.frame.emit(watched, record.frame.number, image)
+
+        try:
+            result = work(watch, job.line.emit)
+        except LabStoppedError:
+            job.stopped.emit()
+        except Exception as error:  # shown in the window, never hidden
+            job.failed.emit(f"{type(error).__name__}: {error}")
+        else:
+            job.frame.emit(watched, -1, None)
+            job.finished.emit(result)
+
+    # --- on the window's thread ---------------------------------------------------------------
+
+    @Slot(object)
+    def _finished(self, _result: object) -> None:
+        self._ended()
+
+    @Slot()
+    def _stopped(self) -> None:
+        self._ended()
+
+    @Slot(str)
+    def _failed(self, _error: str) -> None:
+        self._ended()
+
+    def _ended(self) -> None:
+        if self._thread is not None:
+            self._thread.join()  # it has sent its last word; this returns at once
+            self._thread = None
+        self.job = None
+        self.busy_changed.emit(False)

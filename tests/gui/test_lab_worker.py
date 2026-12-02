@@ -1,0 +1,180 @@
+"""The window's lab worker (T-606): one job at a time, off the window's thread."""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+from PySide6.QtCore import QObject, Slot
+from PySide6.QtWidgets import QApplication
+from qt_wait import WAIT_S, wait_until
+from scroller_game import NO_DAMAGE, Scroller, connected, gated, lab_notebook
+
+from ai_goblin_gamer.challenges import CountedRun, play_counted_run
+from ai_goblin_gamer.cheats import CheatEngine
+from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.player import PlayerAI
+from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
+
+pytestmark = pytest.mark.gui
+
+
+class Heard(QObject):
+    """Everything a job told the window, and on which thread (it lives on the window's)."""
+
+    def __init__(self, job: LabJob) -> None:
+        super().__init__()
+        self.frames: list[tuple[int, int, bool]] = []
+        self.lines: list[str] = []
+        self.ends: list[str] = []
+        self.results: list[object] = []
+        self.threads: set[threading.Thread] = set()
+        job.frame.connect(self.frame)
+        job.line.connect(self.line)
+        job.finished.connect(self.finished)
+        job.stopped.connect(self.stopped)
+        job.failed.connect(self.failed)
+
+    @Slot()
+    def stopped(self) -> None:
+        self.end("stopped")
+
+    @Slot(str)
+    def failed(self, error: str) -> None:
+        self.end(f"failed: {error}")
+
+    @Slot(int, int, object)
+    def frame(self, watched: int, number: int, image: object) -> None:
+        self.threads.add(threading.current_thread())
+        self.frames.append((watched, number, image is not None))
+
+    @Slot(str)
+    def line(self, text: str) -> None:
+        self.lines.append(text)
+
+    @Slot(object)
+    def finished(self, result: object) -> None:
+        self.results.append(result)
+        self.end("finished")
+
+    def end(self, how: str) -> None:
+        self.threads.add(threading.current_thread())
+        self.ends.append(how)
+
+
+def play_work(game: Scroller) -> Work:
+    """A job: one counted run of "no damage", watched, with a line when it is done."""
+
+    def work(watch: Watch, say: Say) -> CountedRun:
+        notebook = lab_notebook(game)
+        player = PlayerAI(game, notebook, NO_DAMAGE)
+        run = play_counted_run(game, CheatEngine(game), notebook, NO_DAMAGE, player, watch=watch)
+        say(f"played {len(run.inputs)} frames")
+        return run
+
+    return work
+
+
+def test_a_job_runs_off_the_window_thread_and_tells_it_everything(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    busy: list[bool] = []
+    worker.busy_changed.connect(busy.append)
+    game = connected()
+    job = LabJob()
+    heard = Heard(job)
+    assert worker.start(job, game, play_work(game))
+    assert worker.busy
+    assert worker.job is job
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    (run,) = heard.results
+    assert isinstance(run, CountedRun)
+    assert run.passed
+    assert heard.lines == [f"played {len(run.inputs)} frames"]
+    # Every real frame, in order, each with the screen; then the last word.
+    count = len(run.inputs)
+    assert [w for w, _, _ in heard.frames] == [*range(1, count + 1), count]
+    assert all(shown for _, n, shown in heard.frames if n >= 0)
+    assert heard.frames[-1] == (count, -1, False)
+    assert heard.threads == {threading.main_thread()}  # heard on the window's thread
+    assert not worker.busy
+    assert busy == [True, False]
+    assert worker.wait(0)
+
+
+@pytest.mark.parametrize(("update_ms", "updates"), [(0, "every frame"), (60_000, "first and last")])
+def test_frame_updates_are_sent_at_most_every_update_ms(
+    qapp: QApplication, update_ms: int, updates: str
+) -> None:
+    worker = LabWorker(update_ms=update_ms)
+    game = connected()
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, play_work(game))
+    wait_until(qapp, lambda: bool(heard.ends))
+    watched = [w for w, _, _ in heard.frames]
+    last = watched[-1]
+    assert last > 2
+    if updates == "every frame":
+        assert watched == [*range(1, last + 1), last]
+    else:
+        assert watched == [1, last]
+
+
+def test_one_job_at_a_time_and_stop(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    game = gated(at_step=500)
+    game.arm()
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, play_work(game))
+    assert game.held_up.wait(WAIT_S)
+    other = LabJob()
+    assert not worker.start(other, connected(), lambda _w, _s: None)  # one at a time
+    worker.stop()
+    game.go.set()
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["stopped"]
+    assert heard.results == []
+    assert heard.lines == []
+    assert game.held == frozenset()
+    assert not worker.busy
+    worker.stop()  # nothing running: nothing happens
+
+
+def test_an_error_is_told_and_the_worker_is_free_again(qapp: QApplication) -> None:
+    worker = LabWorker()
+    game = connected()
+
+    def broken(_watch: Watch, _say: Say) -> None:
+        raise ValueError("something went wrong")
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, broken)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["failed: ValueError: something went wrong"]
+    assert not worker.busy
+    again = LabJob()
+    heard = Heard(again)
+    assert worker.start(again, game, lambda _w, _s: "done")
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.results == ["done"]
+
+
+def test_invalid_input_refused(qapp: QApplication) -> None:
+    worker = LabWorker()
+    game = connected()
+    for bad in (-1, 1.5, True):
+        with pytest.raises(InvalidValueError):
+            LabWorker(update_ms=bad)  # type: ignore[arg-type]
+        with pytest.raises(InvalidValueError):
+            worker.update_ms = bad  # type: ignore[assignment]
+    with pytest.raises(InvalidValueError):
+        worker.start("job", game, lambda _w, _s: None)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        worker.start(LabJob(), "game", lambda _w, _s: None)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        worker.start(LabJob(), game, "work")  # type: ignore[arg-type]
+    assert not worker.busy
+    assert worker.wait(0)

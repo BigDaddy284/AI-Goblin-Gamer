@@ -8,9 +8,19 @@ finishes the level. A noise byte changes every frame whatever is pressed.
 
 from __future__ import annotations
 
+import threading
+
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.challenges import Challenge, Finish, Rule, RuleKind
-from ai_goblin_gamer.core import Button, Capabilities, Capability, Frame, GameId, MemoryRegion
+from ai_goblin_gamer.core import (
+    AdapterError,
+    Button,
+    Capabilities,
+    Capability,
+    Frame,
+    GameId,
+    MemoryRegion,
+)
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
     Confidence,
@@ -172,3 +182,57 @@ def connected() -> Scroller:
 
 
 NO_DAMAGE = Challenge("first level, no damage", Finish.LEVEL, (Rule(RuleKind.NO_DAMAGE),))
+
+
+WAIT_S = 30.0  # how long a held game waits to be let go
+
+
+class Gated(Scroller):
+    """The scroller, holding the lab's thread at a chosen point until the test lets it go.
+
+    ``at_power_on``: hold at that power-on (counted from ``arm()``); ``at_step``: hold before
+    that call to advance frames. Records the threads that played it.
+    """
+
+    def __init__(self, *, at_power_on: int | None = None, at_step: int | None = None) -> None:
+        super().__init__()
+        self.at_power_on, self.at_step = at_power_on, at_step
+        self.power_ons = 0
+        self.steps = 0
+        self.armed = False
+        self.held_up = threading.Event()
+        self.go = threading.Event()
+        self.threads: set[threading.Thread] = set()
+        self.fail_at_step: int | None = None
+
+    def arm(self) -> None:
+        self.armed = True
+        self.power_ons = self.steps = 0
+
+    def _hold(self) -> None:
+        self.held_up.set()
+        assert self.go.wait(WAIT_S)
+
+    def _do_power_on(self) -> None:
+        if self.armed:
+            self.threads.add(threading.current_thread())
+            self.power_ons += 1
+            if self.power_ons == self.at_power_on:
+                self._hold()
+        super()._do_power_on()
+
+    def _do_advance_frames(self, count: int) -> None:
+        if self.armed:
+            self.threads.add(threading.current_thread())
+            self.steps += 1
+            if self.steps == self.at_step:
+                self._hold()
+            if self.steps == self.fail_at_step:
+                raise AdapterError("the emulator stopped answering")
+        super()._do_advance_frames(count)
+
+
+def gated(**kwargs: int) -> Gated:
+    game = Gated(**kwargs)
+    game.connect()
+    return game

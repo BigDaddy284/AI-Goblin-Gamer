@@ -66,9 +66,9 @@ def test_no_game_controls(window: MainWindow) -> None:
         and b.metaObject().className() != "QTableCornerButton"  # Qt's own, in a table's corner
     ]
     # Connecting, showing more of what the lab found, choosing a challenge's rules (each rule
-    # is a switch on the form; no cheats is always on), and starting and stopping the lab's
-    # own attempt. Cheat switches appear only with cheats to switch, and are tested with the
-    # Cheats view.
+    # is a switch on the form; no cheats is always on), starting and stopping the lab's own
+    # attempt, and replaying a kept run and stopping it. Cheat switches appear only with
+    # cheats to switch, and are tested with the Cheats view.
     rules = sorted(RULE_TEXT.values())
     assert sorted(b.text() for b in ours) == sorted(
         [
@@ -76,6 +76,8 @@ def test_no_game_controls(window: MainWindow) -> None:
             "Disconnect",
             "Set challenge",
             "Start attempt",
+            "Stop",
+            "Replay",
             "Stop",
             *["Show details"] * 3,
             *rules,

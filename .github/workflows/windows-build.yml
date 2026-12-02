@@ -50,10 +50,24 @@ jobs:
         shell: pwsh
         run: |
           $pre = python packaging/assemble.py --print prerelease
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           $tag = "${{ github.ref_name }}"
           if ("v$((python -c 'import ai_goblin_gamer; print(ai_goblin_gamer.__version__)'))" -ne $tag) {
             Write-Error "the tag $tag doesn't match the app's version"; exit 1
           }
-          $flags = @()
-          if ($pre -eq "true") { $flags += "--prerelease" }
-          gh release create $tag "release/$env:NAME.zip" --verify-tag --title "AI Goblin Gamer $tag" --notes "Unzip, then open README.txt inside. Windows 10 or 11, with BizHawk (EmuHawk) 2.9 or newer." @flags
+          $zip = "release/$env:NAME.zip"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # Made on GitHub's Releases page: add the zip to it.
+            gh release upload $tag $zip --clobber
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if ($pre -eq "true") {
+              gh release edit $tag --prerelease
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+          } else {
+            $flags = @()
+            if ($pre -eq "true") { $flags += "--prerelease" }
+            gh release create $tag $zip --verify-tag --title "AI Goblin Gamer $tag" --notes "Unzip, then open README.txt inside. Windows 10 or 11, with BizHawk (EmuHawk) 2.9 or newer." @flags
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }

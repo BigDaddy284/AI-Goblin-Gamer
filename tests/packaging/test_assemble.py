@@ -364,8 +364,31 @@ def test_the_workflow_checks_the_unzipped_copy_and_publishes_only_on_a_tag() -> 
     assert check.count("if ($LASTEXITCODE -ne 0) { exit 1 }") == 3
     publish = next(step for step in steps if "gh release create" in step)
     assert "if: startsWith(github.ref, 'refs/tags/v')" in publish
-    assert "--prerelease" in publish
     assert "--print prerelease" in publish
-    assert "doesn't match the app's version" in publish
     assert text.count("gh release create") == 1
     assert 'tags: ["v*"]' in text
+    # The version is checked before anything is published.
+    checked = publish.index("doesn't match the app's version")
+    assert checked < publish.index("gh release view")
+
+
+def test_the_workflow_publishes_into_a_release_made_on_github() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    publish = text[text.index("      - name: Publish") :]
+    there, _, missing = publish.partition("} else {")
+    # A release already there (made on the Releases page) gets the zip, replacing one of the
+    # same name, and is marked a pre-release for a release candidate.
+    assert "gh release view $tag" in there
+    assert there.index("gh release view") < there.index("if ($LASTEXITCODE -eq 0)")
+    assert "gh release upload $tag $zip --clobber" in there
+    assert 'if ($pre -eq "true")' in there
+    assert "gh release edit $tag --prerelease" in there
+    # No release yet: one is made, a pre-release for a release candidate.
+    assert "gh release create $tag $zip --verify-tag" in missing
+    assert 'if ($pre -eq "true") { $flags += "--prerelease" }' in missing
+    assert "@flags" in missing
+    # Every GitHub command's failure fails the build.
+    for command in ("gh release upload", "gh release edit", "gh release create"):
+        after = publish[publish.index(command) :]
+        line_end = after.index("\n")
+        assert after[line_end:].lstrip().startswith("if ($LASTEXITCODE -ne 0) { exit 1 }"), command

@@ -314,3 +314,11 @@ def test_numbers_follow_the_address_not_the_spelling() -> None:
     wording = Wording(notebook)
     assert wording.name("RDRAM 0x2000") == "value 1"
     assert wording.name("RDRAM 0x10000") == "value 2"
+
+
+def test_a_value_named_by_its_own_claim_is_this_value() -> None:
+    wording = Wording(book(health(), lives()))
+    assert wording.plain("RAM 0x01D7 is health, so RAM 0x01C1 is lives") == (
+        "this value is health, so this value is lives"
+    )
+    assert wording.plain("RAM 0x01D7 is low") == "health is low"

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWid
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.cheats import Cheat, CheatEngine
 from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.ui.challenge_builder import ChallengeBuilder
 from ai_goblin_gamer.ui.cheats_view import CheatsView
 from ai_goblin_gamer.ui.game_view import GameView
 from ai_goblin_gamer.ui.map_view import MapView
@@ -65,12 +66,14 @@ class MainWindow(QMainWindow):
         self.game_view = GameView(adapter_factory, on_status=self.statusBar().showMessage)
         self.map_view = MapView()
         self.cheats_view = CheatsView()
+        self.challenge_builder = ChallengeBuilder()
         self.notebook_view = NotebookView()
         self.engine: CheatEngine | None = None
         views: dict[str, QWidget] = {
             "Game": self.game_view,
             "Map": self.map_view,
             "Cheats": self.cheats_view,
+            "Challenges": self.challenge_builder,
             "Notebook": self.notebook_view,
         }
         for name, text in TABS:
@@ -95,8 +98,10 @@ class MainWindow(QMainWindow):
         self.cheats_banner.setVisible(active)
 
     def show_notebook(self, notebook: Notebook | None) -> None:
-        """Show the game's notebook in the Map and Notebook tabs (None: no notebook yet)."""
+        """Show the game's notebook in the Map and Notebook tabs, and offer challenges from it
+        (None: no notebook yet)."""
         self.map_view.show_notebook(notebook)
+        self.challenge_builder.show_notebook(notebook)
         self.notebook_view.show_notebook(notebook)
 
     def show_cheats(self, cheats: Iterable[Cheat], notebook: Notebook | None = None) -> None:

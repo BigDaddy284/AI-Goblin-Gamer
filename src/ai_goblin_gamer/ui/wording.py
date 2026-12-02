@@ -178,9 +178,10 @@ class Wording:
 
         def swap(match: re.Match[str]) -> str:
             place = match.group(0)
-            if place == own:
-                return "this value"
-            return self.names.get(place, place)
+            name = self.names.get(place, place)
+            if place == own or text.startswith(f" is {name}", match.end()):
+                return "this value"  # not "health is health"
+            return name
 
         return self._pattern.sub(swap, text)
 

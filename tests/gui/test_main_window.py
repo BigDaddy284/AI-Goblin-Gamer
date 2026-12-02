@@ -9,6 +9,7 @@ import pytest
 from PySide6.QtWidgets import QAbstractButton, QLabel
 
 from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.ui.challenge_options import RULE_TEXT
 from ai_goblin_gamer.ui.main_window import CHEATS_BANNER_TEXT, WINDOW_TITLE, MainWindow
 
 pytestmark = pytest.mark.gui
@@ -57,22 +58,20 @@ def test_cheats_banner_rejects_non_bool(window: MainWindow, value: object) -> No
 
 
 def test_no_game_controls(window: MainWindow) -> None:
-    # Tab bar scroll arrows are Qt's own; Connect and Disconnect are not game controls, and
+    """The window never offers a way to play: only the lab plays (CLAUDE.md §6)."""
     ours = [
         b
         for b in window.findChildren(QAbstractButton)
-        if b.parent() is not window.tabs.tabBar()
+        if b.parent() is not window.tabs.tabBar()  # the tab bar's scroll arrows are Qt's own
         and b.metaObject().className() != "QTableCornerButton"  # Qt's own, in a table's corner
     ]
-    # Show details (Map, Cheats, Notebook) only shows more of what the lab found; cheat
-    # switches appear only with cheats to switch (tested with the Cheats view).
-    assert sorted(b.text() for b in ours) == [
-        "Connect",
-        "Disconnect",
-        "Show details",
-        "Show details",
-        "Show details",
-    ]
+    # Connecting, showing more of what the lab found, and choosing a challenge's rules (each
+    # rule is a switch on the form; no cheats is always on). Cheat switches appear only with
+    # cheats to switch, and are tested with the Cheats view.
+    rules = sorted(RULE_TEXT.values())
+    assert sorted(b.text() for b in ours) == sorted(
+        ["Connect", "Disconnect", "Set challenge", *["Show details"] * 3, *rules]
+    )
 
 
 def test_cli_opens_window_headless() -> None:

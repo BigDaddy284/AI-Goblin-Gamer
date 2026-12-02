@@ -15,6 +15,7 @@ from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.understanding import (
     END_OF_GAME,
     END_OF_LEVEL,
+    HIT_KIND,
     SETTING,
     Confidence,
     Finding,
@@ -38,6 +39,7 @@ class RuleKind(Enum):
     FRESH_NOTEBOOK = "first time seeing the game"
     NO_THINKING_AHEAD = "no thinking ahead"
     SETTING = "game setup"  # a setting at a chosen value from the start, never changing
+    ONLY_HITS = "only certain hits"  # health goes down only during the allowed kinds of hit
 
 
 _ROLE_OF: dict[RuleKind, Role] = {
@@ -47,39 +49,79 @@ _ROLE_OF: dict[RuleKind, Role] = {
 }
 
 
+def _check_frames(rule: Rule) -> None:
+    if rule.kind is RuleKind.TIME_LIMIT:
+        if isinstance(rule.frames, bool) or not isinstance(rule.frames, int) or rule.frames < 1:
+            raise InvalidValueError("a time limit needs a positive number of frames")
+    elif rule.frames is not None:
+        raise InvalidValueError(f"{rule.kind.value} takes no number of frames")
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _named(subject: object, prefix: str) -> bool:
+    return (
+        isinstance(subject, str)
+        and subject.startswith(prefix)
+        and bool(subject[len(prefix) :].strip())
+    )
+
+
+def _check_setting(rule: Rule) -> None:
+    if rule.kind is RuleKind.SETTING:
+        if not _named(rule.setting, SETTING):
+            raise InvalidValueError(
+                f"game setup needs a setting the lab found ('{SETTING}...'), got {rule.setting!r}"
+            )
+        if not _whole(rule.value):
+            raise InvalidValueError("game setup needs the value the setting must have")
+    elif rule.setting is not None or rule.value is not None:
+        raise InvalidValueError(f"{rule.kind.value} takes no setting or value")
+
+
+def _check_hits(rule: Rule) -> None:
+    if rule.kind is RuleKind.ONLY_HITS:
+        if not _named(rule.hits, HIT_KIND):
+            raise InvalidValueError(
+                f"only certain hits needs kinds of hit the lab found ('{HIT_KIND}...'), "
+                f"got {rule.hits!r}"
+            )
+        allowed = rule.allowed
+        if (
+            not isinstance(allowed, tuple)
+            or not allowed
+            or not all(_whole(v) for v in allowed)
+            or len(set(allowed)) != len(allowed)
+        ):
+            raise InvalidValueError("only certain hits needs the allowed values, each once")
+        object.__setattr__(rule, "allowed", tuple(sorted(allowed)))
+    elif rule.hits is not None or rule.allowed is not None:
+        raise InvalidValueError(f"{rule.kind.value} takes no kinds of hit")
+
+
 @dataclass(frozen=True, slots=True)
 class Rule:
     kind: RuleKind
     frames: int | None = None  # only for a time limit
     setting: str | None = None  # only for game setup: a setting finding's subject
     value: int | None = None  # only for game setup: the value it must have
+    hits: str | None = None  # only for only certain hits: a kinds-of-hit finding's subject
+    allowed: tuple[int, ...] | None = None  # only for only certain hits: the allowed values
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, RuleKind):
             raise InvalidValueError(f"kind must be a RuleKind, got {self.kind!r}")
-        if self.kind is RuleKind.TIME_LIMIT:
-            if isinstance(self.frames, bool) or not isinstance(self.frames, int) or self.frames < 1:
-                raise InvalidValueError("a time limit needs a positive number of frames")
-        elif self.frames is not None:
-            raise InvalidValueError(f"{self.kind.value} takes no number of frames")
-        if self.kind is RuleKind.SETTING:
-            if (
-                not isinstance(self.setting, str)
-                or not self.setting.startswith(SETTING)
-                or not self.setting[len(SETTING) :].strip()
-            ):
-                raise InvalidValueError(
-                    f"game setup needs a setting the lab found ('{SETTING}...'), "
-                    f"got {self.setting!r}"
-                )
-            if isinstance(self.value, bool) or not isinstance(self.value, int) or self.value < 0:
-                raise InvalidValueError("game setup needs the value the setting must have")
-        elif self.setting is not None or self.value is not None:
-            raise InvalidValueError(f"{self.kind.value} takes no setting or value")
+        _check_frames(self)
+        _check_setting(self)
+        _check_hits(self)
 
     @property
     def place(self) -> str:
-        """Where the setting is, for a game setup rule ("RAM 0x0145")."""
+        """Where the value is, for game setup and only certain hits ("RAM 0x0145")."""
+        if self.kind is RuleKind.ONLY_HITS:
+            return (self.hits or "")[len(HIT_KIND) :]
         return (self.setting or "")[len(SETTING) :]
 
     def describe(self) -> str:
@@ -87,6 +129,9 @@ class Rule:
             return f"within {self.frames} frames"
         if self.kind is RuleKind.SETTING:
             return f"with {self.place} at {self.value}"
+        if self.kind is RuleKind.ONLY_HITS:
+            values = " or ".join(str(v) for v in self.allowed or ())
+            return f"hits only while {self.place} is {values}"
         return str(self.kind.value)
 
     @property
@@ -206,9 +251,62 @@ def _setting_need(rule: Rule, notebook: Notebook) -> Need:
     return Need(rule.describe(), True, f"the lab found this setting: {finding.claim}")
 
 
+def hit_kind_values(finding: Finding) -> tuple[int, ...]:
+    """The values a kinds-of-hit finding saw hits come at, smallest first."""
+    values: set[int] = set()
+    for evidence in finding.evidence:
+        if evidence.supports and evidence.details.get("kind") == "hit kind":
+            values.update(int(v) for v in evidence.details.get("values", ()))
+    return tuple(sorted(values))
+
+
+def hit_kind_place(finding: Finding) -> Mapping[str, Any] | None:
+    """Where the value that tells hits apart is, from the finding's evidence."""
+    for evidence in finding.evidence:
+        if evidence.supports and evidence.details.get("kind") == "hit kind":
+            return evidence.details
+    return None
+
+
+def _usable_hits(finding: Finding | None) -> str | None:
+    """Why these kinds of hit can't be used for a challenge, or None when they can."""
+    if finding is None or finding.confidence <= Confidence.UNKNOWN:
+        return "the lab hasn't found kinds of hit there"
+    if finding.found_with_cheats:
+        return f"those kinds of hit were seen only with cheats on ({finding.claim})"
+    if finding.confidence < Confidence.HIGH:
+        return f"those kinds of hit are only {finding.confidence.value}, not high ({finding.claim})"
+    if hit_kind_place(finding) is None or not hit_kind_values(finding):
+        return "the lab doesn't know where that value is or which values hits came at"
+    return None
+
+
+def _hits_need(rule: Rule, notebook: Notebook) -> Need:
+    health = _rule_need(Rule(RuleKind.NO_DAMAGE), notebook)
+    if not health.met:
+        return Need(rule.describe(), False, health.reason)
+    assert rule.hits is not None
+    finding = _own(notebook.get(rule.hits))
+    why = _usable_hits(finding)
+    if why is not None:
+        return Need(rule.describe(), False, why)
+    assert finding is not None
+    seen = hit_kind_values(finding)
+    unseen = [v for v in rule.allowed or () if v not in seen]
+    if unseen:
+        return Need(
+            rule.describe(),
+            False,
+            f"the lab never saw a hit while {rule.place} was "
+            f"{', '.join(str(v) for v in unseen)}; hits came at {', '.join(str(v) for v in seen)}",
+        )
+    return Need(rule.describe(), True, f"health is confirmed, and {finding.claim}")
+
+
 def _rule_need(rule: Rule, notebook: Notebook) -> Need:
-    if rule.kind is RuleKind.SETTING:
-        return _setting_need(rule, notebook)
+    special = {RuleKind.SETTING: _setting_need, RuleKind.ONLY_HITS: _hits_need}.get(rule.kind)
+    if special is not None:
+        return special(rule, notebook)
     role = _ROLE_OF.get(rule.kind)
     if role is None:
         return Need(rule.describe(), True, "checked from the emulator itself")
@@ -252,9 +350,35 @@ def offer_rules(notebook: Notebook) -> tuple[RuleKind, ...]:
         if (
             bool(offer_settings(notebook))
             if kind is RuleKind.SETTING
+            else bool(offer_hit_kinds(notebook))
+            if kind is RuleKind.ONLY_HITS
             else _rule_need(Rule(kind, 1 if kind is RuleKind.TIME_LIMIT else None), notebook).met
         )
     )
+
+
+def offer_hit_kinds(notebook: Notebook) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """Each value an only-certain-hits rule can use, best first, with the values hits came at.
+
+    Nothing is offered until health is confirmed, because the rule is about health going down.
+    """
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    if not _rule_need(Rule(RuleKind.NO_DAMAGE), notebook).met:
+        return ()
+    usable = [
+        finding
+        for finding in notebook
+        if finding.subject.startswith(HIT_KIND)
+        and _own(finding) is not None
+        and _usable_hits(finding) is None
+    ]
+
+    def rank(finding: Finding) -> tuple[int, str]:
+        place = hit_kind_place(finding)
+        return (int(place.get("rank", 0)) if place is not None else 0, finding.subject)
+
+    return tuple((f.subject, hit_kind_values(f)) for f in sorted(usable, key=rank))
 
 
 def offer_settings(notebook: Notebook) -> tuple[tuple[str, tuple[int, ...]], ...]:
@@ -286,6 +410,11 @@ def challenge_to_record(challenge: Challenge) -> dict[str, Any]:
         "rules": [
             {"kind": r.kind.value, "frames": r.frames}
             | ({"setting": r.setting, "value": r.value} if r.kind is RuleKind.SETTING else {})
+            | (
+                {"hits": r.hits, "allowed": list(r.allowed or ())}
+                if r.kind is RuleKind.ONLY_HITS
+                else {}
+            )
             for r in challenge.rules
         ],
     }
@@ -298,7 +427,14 @@ def challenge_from_record(record: Mapping[str, Any]) -> Challenge:
             record["name"],
             Finish(record["finish"]),
             tuple(
-                Rule(RuleKind(r["kind"]), r.get("frames"), r.get("setting"), r.get("value"))
+                Rule(
+                    RuleKind(r["kind"]),
+                    r.get("frames"),
+                    r.get("setting"),
+                    r.get("value"),
+                    r.get("hits"),
+                    None if r.get("allowed") is None else tuple(r["allowed"]),
+                )
                 for r in rules
             ),
         )

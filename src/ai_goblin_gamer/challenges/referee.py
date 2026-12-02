@@ -2,9 +2,10 @@
 
 Passed only when every rule held on every frame and the finish was reached. Failed names the
 first frame where a rule broke. A game setup rule holds when the setting has the chosen value
-on the run's first frame and never changes up to the finish. Can't be judged when a rule needs
-something the lab hasn't confirmed. A run with any write, or one that didn't begin at a clean
-start, can never pass.
+on the run's first frame and never changes up to the finish; an only-certain-hits rule holds
+when, every time health went down, the value that tells hits apart was allowed on the frame
+before. Can't be judged when a rule needs something the lab hasn't confirmed. A run with any
+write, or one that didn't begin at a clean start, can never pass.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from ai_goblin_gamer.challenges.model import (
     Finish,
     Rule,
     RuleKind,
+    hit_kind_place,
     needs,
     setting_place,
 )
@@ -193,6 +195,37 @@ def _setting_breaks(
     return _Break(i, rule.describe(), reason), None
 
 
+def _hits_breaks(
+    rule: Rule, notebook: Notebook, recording: Recording, end: int
+) -> tuple[_Break | None, str | None]:
+    named = role_place(notebook, Role.HEALTH)
+    finding = notebook.get(rule.hits or "")
+    place = hit_kind_place(finding) if finding is not None else None
+    if named is None or place is None:
+        return None, None  # reported by the needs
+    subject, health_place, _ = named
+    health = _series(recording, health_place)
+    if health is None:
+        return None, f"health's memory ({health_place.get('region')}) wasn't recorded"
+    kind = _series(recording, place)
+    if kind is None:
+        return None, f"{rule.place}'s memory ({place.get('region')}) wasn't recorded"
+    allowed = set(rule.allowed or ())
+    for step in np.flatnonzero(np.diff(health[: end + 1]) < 0):
+        i = int(step) + 1
+        if int(kind[i - 1]) not in allowed:
+            reason = (
+                f"health ({subject}) went down from {int(health[i - 1])} to {int(health[i])} "
+                f"while {rule.place} was {int(kind[i - 1])}, not "
+                f"{' or '.join(str(v) for v in sorted(allowed))}"
+            )
+            return _Break(i, rule.describe(), reason), None
+    return None, None
+
+
+_CHECKS = {RuleKind.SETTING: _setting_breaks, RuleKind.ONLY_HITS: _hits_breaks}
+
+
 def _breaks(
     challenge: Challenge, notebook: Notebook, run: RunRecord, end: int, unmet: set[str]
 ) -> tuple[list[_Break], list[str]]:
@@ -225,10 +258,8 @@ def _breaks(
         elif rule.kind is RuleKind.FRESH_NOTEBOOK and not run.fresh_notebook:
             reason = "the lab already knew this game before the run"
             breaks.append(_Break(0, rule.describe(), reason))
-        elif (rule.kind is RuleKind.SETTING or rule.kind in _ROLE_OF) and (
-            rule.describe() not in unmet
-        ):
-            check = _setting_breaks if rule.kind is RuleKind.SETTING else _value_breaks
+        elif (rule.kind in _CHECKS or rule.kind in _ROLE_OF) and rule.describe() not in unmet:
+            check = _CHECKS.get(rule.kind, _value_breaks)
             found, missing = check(rule, notebook, recording, end)
             if found is not None:
                 breaks.append(found)

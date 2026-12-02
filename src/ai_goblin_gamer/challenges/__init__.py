@@ -1,25 +1,30 @@
 """Challenges: what the lab is asked to do, and the rules it must keep (DESIGN.md §3.5)."""
 
 from ai_goblin_gamer.challenges.model import (
+    BUTTON,
     NO_CHEATS,
+    Better,
     Challenge,
     Finish,
     Need,
     Rule,
     RuleKind,
+    Way,
     challenge_from_record,
     challenge_to_record,
     hit_kind_place,
     hit_kind_values,
+    known_values,
     needs,
     offer_finishes,
     offer_hit_kinds,
+    offer_measures,
     offer_rules,
     offer_settings,
     setting_place,
     setting_values,
 )
-from ai_goblin_gamer.challenges.referee import Outcome, RunRecord, Verdict, judge
+from ai_goblin_gamer.challenges.referee import Outcome, RunRecord, Score, Verdict, judge
 from ai_goblin_gamer.challenges.runs import (
     POWER_ON,
     CountedRun,
@@ -33,8 +38,10 @@ from ai_goblin_gamer.challenges.runs import (
 from ai_goblin_gamer.challenges.setup import SetUp, set_up
 
 __all__ = [
+    "BUTTON",
     "NO_CHEATS",
     "POWER_ON",
+    "Better",
     "Challenge",
     "CountedRun",
     "Finish",
@@ -45,17 +52,21 @@ __all__ = [
     "Rule",
     "RuleKind",
     "RunRecord",
+    "Score",
     "SetUp",
     "Verdict",
+    "Way",
     "challenge_from_record",
     "challenge_to_record",
     "hit_kind_place",
     "hit_kind_values",
     "judge",
+    "known_values",
     "load_counted_runs",
     "needs",
     "offer_finishes",
     "offer_hit_kinds",
+    "offer_measures",
     "offer_rules",
     "offer_settings",
     "play_counted_run",

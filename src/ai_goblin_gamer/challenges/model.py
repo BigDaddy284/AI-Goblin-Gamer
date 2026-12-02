@@ -21,7 +21,9 @@ from ai_goblin_gamer.understanding import (
     Finding,
     Notebook,
     Role,
+    role_place,
 )
+from ai_goblin_gamer.understanding.places import value_places
 
 
 class Finish(Enum):
@@ -40,6 +42,7 @@ class RuleKind(Enum):
     NO_THINKING_AHEAD = "no thinking ahead"
     SETTING = "game setup"  # a setting at a chosen value from the start, never changing
     ONLY_HITS = "only certain hits"  # health goes down only during the allowed kinds of hit
+    WAY = "a particular way"  # a value measured at chosen moments, reported as a score
 
 
 _ROLE_OF: dict[RuleKind, Role] = {
@@ -47,6 +50,75 @@ _ROLE_OF: dict[RuleKind, Role] = {
     RuleKind.NO_LIVES_LOST: Role.LIVES,
     RuleKind.NO_CONTINUES: Role.CONTINUES,
 }
+
+
+BUTTON = "button: "
+
+
+class Better(Enum):
+    HIGHER = "as high as possible"
+    LOWER = "as low as possible"
+
+
+@dataclass(frozen=True, slots=True)
+class Way:
+    """A particular way: ``measure`` read at each moment ``when`` happens, reported as a score.
+
+    ``when`` is a value the lab found (each time it goes up) or "button: <name>" (each time
+    that button is newly pressed). With ``apart_from`` the score is the distance between the
+    two values. What is read is the frame before the moment, when the deed was done.
+    """
+
+    measure: str
+    when: str
+    better: Better = Better.HIGHER
+    apart_from: str | None = None
+
+    def __post_init__(self) -> None:
+        for name, text in (("measure", self.measure), ("when", self.when)):
+            if not isinstance(text, str) or not text.strip():
+                raise InvalidValueError(f"a particular way needs its {name}")
+        if self.apart_from is not None and (
+            not isinstance(self.apart_from, str) or not self.apart_from.strip()
+        ):
+            raise InvalidValueError("apart_from must name a value, or be left out")
+        if self.apart_from == self.measure:
+            raise InvalidValueError("a distance needs two different values")
+        if self.when.startswith(BUTTON) and not self.when[len(BUTTON) :].strip():
+            raise InvalidValueError("a button moment needs the button's name")
+        if not isinstance(self.better, Better):
+            raise InvalidValueError(f"better must be a Better, got {self.better!r}")
+
+    @property
+    def button(self) -> str | None:
+        return self.when[len(BUTTON) :] if self.when.startswith(BUTTON) else None
+
+    @property
+    def values(self) -> tuple[str, ...]:
+        """The values it reads: the measure, the other value, and a value moment."""
+        named = [self.measure]
+        if self.apart_from is not None:
+            named.append(self.apart_from)
+        if self.button is None:
+            named.append(self.when)
+        return tuple(named)
+
+    def describe(self) -> str:
+        what = (
+            self.measure
+            if self.apart_from is None
+            else f"the distance from {self.measure} to {self.apart_from}"
+        )
+        moment = f"{self.button} is pressed" if self.button is not None else f"{self.when} goes up"
+        return f"{what} each time {moment}, {self.better.value}"
+
+
+def _check_way(rule: Rule) -> None:
+    if rule.kind is RuleKind.WAY:
+        if not isinstance(rule.way, Way):
+            raise InvalidValueError("a particular way needs a Way")
+    elif rule.way is not None:
+        raise InvalidValueError(f"{rule.kind.value} takes no way")
 
 
 def _check_frames(rule: Rule) -> None:
@@ -109,6 +181,7 @@ class Rule:
     value: int | None = None  # only for game setup: the value it must have
     hits: str | None = None  # only for only certain hits: a kinds-of-hit finding's subject
     allowed: tuple[int, ...] | None = None  # only for only certain hits: the allowed values
+    way: Way | None = None  # only for a particular way
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, RuleKind):
@@ -116,6 +189,7 @@ class Rule:
         _check_frames(self)
         _check_setting(self)
         _check_hits(self)
+        _check_way(self)
 
     @property
     def place(self) -> str:
@@ -132,6 +206,8 @@ class Rule:
         if self.kind is RuleKind.ONLY_HITS:
             values = " or ".join(str(v) for v in self.allowed or ())
             return f"hits only while {self.place} is {values}"
+        if self.kind is RuleKind.WAY and self.way is not None:
+            return f"scored on {self.way.describe()}"
         return str(self.kind.value)
 
     @property
@@ -303,8 +379,35 @@ def _hits_need(rule: Rule, notebook: Notebook) -> Need:
     return Need(rule.describe(), True, f"health is confirmed, and {finding.claim}")
 
 
+def known_values(notebook: Notebook) -> dict[str, Mapping[str, Any]]:
+    """Every value the lab found and can read: mapped values and named roles, by subject."""
+    places = dict(value_places(notebook))
+    for role in Role:
+        named = role_place(notebook, role)
+        if named is not None:
+            places.setdefault(named[0], named[1])
+    return places
+
+
+def _way_need(rule: Rule, notebook: Notebook) -> Need:
+    assert rule.way is not None
+    known = known_values(notebook)
+    missing = [v for v in rule.way.values if v not in known]
+    if missing:
+        return Need(
+            rule.describe(),
+            False,
+            f"the lab hasn't found {', '.join(missing)}, so it can't be measured",
+        )
+    return Need(rule.describe(), True, "measured from values the lab found")
+
+
 def _rule_need(rule: Rule, notebook: Notebook) -> Need:
-    special = {RuleKind.SETTING: _setting_need, RuleKind.ONLY_HITS: _hits_need}.get(rule.kind)
+    special = {
+        RuleKind.SETTING: _setting_need,
+        RuleKind.ONLY_HITS: _hits_need,
+        RuleKind.WAY: _way_need,
+    }.get(rule.kind)
     if special is not None:
         return special(rule, notebook)
     role = _ROLE_OF.get(rule.kind)
@@ -352,9 +455,18 @@ def offer_rules(notebook: Notebook) -> tuple[RuleKind, ...]:
             if kind is RuleKind.SETTING
             else bool(offer_hit_kinds(notebook))
             if kind is RuleKind.ONLY_HITS
+            else bool(offer_measures(notebook))
+            if kind is RuleKind.WAY
             else _rule_need(Rule(kind, 1 if kind is RuleKind.TIME_LIMIT else None), notebook).met
         )
     )
+
+
+def offer_measures(notebook: Notebook) -> tuple[str, ...]:
+    """The values a particular way can measure, or be measured each time they go up."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    return tuple(sorted(known_values(notebook)))
 
 
 def offer_hit_kinds(notebook: Notebook) -> tuple[tuple[str, tuple[int, ...]], ...]:
@@ -415,9 +527,25 @@ def challenge_to_record(challenge: Challenge) -> dict[str, Any]:
                 if r.kind is RuleKind.ONLY_HITS
                 else {}
             )
+            | ({"way": _way_record(r.way)} if r.way is not None else {})
             for r in challenge.rules
         ],
     }
+
+
+def _way_record(way: Way) -> dict[str, Any]:
+    return {
+        "measure": way.measure,
+        "when": way.when,
+        "better": way.better.value,
+        "apart_from": way.apart_from,
+    }
+
+
+def _way_from(record: Mapping[str, Any]) -> Way:
+    return Way(
+        record["measure"], record["when"], Better(record["better"]), record.get("apart_from")
+    )
 
 
 def challenge_from_record(record: Mapping[str, Any]) -> Challenge:
@@ -434,6 +562,7 @@ def challenge_from_record(record: Mapping[str, Any]) -> Challenge:
                     r.get("value"),
                     r.get("hits"),
                     None if r.get("allowed") is None else tuple(r["allowed"]),
+                    None if r.get("way") is None else _way_from(r["way"]),
                 )
                 for r in rules
             ),

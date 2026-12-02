@@ -11,7 +11,7 @@ write, or one that didn't begin at a clean start, can never pass.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
@@ -20,11 +20,14 @@ import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import WriteRecord
 from ai_goblin_gamer.challenges.model import (
+    Better,
     Challenge,
     Finish,
     Rule,
     RuleKind,
+    Way,
     hit_kind_place,
+    known_values,
     needs,
     setting_place,
 )
@@ -53,14 +56,63 @@ class Outcome(Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class Score:
+    """A particular way, measured: never part of the outcome, only reported with it."""
+
+    way: str  # what was measured, as the way describes itself
+    higher: bool  # higher is better (else lower)
+    moments: tuple[tuple[int, int], ...] = ()  # (frame, value) at each moment, in order
+    note: str | None = None  # why nothing could be measured, when it couldn't
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.way, str) or not self.way:
+            raise InvalidValueError("a score says what was measured")
+        if not isinstance(self.higher, bool):
+            raise InvalidValueError("higher must be True or False")
+        if not isinstance(self.moments, tuple) or not all(
+            isinstance(m, tuple) and len(m) == 2 and all(isinstance(v, int) for v in m)
+            for m in self.moments
+        ):
+            raise InvalidValueError("moments must be (frame, value) pairs")
+        if self.moments and self.note is not None:
+            raise InvalidValueError("a measured score has no note")
+
+    @property
+    def best(self) -> int | None:
+        values = [v for _, v in self.moments]
+        if not values:
+            return None
+        return max(values) if self.higher else min(values)
+
+    @property
+    def average(self) -> float | None:
+        values = [v for _, v in self.moments]
+        return sum(values) / len(values) if values else None
+
+    def describe(self) -> str:
+        if self.note is not None:
+            return f"{self.way}: not measured ({self.note})"
+        if not self.moments:
+            return f"{self.way}: nothing to measure (it never happened)"
+        values = ", ".join(str(v) for _, v in self.moments)
+        return (
+            f"{self.way}: {len(self.moments)} time(s), {values}; best {self.best}, "
+            f"average {self.average:.1f}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Verdict:
     outcome: Outcome
     reason: str
     frame: Frame | None = None  # the first broken frame, or the finish for a pass
     rule: str | None = None  # the rule that broke
     unmet: tuple[str, ...] = ()  # why it can't be judged
+    score: Score | None = None  # a particular way, measured; never changes the outcome
 
     def __post_init__(self) -> None:
+        if self.score is not None and not isinstance(self.score, Score):
+            raise InvalidValueError(f"score must be a Score, got {self.score!r}")
         if not isinstance(self.outcome, Outcome):
             raise InvalidValueError(f"outcome must be an Outcome, got {self.outcome!r}")
         if self.outcome is Outcome.FAILED and (self.frame is None or self.rule is None):
@@ -268,18 +320,69 @@ def _breaks(
     return breaks, unseen
 
 
+def _moments(
+    recording: Recording, way: Way, places: Mapping[str, Mapping[str, Any]]
+) -> list[int] | str:
+    """The record indices where the way's moment happened, or why they can't be seen."""
+    button = way.button
+    if button is not None:
+        held = [any(b.name == button for b in r.inputs) for r in recording.records]
+        return [i for i in range(1, len(held)) if held[i] and not held[i - 1]]
+    series = _series(recording, places[way.when])
+    if series is None:
+        return f"{way.when}'s memory wasn't recorded"
+    return [int(i) + 1 for i in np.flatnonzero(np.diff(series) > 0)]
+
+
+def _score(challenge: Challenge, notebook: Notebook, run: RunRecord) -> Score | None:
+    rule = challenge.rule(RuleKind.WAY)
+    if rule is None or rule.way is None:
+        return None
+    way = rule.way
+    score = Score(way.describe(), way.better is Better.HIGHER)
+    places = known_values(notebook)
+    missing = [v for v in way.values if v not in places]
+    if missing:
+        return replace(score, note=f"the lab hasn't found {', '.join(missing)}")
+    recording = run.recording
+    reads = [_series(recording, places[v]) for v in (way.measure, way.apart_from) if v]
+    if any(r is None for r in reads):
+        return replace(score, note="the measured value's memory wasn't recorded")
+    moments = _moments(recording, way, places)
+    if isinstance(moments, str):
+        return replace(score, note=moments)
+    finished, _ = _finish(challenge, notebook, run)
+    end = len(recording) - 1 if finished is None else finished
+    measured = []
+    for i in moments:
+        if i > end:
+            break
+        values = [int(r[i - 1]) for r in reads if r is not None]
+        value = values[0] if len(values) == 1 else abs(values[0] - values[1])
+        measured.append((recording.records[i].frame.number, value))
+    return replace(score, moments=tuple(measured))
+
+
 def judge(challenge: Challenge, notebook: Notebook, run: RunRecord) -> Verdict:
-    """The verdict on one recorded run."""
+    """The verdict on one recorded run, with the particular way's score when one is asked."""
     if not isinstance(challenge, Challenge):
         raise InvalidValueError(f"expected a Challenge, got {challenge!r}")
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     if not isinstance(run, RunRecord):
         raise InvalidValueError(f"expected a RunRecord, got {run!r}")
+    verdict = _judge(challenge, notebook, run)
+    score = _score(challenge, notebook, run)
+    return verdict if score is None else replace(verdict, score=score)
+
+
+def _judge(challenge: Challenge, notebook: Notebook, run: RunRecord) -> Verdict:
     recording = run.recording
     records = recording.records
     last = len(records) - 1
-    missing = [n for n in needs(challenge, notebook) if not n.met]
+    scored = {r.describe() for r in challenge.rules if r.kind is RuleKind.WAY}
+    # A score is only reported: what it can't measure never stops a run being judged.
+    missing = [n for n in needs(challenge, notebook) if not n.met and n.part not in scored]
     unmet = [f"{n.part}: {n.reason}" for n in missing]
     finished, unseen_finish = _finish(challenge, notebook, run)
     if unseen_finish is not None and not any(n.part == challenge.finish.value for n in missing):

@@ -19,7 +19,7 @@ from ai_goblin_gamer.challenges.model import (
     challenge_from_record,
     challenge_to_record,
 )
-from ai_goblin_gamer.challenges.referee import Outcome, RunRecord, Verdict, judge
+from ai_goblin_gamer.challenges.referee import Outcome, RunRecord, Score, Verdict, judge
 from ai_goblin_gamer.cheats import CheatEngine, CheatsOff, CheatsOnError
 from ai_goblin_gamer.core import (
     AdapterError,
@@ -384,6 +384,14 @@ def _verdict_record(verdict: Verdict) -> dict[str, Any]:
         "frame": None if verdict.frame is None else verdict.frame.number,
         "rule": verdict.rule,
         "unmet": list(verdict.unmet),
+        "score": None
+        if verdict.score is None
+        else {
+            "way": verdict.score.way,
+            "higher": verdict.score.higher,
+            "moments": [list(m) for m in verdict.score.moments],
+            "note": verdict.score.note,
+        },
     }
 
 
@@ -394,6 +402,18 @@ def _verdict_from(v: dict[str, Any]) -> Verdict:
         None if v["frame"] is None else Frame(int(v["frame"])),
         v["rule"],
         tuple(v["unmet"]),
+        _score_from(v.get("score")),
+    )
+
+
+def _score_from(record: dict[str, Any] | None) -> Score | None:
+    if record is None:
+        return None
+    return Score(
+        str(record["way"]),
+        bool(record["higher"]),
+        tuple((int(f), int(v)) for f, v in record["moments"]),
+        record.get("note"),
     )
 
 

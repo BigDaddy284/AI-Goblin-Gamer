@@ -439,6 +439,8 @@ def attempt(
         )
         if run.passed and run.proof is not None:
             line += f"; replay: {run.proof.reason}"
+        if run.verdict.score is not None:
+            line += f"; score: {run.verdict.score.describe()}"
         if player.stopped is not None:
             line += f"; the player stopped ({player.stopped})"
         lines.append(line)

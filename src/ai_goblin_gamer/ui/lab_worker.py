@@ -17,12 +17,14 @@ from collections.abc import Callable
 from PySide6.QtCore import QObject, Signal, Slot
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.challenges import RunMoment
 from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
 from ai_goblin_gamer.player import Plan, imagining
 from ai_goblin_gamer.ui.cards import CardMaker
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.memory_grid import MemoryWatch
+from ai_goblin_gamer.ui.run_strip import Strip, StripTracker
 from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.vision import Readout, SpeedGauge, Vision, read_values, readouts
 from ai_goblin_gamer.understanding import Finding, Notebook
@@ -66,6 +68,8 @@ class Watch:
         self._cards = CardMaker()  # this job's discovery and decision cards
         self.thoughts = 0  # plans the lab has made in this job
         self._thought: Thought | None = None  # the newest, until it is sent
+        self._strips = StripTracker()  # the counted run being played, as a run strip
+        self._strip: Strip | None = None  # the newest, until it is sent
 
     @property
     def readouts(self) -> tuple[Readout, ...]:
@@ -104,6 +108,22 @@ class Watch:
         self.thoughts += 1
         self._thought = Thought(plan, self.thoughts)
 
+    def run(self, moment: RunMoment) -> None:
+        """A real frame of a counted run or its replay (a listener for ``watching_runs``): keep
+        the newest run strip, to send with the next screen update. How the run before ended is
+        sent first, so that its last strip is never lost."""
+        if not isinstance(moment, RunMoment):
+            raise InvalidValueError(f"expected a RunMoment, got {moment!r}")
+        if moment.number == 0:
+            self.send_last()
+        self._strip = self._strips.see(moment, self._notebook)
+
+    def send_last(self) -> None:
+        """Send the run strip not yet sent, if any (the worker does this when the job ends)."""
+        if self._strip is not None:
+            self._job.strip.emit(self._strip)
+            self._strip = None
+
     def __call__(self, record: FrameRecord) -> None:
         self._seen(record.frame.number, 1)
 
@@ -126,6 +146,7 @@ class Watch:
             if self._thought is not None:
                 self._job.thinking.emit(self._thought)
                 self._thought = None
+            self.send_last()
             self._job.frame.emit(self.watched, number, image)
 
 
@@ -142,6 +163,7 @@ class LabJob(QObject):
     rules = Signal(object)  # the challenge's checklist (RuleLines), sent after each lab step
     charts = Signal(object)  # the charts of what the lab has measured, sent after each step
     thinking = Signal(object)  # the newest Thought, sent with a screen update when there is one
+    strip = Signal(object)  # the newest run Strip, sent with a screen update and at the end
     line = Signal(str)
     finished = Signal(object)  # what the job returned
     stopped = Signal()
@@ -221,6 +243,7 @@ class LabWorker(QObject):
                 result = work(watch, job.line.emit)
             finally:
                 watch.release()  # however it ends, before anyone hears that it has
+                watch.send_last()
         except LabStoppedError:
             self._ended.emit(job, "stopped", None)
         except Exception as error:  # shown in the window, never hidden

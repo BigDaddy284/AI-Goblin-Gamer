@@ -28,7 +28,14 @@ from scroller_game import (
     place,
 )
 
-from ai_goblin_gamer.challenges import CountedRun, play_counted_run
+from ai_goblin_gamer.challenges import (
+    CountedRun,
+    Outcome,
+    RunMoment,
+    play_counted_run,
+    prove_counted_run,
+    watching_runs,
+)
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
@@ -36,6 +43,7 @@ from ai_goblin_gamer.player import Future, Option, Plan, PlayerAI, think_ahead
 from ai_goblin_gamer.ui.cards import Card, CardKind
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
+from ai_goblin_gamer.ui.run_strip import Strip
 from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.vision import NOMINAL_FPS, Vision
 from ai_goblin_gamer.understanding import Confidence, Notebook
@@ -56,6 +64,7 @@ class Heard(QObject):
         self.console: list[str] = []
         self.cards: list[Card] = []
         self.thoughts: list[Thought] = []
+        self.strips: list[Strip] = []
         self.lines: list[str] = []
         self.ends: list[str] = []
         self.results: list[object] = []
@@ -65,6 +74,7 @@ class Heard(QObject):
         job.console.connect(self.console.append)
         job.card.connect(self.card)
         job.thinking.connect(self.thinking)
+        job.strip.connect(self.strip)
         job.line.connect(self.line)
         job.finished.connect(self.finished)
         job.stopped.connect(self.stopped)
@@ -95,6 +105,12 @@ class Heard(QObject):
         assert isinstance(thought, Thought)
         self.thoughts.append(thought)
         self.told.append("thinking")
+
+    @Slot(object)
+    def strip(self, strip: object) -> None:
+        assert isinstance(strip, Strip)
+        self.strips.append(strip)
+        self.told.append("strip")
 
     @Slot(object)
     def card(self, card: object) -> None:
@@ -593,3 +609,116 @@ def test_a_stop_reaches_the_lab_while_it_imagines(qapp: QApplication) -> None:
     wait_until(qapp, lambda: bool(heard.ends))
     assert heard.ends == ["stopped"]
     assert bytes(game.ram) == before[0]  # the game was put back as the stop came through
+
+
+def moment(game: Scroller, number: int) -> RunMoment:
+    record = FrameRecord(game.current_frame(), frozenset(), {"RAM": bytes(game.ram)})
+    return RunMoment(NO_DAMAGE, record, number)
+
+
+def test_only_the_newest_strip_is_sent_with_a_screen_update_and_the_last_at_the_end(
+    qapp: QApplication,
+) -> None:
+    """T-616b: run strips go with the screen updates, never more often; only the newest; the
+    one not yet sent goes when the job ends, however it ends."""
+    now = [0.0]
+    worker = LabWorker(update_ms=100, clock=lambda: now[0])
+    game = connected()
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(lab_notebook(game))
+        game.watch_frames(watch.frames)
+        try:
+            game.advance_frames(1)  # an update, but no run yet
+            watch.run(moment(game, 0))
+            watch.run(moment(game, 1))
+            now[0] = 0.05
+            game.advance_frames(1)  # too soon for an update
+            now[0] = 0.2
+            game.advance_frames(1)  # an update: the newest strip goes with it
+            now[0] = 0.4
+            game.advance_frames(1)  # an update, nothing new played
+            watch.run(moment(game, 2))  # and no update after it
+        finally:
+            game.watch_frames(None)
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    updates = ["vision", "frame"]
+    assert heard.told == [*updates, "vision", "strip", "frame", *updates, "strip", "frame"]
+    assert [s.frames for s in heard.strips] == [1, 2]
+    assert heard.strips[-1].progress is not None  # from the notebook the lab is looking at
+
+    def failing(watch: Watch, _say: Say) -> None:
+        watch.run(moment(game, 0))
+        raise GoblinError("the emulator went away")
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, failing)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["failed: GoblinError: the emulator went away"]
+    assert [s.frames for s in heard.strips] == [0]  # where it had got to
+    assert heard.strips[0].progress is None  # nothing looked at in this job
+
+
+def test_a_counted_run_and_its_replay_reach_the_strip(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    runs: list[CountedRun] = []
+
+    def work(watch: Watch, _say: Say) -> None:
+        notebook = lab_notebook(game)
+        watch.look(notebook)
+        game.watch_frames(watch.frames)
+        try:
+            with watching_runs(watch.run):
+                player = PlayerAI(game, notebook, NO_DAMAGE)
+                start = game.save_state()
+                run = play_counted_run(
+                    game, CheatEngine(game), notebook, NO_DAMAGE, player, start=start
+                )
+                runs.append(prove_counted_run(game, CheatEngine(game), notebook, run))
+        finally:
+            game.watch_frames(None)
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    played = [s for s in heard.strips if not s.replay]
+    replayed = [s for s in heard.strips if s.replay]
+    assert played
+    assert replayed
+    assert heard.strips == [*played, *replayed]  # the run, then its replay
+    frames = len(runs[0].inputs)
+    assert played[-1].frames == replayed[-1].frames == frames  # each run's end is sent
+    assert played[-1].stages == replayed[-1].stages
+    assert played[-1].current is not None
+    assert played[-1].current.value > 1  # it reached the next level
+    assert [s.frames for s in played] == sorted({s.frames for s in played})  # in order
+    assert played[-1].health_lost == 0  # no damage, and the run passed
+    assert runs[0].verdict.outcome is Outcome.PASSED
+
+
+def test_a_run_moment_must_be_one(qapp: QApplication) -> None:
+    worker = LabWorker(update_ms=0)
+    game = connected()
+    errors: list[str] = []
+
+    def work(watch: Watch, _say: Say) -> None:
+        try:
+            watch.run("frame 3")  # type: ignore[arg-type]
+        except InvalidValueError as exc:
+            errors.append(str(exc))
+
+    job = LabJob()
+    heard = Heard(job)
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert len(errors) == 1
+    assert heard.strips == []

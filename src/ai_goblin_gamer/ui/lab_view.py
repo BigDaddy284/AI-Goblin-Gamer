@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.challenges import watching_runs
 from ai_goblin_gamer.core import Capability, InvalidValueError
 from ai_goblin_gamer.player import watching_thoughts
 from ai_goblin_gamer.player.demonstration import (
@@ -45,6 +46,8 @@ from ai_goblin_gamer.ui.charts import Chart, charts
 from ai_goblin_gamer.ui.console_view import LabConsole
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.memory_grid_view import MemoryGridView
+from ai_goblin_gamer.ui.run_strip import Strip
+from ai_goblin_gamer.ui.run_strip_view import RunStripView
 from ai_goblin_gamer.ui.session_view import (
     RuleLine,
     clock_text,
@@ -155,6 +158,7 @@ class LabView(QWidget):
         session.addWidget(self.step_label, stretch=1)
         session.addWidget(self.clock_label)
         layout.addLayout(session)
+        layout.addWidget(self.run_strip)
         layout.addWidget(self.card_banner)
         layout.addWidget(self._panels(), stretch=1)
         if screen is None:  # on its own: the screen with the thinking-ahead tree beside it
@@ -212,6 +216,7 @@ class LabView(QWidget):
         self.cards.setWordWrap(True)
         self.charts = ChartView()
         self.thinking = ThinkingView()
+        self.run_strip = RunStripView()  # the counted run being played: its route and counters
         self.card: Card | None = None  # the newest card, and when it came
         self.card_at = 0.0
         self.timer = QTimer(self)
@@ -267,6 +272,7 @@ class LabView(QWidget):
         running.rules.connect(self._on_rules)
         running.charts.connect(self._on_charts)
         running.thinking.connect(self._on_thinking)
+        running.strip.connect(self._on_strip)
         running.console.connect(self.console.add)
         running.card.connect(self._on_card)
         running.finished.connect(self._on_finished)
@@ -290,6 +296,7 @@ class LabView(QWidget):
         self.card_banner.hide()
         self.charts.clear()
         self.thinking.clear()
+        self.run_strip.clear()
         self.started_at, self.ended_at = self.clock(), None
         self.step_label.setText(step_label(0))
         self._show_rules(rule_lines(CHALLENGE, None))
@@ -313,7 +320,8 @@ class LabView(QWidget):
 
             adapter.watch_frames(watch.frames)  # every frame the lab plays, whatever plays it
             try:
-                with watching_thoughts(watch.thought):  # every plan it makes, for the tree
+                # every plan it makes for the tree, each real frame of a counted run for the strip
+                with watching_thoughts(watch.thought), watching_runs(watch.run):
                     return demonstrate(
                         adapter, settings=settings, say=say, look=look, decide=watch.decide
                     )
@@ -382,6 +390,11 @@ class LabView(QWidget):
     def _on_thinking(self, thought: object) -> None:
         if isinstance(thought, Thought):
             self.thinking.show_thought(thought)
+
+    @Slot(object)
+    def _on_strip(self, strip: object) -> None:
+        if isinstance(strip, Strip):
+            self.run_strip.show_strip(strip)
 
     @Slot(object)
     def _on_charts(self, made: object) -> None:

@@ -42,6 +42,8 @@ from ai_goblin_gamer.ui.lab_view import (
 )
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
 from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, MainWindow
+from ai_goblin_gamer.ui.run_strip import StageState, Strip
+from ai_goblin_gamer.ui.run_strip_view import NO_RUN
 from ai_goblin_gamer.ui.session_view import RuleLine, summary
 from ai_goblin_gamer.ui.vision import Vision, readouts
 from ai_goblin_gamer.understanding import ESCAPES, Finding, Notebook
@@ -87,10 +89,17 @@ class Seen(QObject):
         self.rules: list[tuple[RuleLine, ...]] = []
         self.console: list[tuple[int, str]] = []  # T-613a: with the steps shown when heard
         self.charts: list[tuple[int, tuple[Chart, ...]]] = []  # T-614b: likewise
+        self.strips: list[Strip] = []  # T-616b
         view.running.vision.connect(self.vision)
         view.running.console.connect(self.logged)
         view.running.rules.connect(self.checklist)
         view.running.charts.connect(self.charted)
+        view.running.strip.connect(self.stripped)
+
+    @Slot(object)
+    def stripped(self, strip: object) -> None:
+        assert isinstance(strip, Strip)
+        self.strips.append(strip)
 
     @Slot(object)
     def charted(self, made: object) -> None:
@@ -180,6 +189,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     cards_shown(view)
     charted(view, seen, result)
     thought_shown(window)
+    strip_shown(view, seen, result)
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)
@@ -265,6 +275,39 @@ def thought_shown(window: MainWindow) -> None:
     assert window.game_view.parentWidget() is beside
 
 
+def strip_shown(view: LabView, seen: Seen, result: Demonstration) -> None:
+    """T-616b: the run strip under the step label, for each counted run and its replay."""
+    assert result.run is not None
+    assert result.cheated is not None
+    frames = len(result.run.inputs)
+    ends = [s for s in seen.strips if s.frames == frames]
+    assert [s.replay for s in ends] == [False, True, False]  # the run, its replay, with a cheat
+    run, replay, _cheated = ends
+    assert run.challenge == replay.challenge == result.run.challenge.name
+    assert run.stages == replay.stages
+    current = run.current
+    assert current is not None
+    below = [s for s in run.stages if s.value < current.value]
+    assert below  # it finished a level: the stage it started in is done
+    assert all(s.state is StageState.DONE for s in below)
+    assert all(s.state is StageState.TO_COME for s in run.stages if s.value > current.value)
+    assert run.health_lost == 0  # no damage taken, as the referee found
+    assert run.lives_lost == 0
+    assert run.progress is not None
+    shown = view.run_strip
+    assert shown.strip == seen.strips[-1] == ends[-1]  # the last counted run, at its end
+    assert [state for _, state in shown.chip_texts()] == [s.state for s in run.stages]
+    assert shown.route.text() == f"{run.progress}:"
+    assert shown.counters.text().startswith("Health lost 0")
+    column = view.layout()
+    assert column is not None
+    under = column.indexOf(view.run_strip)
+    above = column.itemAt(under - 1)
+    session = above.layout() if above is not None else None
+    assert session is not None
+    assert session.indexOf(view.step_label) == 0  # just under the step label
+
+
 def reconnected(
     qapp: QApplication,
     labs: list[Lab],
@@ -282,8 +325,13 @@ def reconnected(
     assert len(known) == len(result.notebook)
     assert second.window.cheats == (result.cheat,)
     assert len(second.window.runs_view.rows()) == 2
-    second.window.lab_view.settings = SHORT
-    second.run(qapp)
+    view = second.window.lab_view
+    view.settings = SHORT
+    view.run_strip.show_strip(Strip("an old run", None, (), 0, 0, 5))
+    assert view.start()
+    assert view.run_strip.strip is None  # a new start clears the strip
+    assert view.run_strip.head.text() == NO_RUN
+    wait_until(qapp, lambda: not view.busy, LONG)
     assert second.window.notebook is known  # the same notebook, brought up to date
     newer = second.window.lab_view.result
     assert newer is not None

@@ -8,7 +8,8 @@ real timeline. The referee gives the verdict; any write during the run can never
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterable
+import threading
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -47,6 +48,41 @@ RUNS = "challenge run"
 # The lab's player: given the latest frame, the buttons to hold next, or None to stop.
 Player = Callable[[FrameRecord], Iterable[Button] | None]
 Watch = Callable[[FrameRecord], object]  # told each real frame of a run as it is recorded
+
+
+@dataclass(frozen=True, slots=True)
+class RunMoment:
+    """One real frame of a counted run (or of its replay), for show mode's run strip."""
+
+    challenge: Challenge
+    record: FrameRecord
+    number: int  # frames into the run: 0 is its first moment, before any input
+    replay: bool = False
+
+
+RunListener = Callable[[RunMoment], object]
+_runs = threading.local()
+
+
+@contextlib.contextmanager
+def watching_runs(listener: RunListener) -> Iterator[None]:
+    """While open, tell ``listener`` every real frame of each counted run, and of each replay,
+    played on this thread. Nested watchers: the innermost one listens until it closes."""
+    if not callable(listener):
+        raise InvalidValueError("a listener must be a function that takes a RunMoment")
+    stack: list[RunListener] = getattr(_runs, "stack", [])
+    _runs.stack = stack
+    stack.append(listener)
+    try:
+        yield
+    finally:
+        stack.pop()
+
+
+def _tell(challenge: Challenge, record: FrameRecord, number: int, *, replay: bool) -> None:
+    stack: list[RunListener] = getattr(_runs, "stack", [])
+    if stack:
+        stack[-1](RunMoment(challenge, record, number, replay))
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,8 +217,11 @@ def _play(
     place: dict[str, Any] | None,
     max_frames: int,
     watch: Watch | None = None,
+    challenge: Challenge | None = None,
 ) -> _Played:
     played = _Played(recorder.start(), [], [], [])
+    if challenge is not None:
+        _tell(challenge, played.latest, 0, replay=False)
     first_progress = _progress(played.latest, place)
     while len(played.inputs) < max_frames:
         loads = adapter.state_loads
@@ -202,6 +241,8 @@ def _play(
         played.inputs.append(tuple(sorted(b.name for b in held)))
         if watch is not None:
             watch(played.latest)  # a real frame of the run, never an imagined one
+        if challenge is not None:
+            _tell(challenge, played.latest, len(played.inputs), replay=False)
         progress = _progress(played.latest, place)
         if first_progress is not None and progress is not None and progress > first_progress:
             break  # a level was finished
@@ -238,7 +279,7 @@ def play_counted_run(  # noqa: PLR0913 - the run's parts, each a keyword after t
     recorder = _recorder(adapter)
     place = _level_place(notebook, challenge.finish)
     try:
-        played = _play(adapter, recorder, player, place, max_frames, watch)
+        played = _play(adapter, recorder, player, place, max_frames, watch, challenge)
     except BaseException:
         _release_buttons(adapter)
         raise
@@ -374,11 +415,13 @@ def prove_counted_run(
             f"but the run started at frame {run.start_frame}"
         )
         return replace(run, proof=ReplayProof(False, reason))
+    _tell(run.challenge, latest, 0, replay=True)
     try:
-        for step in run.inputs:
+        for number, step in enumerate(run.inputs, start=1):
             latest = recorder.step(named[name] for name in step)
             if watch is not None:
                 watch(latest)
+            _tell(run.challenge, latest, number, replay=True)
     except AdapterError as exc:
         _release_buttons(adapter)
         return replace(run, proof=ReplayProof(False, f"the replay was broken: {exc}"))

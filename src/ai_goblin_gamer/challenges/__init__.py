@@ -33,11 +33,14 @@ from ai_goblin_gamer.challenges.runs import (
     CountedRun,
     Player,
     ReplayProof,
+    RunListener,
+    RunMoment,
     Watch,
     load_counted_runs,
     play_counted_run,
     prove_counted_run,
     save_counted_run,
+    watching_runs,
 )
 from ai_goblin_gamer.challenges.setup import SetUp, set_up
 
@@ -55,6 +58,8 @@ __all__ = [
     "ReplayProof",
     "Rule",
     "RuleKind",
+    "RunListener",
+    "RunMoment",
     "RunRecord",
     "Score",
     "SetUp",
@@ -83,4 +88,5 @@ __all__ = [
     "setting_values",
     "stage_findings",
     "stages_looked_at",
+    "watching_runs",
 ]

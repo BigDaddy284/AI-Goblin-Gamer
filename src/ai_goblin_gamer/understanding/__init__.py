@@ -32,6 +32,7 @@ from ai_goblin_gamer.understanding.finish import (
     find_progress,
     rejudge_end_of_level,
 )
+from ai_goblin_gamer.understanding.hits import HIT_KIND, HITS, find_hit_kinds
 from ai_goblin_gamer.understanding.mapping import (
     MappingReport,
     MappingSettings,
@@ -86,6 +87,8 @@ from ai_goblin_gamer.understanding.starting import PLAY_START, PlayStart, StartP
 __all__ = [
     "END_OF_GAME",
     "END_OF_LEVEL",
+    "HITS",
+    "HIT_KIND",
     "PLAY_START",
     "SETTING",
     "SETTINGS",
@@ -137,6 +140,7 @@ __all__ = [
     "evidence_to_record",
     "find_candidates",
     "find_events",
+    "find_hit_kinds",
     "find_progress",
     "find_relationships",
     "find_settings",

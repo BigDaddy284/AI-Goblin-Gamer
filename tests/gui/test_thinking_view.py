@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from by_hand import ByHand, Clock
 from PySide6.QtWidgets import QApplication
+from qt_wait import wait_until
 from scroller_game import RIGHT
 
 from ai_goblin_gamer.core import InvalidValueError
@@ -97,9 +98,11 @@ def test_the_chosen_line_is_scrolled_into_view(qapp: QApplication) -> None:
     view.show()
     qapp.processEvents()
     view.show_thought(Thought(late, 1))
-    qapp.processEvents()
     (chosen,) = view.chosen_items()
-    assert view.tree.visualItemRect(chosen).intersects(view.tree.viewport().rect())
+    # the tree lays itself out when the event loop gets to it, sooner on some systems than others
+    wait_until(
+        qapp, lambda: view.tree.visualItemRect(chosen).intersects(view.tree.viewport().rect())
+    )
     view.close()
 
 

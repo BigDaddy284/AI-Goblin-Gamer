@@ -528,3 +528,58 @@ def test_practice_game_black_box() -> None:
     finding = first.to_finding()
     assert finding.confidence is Confidence.CONFIRMED
     assert Together.from_finding(finding) == first
+
+
+# --- T-630c: a readable line for many buttons -------------------------------------------------
+
+
+def many(pairs: int, threes: int = 0) -> Together:
+    """A hand-made result on six working buttons: the first ``pairs`` pairs and ``threes``
+    threes do something of their own, the others play out as their first button does."""
+    pad = "ABCDEF"
+    held = [Held((name,)) for name in pad]
+    for size, adding in ((2, pairs), (3, threes)):
+        for i, combo in enumerate(itertools.combinations(pad, size)):
+            held.append(Held(combo) if i < adding else Held(combo, combo[:1]))
+    return Together(Frame(3), "s1", 20, 2, 3, 3, tuple(held))
+
+
+def test_up_to_nine_sets_of_a_size_are_all_named() -> None:
+    assert many(9, 2).claim() == (
+        "held for 20 frames: 9 of the 15 pairs do something neither button does alone "
+        "(A+B, A+C, A+D, A+E, A+F, B+C, B+D, B+E, B+F), 6 play out exactly as a smaller part "
+        "of them does; 2 of the 20 threes do something no smaller part of them does "
+        "(A+B+C, A+B+D), 18 play out exactly as a smaller part of them does"
+    )
+
+
+def test_with_more_the_first_eight_are_named_and_the_rest_counted() -> None:
+    assert many(10).claim() == (
+        "held for 20 frames: 10 of the 15 pairs do something neither button does alone "
+        "(A+B, A+C, A+D, A+E, A+F, B+C, B+D, B+E and 2 more), 5 play out exactly as a smaller "
+        "part of them does; 0 of the 20 threes do something no smaller part of them does, "
+        "20 play out exactly as a smaller part of them does"
+    )
+
+
+def test_each_size_is_shortened_on_its_own_and_the_finding_keeps_every_set() -> None:
+    found = many(15, 12)
+    claim = (
+        "held for 20 frames: 15 of the 15 pairs do something neither button does alone "
+        "(A+B, A+C, A+D, A+E, A+F, B+C, B+D, B+E and 7 more); 12 of the 20 threes do "
+        "something no smaller part of them does (A+B+C, A+B+D, A+B+E, A+B+F, A+C+D, A+C+E, "
+        "A+C+F, A+D+E and 4 more), 8 play out exactly as a smaller part of them does"
+    )
+    assert found.claim() == claim
+    finding = found.to_finding()
+    assert finding.claim == claim
+    sets = finding.evidence[0].details["sets"]
+    assert len(sets) == 6 + 15 + 20  # every set, named or not
+    assert [tuple(s["buttons"]) for s in sets if s["same_as"] is None] == [
+        h.buttons for h in found.held if h.adds
+    ]
+    kept = finding_from_record(json.loads(json.dumps(finding_to_record(finding))))
+    assert Together.from_finding(kept) == found
+    assert Together.from_finding(kept).claim() == claim
+    assert len(found.adding(2)) == 15  # what the player builds its moves from is not shortened
+    assert len(found.adding(3)) == 12

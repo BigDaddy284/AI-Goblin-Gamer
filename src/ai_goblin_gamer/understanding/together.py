@@ -37,6 +37,7 @@ DEFAULT_FRAMES = 20
 DEFAULT_REPEATS = 2
 DEFAULT_MOST = 3
 LIMIT = 400  # sets tried at most; with more, the largest size is left out
+NAMED = 8  # sets of one size named in the claim when there are more than one more than this
 
 Names = tuple[str, ...]
 Place = tuple[str, int]  # (region, address)
@@ -180,7 +181,11 @@ class Together:
             smaller = "neither button does alone" if size == 2 else "no smaller part of them does"
             text = f"{len(adding)} of the {total} {_sized(size)} do something {smaller}"
             if adding:
-                text += f" ({', '.join(_named(names) for names in adding)})"
+                # Every set is in the evidence; the line names them all only while it reads well.
+                shown = adding if len(adding) <= NAMED + 1 else adding[:NAMED]
+                rest = len(adding) - len(shown)
+                text += f" ({', '.join(_named(names) for names in shown)}"
+                text += f" and {rest} more)" if rest else ")"
             if same:
                 text += f", {len(same)} play out exactly as a smaller part of them does"
             if unknown:

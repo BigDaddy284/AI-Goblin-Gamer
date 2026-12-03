@@ -43,8 +43,10 @@ class Opening(EmulatorAdapter):
         menu: bool = False,
         boot: int = 0,
         fade: int = 10,
+        every_menu: bool = False,
     ) -> None:
         super().__init__()
+        self.every_menu = every_menu  # every opening screen is such a menu, not only the first
         self.unsteady: random.Random | None = None  # set: the last byte changes on its own
         self.boot = boot  # frames from power-on during which no input is taken
         self.fade = fade  # frames after an opening screen is left before input is taken
@@ -88,7 +90,7 @@ class Opening(EmulatorAdapter):
             ram[WAIT] -= 1
             return
         if ram[SCREEN] < len(self.screens):
-            if self.menu and ram[SCREEN] == 0:
+            if self.menu and (ram[SCREEN] == 0 or self.every_menu):
                 for button, step in ((LEFT, 255), (RIGHT, 1), (SELECT, 2)):
                     if new & (1 << BUTTONS.index(button)):
                         ram[CHOICE] = (ram[CHOICE] + step) % 256
@@ -136,9 +138,14 @@ class Opening(EmulatorAdapter):
 
 
 def game(
-    *screens: Button, dead: bool = False, menu: bool = False, boot: int = 0, fade: int = 10
+    *screens: Button,
+    dead: bool = False,
+    menu: bool = False,
+    boot: int = 0,
+    fade: int = 10,
+    every_menu: bool = False,
 ) -> Opening:
-    adapter = Opening(screens, dead=dead, menu=menu, boot=boot, fade=fade)
+    adapter = Opening(screens, dead=dead, menu=menu, boot=boot, fade=fade, every_menu=every_menu)
     adapter.connect()
     return adapter
 
@@ -425,3 +432,148 @@ def test_a_moment_is_told_by_the_memory_the_game_can_change() -> None:
     adapter.ram[7] = 0
     adapter.ram[POS] = 1
     assert starting._moment(adapter, frozenset({("RAM", 7)})) != first
+
+
+# --- T-628a: opening screens in a row that the same button answers --------------------------
+
+
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_screens_in_a_row_left_by_the_same_button_are_all_passed(count: int) -> None:
+    # On each of them only Start does anything, and nothing steers: by which buttons answer,
+    # the second looks like the first. It is another moment all the same.
+    adapter = game(*[START] * count)
+    start = reach_play(adapter)
+    assert [(p.button, p.press) for p in start.presses] == [(START, Press.TAP)] * count
+    assert [p.responsive_after for p in start.presses[:-1]] == [()] * (count - 1)
+    assert start.responsive == ("Jump", "Left", "Right")
+    assert adapter.ram[SCREEN] == count
+    assert adapter.states == {}
+    assert adapter.history.clean
+    reached = bytes(adapter.ram), adapter.frame
+    assert replayed(adapter, start) == reached  # the recorded way in leads there again
+    assert PlayStart.from_finding(start.to_finding()) == start
+
+
+def test_the_press_that_leaves_a_screen_is_followed_not_one_that_changes_a_choice() -> None:
+    # Every opening screen is a menu: Left, Right and Select change a choice (and can again,
+    # for ever), Start leaves. The same four buttons answer on each, and none steers. Start
+    # changes the most, so it is the one followed.
+    adapter = game(START, START, START, menu=True, every_menu=True)
+    start = reach_play(adapter)
+    assert [p.button for p in start.presses] == [START, START, START]
+    assert start.responsive == ("Jump", "Left", "Right")
+    assert adapter.ram[SCREEN] == 3
+    assert adapter.ram[CHOICE] == 0  # no choice was changed on the way
+
+
+def test_more_screens_than_presses_allowed_and_the_game_is_put_back() -> None:
+    adapter = game(*[START] * 7)
+    start = reach_play(adapter)  # six presses at most
+    assert start.presses == ()
+    assert start.responsive == ()
+    assert adapter.ram[SCREEN] == 0
+    assert start.reached == Frame(0)
+    assert adapter.states == {}
+    assert start.describe().startswith("not found:")
+    further = reach_play(adapter, steps=8)
+    assert [p.button for p in further.presses] == [START] * 7
+    assert adapter.ram[SCREEN] == 7
+
+
+def test_in_play_a_press_to_the_same_buttons_is_still_not_followed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Once buttons steer, a press that leads to another moment with the same buttons answering
+    # is ordinary play, not another screen: nothing is pressed, as before.
+    adapter = game()
+    learned = count_learning(monkeypatch)
+    start = reach_play(adapter)
+    assert start.presses == ()
+    assert adapter.frame == 0
+    assert len(learned) <= 7  # the start, and once for each press that ends somewhere new
+
+
+def test_it_says_when_no_moment_was_found_where_a_button_steers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = game(*[START] * 7)
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        reach_play(adapter, steps=2)
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines[-1] == (
+        "Reaching play: no moment was found where a button steers the game, after 2 presses "
+        "(Start tapped, Start tapped); back at frame 0, where these buttons do something: Start"
+    )
+    found = game(START)
+    caplog.clear()
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        reach_play(found)
+    assert not any("no moment was found" in r.getMessage() for r in caplog.records)
+
+
+class WithOptions(Opening):
+    """From the first screen Select opens an options screen, where four buttons each act once
+    and nothing leaves; Start begins play."""
+
+    def _tick(self) -> None:
+        ram = self.ram
+        mask = sum(1 << BUTTONS.index(b) for b in self.held)
+        new = mask & ~ram[PREVIOUS]
+        opening = ram[SCREEN] == 0 and ram[CHOICE] == 0 and new & (1 << BUTTONS.index(SELECT))
+        if not opening and ram[CHOICE] < 128:
+            super()._tick()
+            return
+        ram[NOISE] = (ram[NOISE] * 5 + 3) % 256
+        ram[PREVIOUS] = mask
+        if opening:
+            ram[CHOICE] = 128
+            return
+        for place, button in enumerate((LEFT, RIGHT, JUMP, SELECT)):
+            if new & (1 << BUTTONS.index(button)):
+                ram[CHOICE] = 128 | ((ram[CHOICE] + (1 << place)) % 128)
+
+
+def test_a_press_into_play_is_taken_before_one_to_a_screen_with_more_buttons() -> None:
+    # Select leads to a screen where four buttons answer (more than the three that steer in
+    # play) and none steers; Start leads to play. Steering is what is looked for.
+    adapter = WithOptions((START,))
+    adapter.connect()
+    start = reach_play(adapter)
+    assert [p.button for p in start.presses] == [START]
+    assert start.responsive == ("Jump", "Left", "Right")
+    assert adapter.ram[CHOICE] == 0
+
+
+class Scrambling(Opening):
+    """On the first screen (a menu) Select also changes two more bytes, every time, and leaves
+    nothing: the biggest change there, and it leads nowhere."""
+
+    def _tick(self) -> None:
+        ram = self.ram
+        mask = sum(1 << BUTTONS.index(b) for b in self.held)
+        if ram[SCREEN] == 0 and mask & ~ram[PREVIOUS] & (1 << BUTTONS.index(SELECT)):
+            ram[POS] = (ram[POS] + 7) % 256
+            ram[AIR] = (ram[AIR] + 3) % 256
+        super()._tick()
+
+
+def test_a_screen_other_buttons_answer_is_followed_before_a_bigger_change_on_this_one() -> None:
+    # Start leads to a screen that only Select answers: buttons not seen answering before, so
+    # somewhere else for sure. On the first screen Select changes more than Start does, but
+    # the same buttons answer afterwards.
+    adapter = Scrambling((START, SELECT), menu=True)
+    adapter.connect()
+    start = reach_play(adapter)
+    assert [p.button for p in start.presses] == [START, SELECT]
+    assert start.presses[0].responsive_after == ()
+    assert start.responsive == ("Jump", "Left", "Right")
+    assert (adapter.ram[POS], adapter.ram[AIR]) == (0, 0)  # Select never pressed on the menu
+
+
+def test_one_press_is_said_as_one_press(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        reach_play(game(START, START), steps=1)
+    assert caplog.records[-1].getMessage() == (
+        "Reaching play: no moment was found where a button steers the game, after 1 press "
+        "(Start tapped); back at frame 0, where these buttons do something: Start"
+    )

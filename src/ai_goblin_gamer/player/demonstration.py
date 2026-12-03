@@ -261,9 +261,18 @@ def _map(state: _Run) -> bool:
     check_limits(adapter, engine, book, frames=plan.limit_frames)
     find_running_out_costs(adapter, engine, book, state.plays[0])
     escapes = measure_escapes(adapter, book, state.start, state.plays)  # no cheats: none on
+    if found.responsive:
+        way_in = (
+            f"started from power-on and pressed {len(found.presses)} button(s) to reach play "
+            f"(frame {found.reached.number})"
+        )
+    else:  # said plainly: what follows was mapped where no button steers anything
+        way_in = (
+            "play was not found: no button steers the game at any moment the lab reached "
+            f"from power-on; mapped from frame {found.reached.number} all the same"
+        )
     lines = [
-        f"started from power-on and pressed {len(found.presses)} button(s) to reach play "
-        f"(frame {found.reached.number})",
+        way_in,
         _role_line(book, Role.LIVES.subject, "lives"),
         _role_line(book, Role.HEALTH.subject, "health"),
         _role_line(book, Role.POSITION.subject, "position"),

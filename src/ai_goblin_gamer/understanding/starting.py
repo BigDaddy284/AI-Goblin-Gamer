@@ -276,15 +276,16 @@ def reach_play(
     *,
     frames: int = 20,
     settle: int = 30,
-    steps: int = 3,
+    steps: int = 6,
     wait: int = 120,
     patience: int = 1800,
 ) -> PlayStart:
     """Press buttons until the most buttons steer the game; the game is left at that moment.
 
     A press that doesn't make more buttons respond may still lead somewhere new (another
-    opening screen, answered by a different button), so it is followed too, up to ``steps``
-    presses; at the end the game is put at the moment where the most buttons responded.
+    opening screen, whether a different button answers it or the same one), so it is followed
+    too, up to ``steps`` presses; at the end the game is put at the moment where the most
+    buttons responded.
     Where no button answers, ``wait`` frames of nothing are played at a time, for up to
     ``patience`` frames.
     """
@@ -311,7 +312,8 @@ def reach_play(
             ", ".join(_active(effects)) or "none",
             ", ".join(before) or "none",
         )
-        seen = {_active(effects)}
+        first_active = _active(effects)
+        seen = {first_active}
         moments.append(adapter.save_state())
         best_count, best_at = len(before), 0
         for _ in range(steps):
@@ -336,9 +338,19 @@ def reach_play(
             effects = after_effects
             if len(after) > best_count:
                 best_count, best_at = len(after), len(presses)
+        tried = tuple(presses)
         if best_at < len(presses):  # the last presses led nowhere better: go back
             adapter.load_state(moments[best_at])
             presses = presses[:best_at]
+        if best_count == 0:
+            LOG.info(
+                "Reaching play: no moment was found where a button steers the game, after %s "
+                "(%s); back at frame %d, where these buttons do something: %s",
+                "1 press" if len(tried) == 1 else f"{len(tried)} presses",
+                ", ".join(f"{p.button.name} {p.press.value}" for p in tried) or "none",
+                adapter.current_frame().number,
+                ", ".join(first_active) or "none",
+            )
     finally:
         for handle in (began, *moments):
             with contextlib.suppress(GoblinError):
@@ -358,16 +370,17 @@ def _next_press(
 ) -> tuple[ControlEffect, tuple[ControlEffect, ...], tuple[str, ...], int] | None:
     """The press after which the most buttons steer the game, if that is more than now;
     failing that, the press that leads to the largest set of active buttons not seen yet
-    (another screen, answered by other buttons). With it, the frames of nothing played after
-    its settle until a button answered.
+    (another screen, answered by other buttons); failing that, while no button steers yet, the
+    press that leads somewhere of its own and changes the most there (another screen that the
+    same buttons answer: a press that leaves a screen changes more than one that moves a
+    choice on it). With it, the frames of nothing played after its settle until a button
+    answered.
 
     A press that leads to the same moment as doing nothing, or as a press already looked at,
     is not looked at again."""
     more: tuple[ControlEffect, tuple[ControlEffect, ...], tuple[str, ...], int] | None = None
-    new: (
-        tuple[ControlEffect, tuple[ControlEffect, ...], tuple[str, ...], int, tuple[str, ...]]
-        | None
-    ) = None
+    new: tuple[ControlEffect, tuple[ControlEffect, ...], tuple[str, ...], int] | None = None
+    rank: tuple[int, int] | None = None  # of ``new``: how many unseen buttons, how much change
     aside = frozenset(effects[0].set_aside) if effects else frozenset()
     here = adapter.save_state()
     try:
@@ -396,13 +409,15 @@ def _next_press(
             )
             if len(after) > len(current) and (more is None or len(after) > len(more[2])):
                 more = (effect, after_effects, after, rested)
-            if active and active not in seen and (new is None or len(active) > len(new[4])):
-                new = (effect, after_effects, after, rested, active)
+            unseen = active not in seen
+            if not active or not (unseen or not current):
+                continue  # in play, another moment with the same buttons is just play
+            ranked = (len(active) if unseen else 0, len(effect.touched))
+            if rank is None or ranked > rank:
+                new, rank = (effect, after_effects, after, rested), ranked
     finally:
         with contextlib.suppress(GoblinError):
             adapter.load_state(here)
         with contextlib.suppress(GoblinError):
             adapter.release_state(here)
-    if more is not None:
-        return more
-    return None if new is None else new[:4]
+    return more if more is not None else new

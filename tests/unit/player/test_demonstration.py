@@ -110,6 +110,8 @@ def test_every_step_on_the_practice_game(seed: int) -> None:
 
     result = demonstrate(game, say=said.append, look=look, decide=decide)
     report = result.report()
+    assert "button(s) to reach play (frame " in result.steps[1].text()
+    assert "play was not found" not in report
     assert result.complete, report
     assert [s.title for s in result.steps] == list(TITLES)
     assert said == [s.text() for s in result.steps]  # each step said as it finished
@@ -162,6 +164,12 @@ def test_nothing_to_name_stops_at_mapping_and_skips_the_rest() -> None:
     assert outcomes == [StepOutcome.DONE, StepOutcome.NOT_DONE] + [StepOutcome.SKIPPED] * 5
     assert "lives: not found" in result.steps[1].text()
     assert "what gets out of a hit: not measured (no value is named" in result.steps[1].text()
+    # T-628a: it says play itself was not found, not that it pressed 0 buttons to reach it.
+    assert (
+        "play was not found: no button steers the game at any moment the lab reached from "
+        "power-on; mapped from frame 0 all the same"
+    ) in result.steps[1].text()
+    assert "to reach play" not in result.steps[1].text()
     assert all("step 2 wasn't done" in s.text() for s in result.steps[2:])
     assert result.run is None
     assert not result.complete

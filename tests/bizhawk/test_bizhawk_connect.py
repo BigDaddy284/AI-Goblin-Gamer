@@ -66,7 +66,10 @@ def test_no_bridge_times_out_quickly() -> None:
 
 
 def test_frame_command() -> None:
-    assert frame_command("1 GAME") == b"6 1 GAME"
+    # The message ends with its check (the bytes before it, counted); EmuHawk's own length
+    # prefix counts the whole message, check included.
+    assert frame_command("1 GAME") == b"9 1 GAME #6"
+    assert frame_command("12 BUTTONS 5031204c656674") == b"29 12 BUTTONS 5031204c656674 #25"
 
 
 @pytest.mark.parametrize(
@@ -127,8 +130,8 @@ def test_handshake_and_requests(make_pair: MakePair, prefixed: bool, dribble: bo
     [
         Behaviour(greeting="HELLO someone-else 1"),
         Behaviour(greeting="HELLO goblin-bridge 1"),  # a script from before T-622a
-        Behaviour(greeting="HELLO goblin-bridge 3"),  # a script from before T-624b
-        Behaviour(greeting="HELLO goblin-bridge 5"),
+        Behaviour(greeting="HELLO goblin-bridge 4"),  # a script from before T-631
+        Behaviour(greeting="HELLO goblin-bridge 6"),
         Behaviour(greeting=None),
         Behaviour(raw_greeting=b"\x00\x01garbage\n"),
     ],
@@ -165,7 +168,7 @@ def test_greeting_names_expected_version() -> None:
     # Protocol 2 (T-622a): CAPS names unreadable domains and ADVANCE runs paused EmuHawk.
     # Protocol 3 (T-623d): a READ may ask for up to 65536 bytes.
     # Protocol 4 (T-624b): HASH, so only memory that changed is fetched.
-    assert GREETING == "HELLO goblin-bridge 4"
+    assert GREETING == "HELLO goblin-bridge 5"
 
 
 # --- request failures ---------------------------------------------------------------------

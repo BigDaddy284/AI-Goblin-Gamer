@@ -111,11 +111,20 @@ def test_a_reply_that_comes_late_is_waited_for_when_there_is_patience(
     lines = [r.getMessage() for r in caplog.records if "EmuHawk" in r.getMessage()]
     assert lines[0] == (
         "EmuHawk has not answered for 0.5 s; waiting up to 5 s more (a menu left open in "
-        "EmuHawk, or its window being moved, holds the game up until it is let go)"
+        "EmuHawk, or its window being moved, holds the game up until it is let go). The "
+        "request (FRAME) has been sent again, in case it was lost on the way"
     )
     assert caplog.records[0].levelname == "WARNING"
-    assert lines[1].startswith("EmuHawk answered again after 1.")
-    assert len(lines) == 2  # said once each, however many waits it took
+    # Asked again when the wait so far had doubled (T-631), said as information.
+    assert lines[1] == "EmuHawk still has not answered FRAME after 1 s; sent it again"
+    assert lines[2].startswith("EmuHawk answered again after 1.")
+    assert lines[2].endswith(" s (asked 3 times)")
+    assert len(lines) == 3
+    assert [r.levelname for r in caplog.records if "EmuHawk" in r.getMessage()] == [
+        "WARNING",
+        "INFO",
+        "INFO",
+    ]
 
 
 def test_patience_runs_out_and_the_reason_says_how_long(make_pair: MakePair) -> None:
@@ -129,13 +138,16 @@ def test_patience_runs_out_and_the_reason_says_how_long(make_pair: MakePair) -> 
         adapter.game_id()
 
 
-def test_without_patience_a_late_reply_is_not_waited_for(make_pair: MakePair) -> None:
-    adapter, _ = make_pair(Behaviour(held_up={"FRAME": 1.3}))
+def test_without_patience_a_late_reply_is_asked_for_once_more_and_no_longer(
+    make_pair: MakePair,
+) -> None:
+    adapter, _ = make_pair(Behaviour(held_up={"FRAME": 1.6}))
     assert adapter.patience == 0  # as the window's own reads use it
     began = time.monotonic()
     with pytest.raises(AdapterError, match=r"EmuHawk stopped answering \(timed out\)"):
         adapter.current_frame()
-    assert time.monotonic() - began < 0.9  # one usual wait of 0.5 s, never a second
+    # The usual wait of 0.5 s, the request sent again (T-631), the usual wait once more.
+    assert 0.9 < time.monotonic() - began < 1.4
 
 
 def test_emuhawk_closing_during_the_wait_is_noticed_at_once(make_pair: MakePair) -> None:
@@ -173,11 +185,12 @@ def test_one_wait_running_out_is_enough_whatever_the_clock_says(
     make_pair: MakePair, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Seen on Windows in CI: a wait of 0.5 s ran out, a clock said 0.4999 s had passed, and the
-    # adapter waited a second time. The waits that ran out are what count, not a clock.
+    # adapter waited once too often. The waits that ran out are what count, not a clock.
     adapter, _ = make_pair(Behaviour(silent={"FRAME"}))
     real = time.monotonic
     monkeypatch.setattr(time, "monotonic", lambda: real() * 0.9)  # a clock that runs slow
     began = real()
     with pytest.raises(AdapterError, match="timed out"):
         adapter.current_frame()
-    assert real() - began < 0.9  # the one wait of 0.5 s
+    # The wait of 0.5 s, then one more after the request is sent again (T-631): not a third.
+    assert 0.9 < real() - began < 1.4

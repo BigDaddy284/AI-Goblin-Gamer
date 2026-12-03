@@ -4,7 +4,7 @@
 -- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
-local PROTOCOL = 4
+local PROTOCOL = 5
 
 local function send(text)
   comm.socketServerSend(text .. "\n")
@@ -14,16 +14,28 @@ local function tohex(s)
   return (s:gsub(".", function(c) return string.format("%02x", string.byte(c)) end))
 end
 
+-- The last request answered and its reply. The lab sends a request again when no reply has
+-- come (EmuHawk can lose a byte on the way in, or be held up); the same id again gets the
+-- same reply again and is not carried out twice.
+local answered_id = nil
+local answered_with = nil
+
+local function reply(id, text)
+  answered_id = id
+  answered_with = text
+  send(text)
+end
+
 local function reply_ok(id, payload)
   if payload ~= nil and payload ~= "" then
-    send("R" .. id .. " OK " .. payload)
+    reply(id, "R" .. id .. " OK " .. payload)
   else
-    send("R" .. id .. " OK")
+    reply(id, "R" .. id .. " OK")
   end
 end
 
 local function reply_err(id, message)
-  send("R" .. id .. " ERR " .. tohex(tostring(message)))
+  reply(id, "R" .. id .. " ERR " .. tohex(tostring(message)))
 end
 
 local handlers = {}
@@ -240,10 +252,25 @@ end
 
 local running = true
 
+-- Every message from the lab ends with " #<n>", n the number of bytes before it. A message
+-- that arrived damaged (cut short, or read from the wrong place after a lost byte) fails
+-- that check and is dropped without a word: the lab gets no reply and sends it again.
+local function checked(message)
+  local body, count = string.match(message, "^(.*) #(%d+)$")
+  if body == nil or tonumber(count) ~= #body then return nil end
+  return body
+end
+
 local function handle(message)
-  local parts = split(message)
+  local body = checked(message)
+  if body == nil then return end
+  local parts = split(body)
   local id, command = parts[1], parts[2]
-  if id == nil or command == nil then return end
+  if id == nil or command == nil or not string.match(id, "^%d+$") then return end
+  if id == answered_id then
+    send(answered_with)
+    return
+  end
   if command == "BYE" then
     drop_states()
     running = false

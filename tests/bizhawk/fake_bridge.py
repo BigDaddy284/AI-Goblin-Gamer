@@ -16,7 +16,7 @@ from png_encode import encode_png
 
 from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
-GREETING = "HELLO goblin-bridge 4"
+GREETING = "HELLO goblin-bridge 5"
 
 
 @dataclass
@@ -44,6 +44,10 @@ class Behaviour:
     # Seconds a command's next reply is held back, once (EmuHawk held up by an open menu).
     held_up: dict[str, float] = field(default_factory=dict)
     hang_up_after: dict[str, float] = field(default_factory=dict)  # seconds, then hangs up
+    # Commands not answered until asked this many times (the first copies got lost on the way).
+    deaf_until: dict[str, int] = field(default_factory=dict)
+    # Before the reply to these, one more reply to the request before (a late repeat).
+    stale_first: set[str] = field(default_factory=set)
 
 
 class FakeBridge:
@@ -60,7 +64,11 @@ class FakeBridge:
         self.seed = seed
         self.game = PracticeGame(seed)
         self.reconnect = reconnect
-        self.received: list[str] = []
+        self.received: list[str] = []  # every request that arrived whole, without its check
+        self.received_at: list[float] = []  # when each arrived (time.monotonic)
+        self.damaged: list[str] = []  # messages whose check was wrong or missing: dropped
+        self.answered: tuple[str, list[bytes]] | None = None  # the last id answered, its reply
+        self._sending: list[bytes] | None = None
         self.held: tuple[str, ...] = ()
         self.speed = 100
         self.states: dict[str, bytes] = {}
@@ -95,10 +103,18 @@ class FakeBridge:
             if not self.reconnect:
                 return
 
-    def _send(self, sock: socket.socket, text: str) -> None:
+    def _framed(self, text: str) -> bytes:
         message = (text + "\n").encode()
         if self.behaviour.prefixed:
             message = str(len(message)).encode() + b" " + message
+        return message
+
+    def _send(self, sock: socket.socket, text: str) -> None:
+        self._put(sock, self._framed(text))
+
+    def _put(self, sock: socket.socket, message: bytes) -> None:
+        if self._sending is not None:
+            self._sending.append(message)  # kept, to answer the same request again
         if self.behaviour.dribble:
             for i in range(len(message)):
                 sock.sendall(message[i : i + 1])
@@ -138,8 +154,32 @@ class FakeBridge:
                 if not self._handle(sock, message):
                     return
 
-    def _handle(self, sock: socket.socket, message: str) -> bool:  # noqa: PLR0911
-        self.received.append(message)
+    def _handle(self, sock: socket.socket, message: str) -> bool:
+        """As the bridge does (protocol 5): a message whose check is wrong is dropped without
+        a word, and the id answered last gets the same reply again, not done again."""
+        body, _, count = message.rpartition(" #")
+        if not count.isdigit() or int(count) != len(body):
+            self.damaged.append(message)
+            return True
+        self.received.append(body)
+        self.received_at.append(time.monotonic())
+        request_id, command = body.split(" ")[:2]
+        asked = sum(1 for seen in self.received if seen == body)
+        if asked < self.behaviour.deaf_until.get(command, 0):
+            return True
+        if self.answered is not None and self.answered[0] == request_id:
+            for sent in self.answered[1]:
+                sock.sendall(sent)
+            return True
+        self._sending = []
+        try:
+            return self._act(sock, body)
+        finally:
+            if self._sending:
+                self.answered = (request_id, self._sending[:1])  # the reply line, as the bridge
+            self._sending = None
+
+    def _act(self, sock: socket.socket, message: str) -> bool:  # noqa: PLR0911
         parts = message.split(" ")
         request_id, command, args = parts[0], parts[1], parts[2:]
         b = self.behaviour
@@ -163,6 +203,8 @@ class FakeBridge:
             self._send(sock, f"R{request_id} ERR " + b"core is busy".hex())
             return True
         reply_id = int(request_id) + 100 if command in b.wrong_id else int(request_id)
+        if command in b.stale_first:
+            sock.sendall(self._framed(f"R{int(request_id) - 1} OK 999"))
         handler = getattr(self, f"_cmd_{command.lower()}", None)
         if handler is None:
             self._send(sock, f"R{reply_id} ERR " + f"unknown command {command}".encode().hex())

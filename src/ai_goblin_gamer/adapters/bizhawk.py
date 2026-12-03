@@ -32,7 +32,7 @@ from ai_goblin_gamer.core.offline import is_local_address
 
 LOG = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
 DEFAULT_PORT = 47811
 MAX_MESSAGE = 1 << 24
@@ -116,8 +116,11 @@ def _runs(indexes: list[int]) -> list[tuple[int, int]]:
 
 
 def frame_command(text: str) -> bytes:
-    """Encode a command the way BizHawk requires: ``"{len} {msg}"``."""
+    """Encode a command the way BizHawk requires, ``"{len} {msg}"``, the message ending with
+    the bridge's check: `` #<n>``, n the number of bytes before it. EmuHawk can lose a byte on
+    the way in; the bridge then finds the check wrong and drops the message (protocol 5)."""
     data = text.encode("ascii")
+    data += b" #" + str(len(data)).encode()
     return str(len(data)).encode() + b" " + data
 
 
@@ -333,50 +336,86 @@ class BizHawkAdapter(EmulatorAdapter):
             return AdapterError("no bridge connected (the link to EmuHawk was lost)")
         return AdapterError(f"the link to EmuHawk was lost: {self._lost}")
 
-    def _fill(self) -> None:
+    def _send(self, bridge: socket.socket, data: bytes) -> None:
+        try:
+            bridge.sendall(data)
+        except ConnectionError:  # reset: the other end has gone
+            raise self._lose_bridge("EmuHawk closed the connection") from None
+        except OSError as exc:
+            raise self._lose_bridge(f"the link to EmuHawk failed: {exc}") from None
+
+    def _fill(self, again: tuple[str, bytes] | None = None) -> None:
+        """Read more from EmuHawk. ``again``: the command being waited on and its request as
+        sent; when a wait runs out it is sent again (the bridge answers a request once)."""
         bridge = self._bridge
         if bridge is None:
             raise self._no_bridge()
         began = time.monotonic()
         waiting = False
         waited = 0.0  # the waits that have run out, added up (a clock can read a little less)
+        ask_at, gap = 0.0, 0.0  # the request is sent again once ``waited`` reaches ``ask_at``
+        asked = 0
         while True:
             try:
                 chunk = bridge.recv(65536)
                 break
             except TimeoutError:
-                # Nothing within the usual wait, the connection still open: EmuHawk may be
-                # held up (its script can't run while a menu is open or its window is being
-                # moved). With patience, go on waiting; a closed connection still ends it.
+                # Nothing within the usual wait, the connection still open. EmuHawk may have
+                # lost a byte of the request on the way in (its bridge then drops the request
+                # and waits for it again), or it may be held up (its script can't run while a
+                # menu is open or its window is being moved). So ask again, and with patience
+                # go on waiting; a closed connection still ends it.
                 usual = bridge.gettimeout() or 0.0
                 waited += usual
-                if waited >= usual + self.patience:
+                # One more usual wait at least, so that a request sent again can be answered.
+                if waited >= usual + max(self.patience, usual if again else 0.0):
                     quiet = time.monotonic() - began
                     how = f"nothing for {quiet:.1f} s" if self.patience else "timed out"
                     raise self._lose_bridge(f"EmuHawk stopped answering ({how})") from None
+                if again is not None and waited >= ask_at:
+                    gap = gap * 2 or usual
+                    ask_at = waited + gap  # then when it has waited twice as long, and so on
+                    asked += 1
+                    self._send(bridge, again[1])
+                    if waiting:
+                        LOG.info(
+                            "EmuHawk still has not answered %s after %.3g s; sent it again",
+                            again[0],
+                            waited,
+                        )
                 if not waiting:
                     waiting = True
                     LOG.warning(
                         "EmuHawk has not answered for %.3g s; waiting up to %.3g s more (a menu "
                         "left open in EmuHawk, or its window being moved, holds the game up "
-                        "until it is let go)",
+                        "until it is let go)%s",
                         usual,
-                        self.patience,
+                        max(self.patience, usual if again else 0.0),
+                        f". The request ({again[0]}) has been sent again, in case it was lost "
+                        "on the way"
+                        if again
+                        else "",
                     )
+            except ConnectionError:  # reset: the other end has gone
+                raise self._lose_bridge("EmuHawk closed the connection") from None
             except OSError as exc:
                 raise self._lose_bridge(f"the link to EmuHawk failed: {exc}") from None
         if not chunk:
             raise self._lose_bridge("EmuHawk closed the connection")
         if waiting:
-            LOG.info("EmuHawk answered again after %.1f s", time.monotonic() - began)
+            LOG.info(
+                "EmuHawk answered again after %.1f s%s",
+                time.monotonic() - began,
+                f" (asked {asked + 1} times)" if asked else "",
+            )
         self._reader.feed(chunk)
 
-    def _receive_line(self) -> str:
+    def _receive_line(self, again: tuple[str, bytes] | None = None) -> str:
         while True:
             message = self._reader.next_message()
             if message is not None:
                 return message
-            self._fill()
+            self._fill(again)
 
     def _receive_binary(self) -> bytes:
         while True:
@@ -409,19 +448,21 @@ class BizHawkAdapter(EmulatorAdapter):
         bridge.settimeout(self._reply_timeout if timeout is None else timeout)
         self._next_id += 1
         request_id = self._next_id
-        text = " ".join((str(request_id), command, *args))
-        try:
-            bridge.sendall(frame_command(text))
-        except OSError as exc:
-            raise self._lose_bridge(f"the link to EmuHawk failed: {exc}") from None
-        line = self._receive_line()
-        match = _REPLY.fullmatch(line)
-        if match is None:
-            raise self._lose_bridge(f"protocol error: unexpected reply {line[:80]!r}")
-        if int(match.group(1)) != request_id:
-            raise self._lose_bridge(
-                f"protocol error: reply to request {match.group(1)}, expected {request_id}"
-            )
+        request = frame_command(" ".join((str(request_id), command, *args)))
+        self._send(bridge, request)
+        while True:
+            line = self._receive_line((command, request))
+            match = _REPLY.fullmatch(line)
+            if match is None:
+                raise self._lose_bridge(f"protocol error: unexpected reply {line[:80]!r}")
+            if int(match.group(1)) > request_id:
+                raise self._lose_bridge(
+                    f"protocol error: reply to request {match.group(1)}, expected {request_id}"
+                )
+            if int(match.group(1)) == request_id:
+                break
+            # An earlier request's reply once more: it was sent again while EmuHawk was held
+            # up, and the bridge answered each copy. That request has had its answer.
         payload = match.group(3) or ""
         if match.group(2) == "ERR":
             try:

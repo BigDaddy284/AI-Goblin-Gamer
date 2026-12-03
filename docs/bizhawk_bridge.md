@@ -29,15 +29,21 @@ BizHawk requires every message it *receives* to be prefixed with its length in d
 
 Messages *from* BizHawk can arrive with or without that prefix, depending on the version. **[verify T-111]** which form the user's version uses. The lab's reader accepts both: if the bytes before the first space are all digits and the length matches, it strips the prefix. Separately, every bridge message ends with `\n`, so a message is complete either way.
 
+**The check (protocol 5, T-631).** Every command the lab sends ends with ` #<n>`, where n is the number of bytes of the message before that: `7 FRAME #7`, framed for BizHawk as `10 7 FRAME #7`. The bridge acts only on a message whose check is right, whose id is a number and that names a command; to anything else it says nothing at all. It must not answer a damaged message with an error, because the lab would take that for the answer to its request.
+
+Why: EmuHawk can lose a byte on the way in. Its `SocketServer.ReceiveString` (the same in 2.9.1 and 2.11.1) reads the length digit by digit up to a space, then exactly that many bytes, and returns `""` on any failure, giving up whatever it had read. The bridge polls it with a 10 ms receive timeout so EmuHawk's window stays alive, and on Windows a receive that times out as data arrives can lose data. On the user's run of 0.1.0rc5, after about three million requests, the first digit of one length was lost: of `39 <id> BUTTONS <two buttons>` EmuHawk handed the script the first 9 bytes, the script answered "unknown command B", every later message was read from the wrong place, and EmuHawk sat paused until the lab gave up. One lost byte always ends in one of two ways: a message cut short (the length read was too small), which fails the check, or a wait for bytes that never come (the length read was too large, or a byte of the body was lost), which runs out after the receive timeout and gives everything up. Either way, a moment after the lab stops sending, EmuHawk is waiting for the start of a message again.
+
+**Asking again.** So when the usual wait for a reply runs out, the lab sends the same request again, with the same id, and again each time its wait so far has doubled (at 1, 2, 4, 8 … times the usual wait), until its patience runs out; with no patience it asks again once and waits the usual time once more. The bridge keeps the id and the reply line of the last request it answered: the same id again gets the same reply line again and is not carried out again (a screenshot is not sent twice). A request is therefore carried out exactly once whether its first copy was lost or EmuHawk was only held up. The lab passes over replies to requests it has already had answered; a reply to an id it hasn't sent yet is a protocol error. Copies of a request are all sent before the next request, so the bridge never sees an older id after a newer one and only needs to remember the last.
+
 All text is ASCII. Names that may contain spaces or other characters (memory domains, buttons) are sent as hex of their UTF-8 bytes. Byte data is lowercase hex.
 
 ## 3. Messages
 
-The lab sends commands: `<id> <COMMAND> [args...]`, where `id` is a counter. The bridge replies `<id> OK [payload]` or `<id> ERR <hex(message)>`. A reply with a different id is a protocol error.
+The lab sends commands: `<id> <COMMAND> [args...] #<n>` (the check, above), where `id` is a counter. The bridge replies `<id> OK [payload]` or `<id> ERR <hex(message)>`. A reply with a different id is a protocol error.
 
 | Command | Args | OK payload | Lua used |
 |---|---|---|---|
-| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `4` since T-624b, `3` since T-623d, `2` since T-622a; the lab refuses any other) | `comm.socketServerSend` |
+| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `5` since T-631, `4` since T-624b, `3` since T-623d, `2` since T-622a; the lab refuses any other) | `comm.socketServerSend` |
 | `CAPS` | – | domains `hex(name):size` comma list; `;`; buttons `hex(name)` comma list; optionally `;` and the domains EmuHawk lists but can't read, `hex(name)` comma list (a domain is offered only if its first and last bytes can be read; some cores list domains that throw when read) | `memory.getmemorydomainlist`, `memory.getmemorydomainsize`, `memory.read_bytes_as_array`, `joypad.get` |
 | `GAME` | – | `<system> <hash>` | `emu.getsystemid`, `gameinfo.getromhash` |
 | `FRAME` | – | frame number | `emu.framecount` |
@@ -73,8 +79,8 @@ Notes:
 ## 4. Failure handling (T-118)
 
 - EmuHawk closed or the script stopped: the socket closes, and the next command fails with `AdapterError`. The Game tab already turns that into "Lost connection" (T-009).
-- No reply within the timeout (default 5 s, longer for `ADVANCE n` with a large n): `AdapterError`, then disconnect.
-- `ERR` replies become `AdapterError` carrying the bridge's message. A malformed reply or a mismatched id becomes `AdapterError("protocol error")` and disconnects.
+- No reply within the timeout (default 5 s, longer for `ADVANCE n` with a large n): the request is sent again (T-631, above) and the lab goes on waiting for as long as its patience allows (T-628b); then `AdapterError`, and disconnect.
+- `ERR` replies become `AdapterError` carrying the bridge's message. A malformed reply, or a reply to an id not yet sent, becomes `AdapterError("protocol error")` and disconnects; a reply to an earlier id is passed over (T-631).
 - A `READ` that fails says which domain, address and length it was reading (T-622a), and the connection stays up: a domain that fails part-way doesn't end the session.
 - Only one EmuHawk may connect. A second connection attempt is closed straight away.
 

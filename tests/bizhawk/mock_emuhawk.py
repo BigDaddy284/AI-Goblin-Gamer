@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 import socket
 import threading
 import time
@@ -21,6 +22,8 @@ from ai_goblin_gamer.adapters.bizhawk import bridge_script
 from practice_game import BUTTONS, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
 READ_LIMIT = 4096  # bytes memory.read_bytes_as_array gives in one call
+GONE = "0 BYE #5"  # what the script is given once the lab has hung up: it stops
+LENGTH = re.compile(rb"\s*[+-]?[0-9]+\s*")
 
 
 class MockEmuHawk:
@@ -84,6 +87,14 @@ class MockEmuHawk:
         self._sock: socket.socket | None = None
         self._buffer = b""
         self._lost = False
+        # EmuHawk can lose a byte on the way in (a receive that times out as data arrives,
+        # on Windows). ``lose``: positions in the stream from the lab, counted from the
+        # start of the session, that never arrive; ``arrived``: bytes sent to it so far.
+        self.lose: set[int] = set()
+        self.arrived = 0
+        self.lost_bytes: list[bytes] = []
+        self.messages: list[bytes] = []  # every message handed to the script, whole
+        self.frame_delay = 0.0  # seconds each frame takes to run (a slow core)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -123,27 +134,51 @@ class MockEmuHawk:
         data = text.encode()
         self._sendall(str(len(data)).encode() + b" " + data)
 
-    def _response(self) -> str:
+    def _take(self, count: int) -> bytes:
+        """Up to ``count`` bytes from the lab, as a socket receive gives them. TimeoutError when
+        none come within the wait; the bytes chosen in ``lose`` never arrive."""
         sock = self._sock
-        if sock is None or self._lost or self._stop.is_set():
-            return "0 BYE"
-        while True:
-            space = self._buffer.find(b" ")
-            if space > 0:
-                length = int(self._buffer[:space])
-                if len(self._buffer) >= space + 1 + length:
-                    message = self._buffer[space + 1 : space + 1 + length].decode()
-                    self._buffer = self._buffer[space + 1 + length :]
-                    return message
-            try:
-                chunk = sock.recv(65536)
-            except TimeoutError:
-                return ""
-            except OSError:
-                return "0 BYE"
+        assert sock is not None
+        while not self._buffer:
+            chunk = sock.recv(65536)
             if not chunk:
-                return "0 BYE"
-            self._buffer += chunk
+                raise ConnectionResetError("the lab hung up")
+            kept = bytearray()
+            for byte in chunk:
+                if self.arrived in self.lose:
+                    self.lost_bytes.append(bytes([byte]))
+                else:
+                    kept.append(byte)
+                self.arrived += 1
+            self._buffer = bytes(kept)
+        taken, self._buffer = self._buffer[:count], self._buffer[count:]
+        return taken
+
+    def _response(self) -> str:
+        """EmuHawk's ``SocketServer.ReceiveString`` (the same in 2.9.1 and 2.11.1): the length
+        in digits up to a space, then exactly that many bytes. Whatever goes wrong on the way
+        (a wait that runs out part-way, a length that isn't a number) gives "" and what was
+        read so far is gone: the next call starts wherever the stream has got to."""
+        if self._sock is None or self._lost or self._stop.is_set():
+            return GONE
+        try:
+            digits = b""
+            while (byte := self._take(1)) != b" ":
+                digits += byte
+            if not LENGTH.fullmatch(digits):  # as int.Parse: spaces round it, a sign
+                return ""
+            length = int(digits)
+            if length <= 0:
+                return ""
+            body = b""
+            while len(body) < length:
+                body += self._take(length - len(body))
+            self.messages.append(body)
+            return body.decode()
+        except (TimeoutError, UnicodeDecodeError):
+            return ""
+        except OSError:
+            return GONE
 
     def _drawn(self) -> None:
         self.shown = self.game.render()
@@ -190,6 +225,13 @@ class MockEmuHawk:
             return "00" * 32
         return hashlib.sha256(bytes(self._read(address, count, name))).hexdigest().upper()
 
+    def _before_frame(self) -> None:
+        if self.paused:
+            # EmuHawk would wait for ever: frames don't run while paused.
+            raise RuntimeError("emu.frameadvance() while paused never returns")
+        if self.frame_delay:
+            time.sleep(self.frame_delay)
+
     def _api(self, lua: Any) -> dict[str, dict[str, Callable[..., Any]]]:
         def logged(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
             def wrapper(*args: Any) -> Any:
@@ -232,9 +274,7 @@ class MockEmuHawk:
             self._drawn()
 
         def frameadvance() -> None:
-            if self.paused:
-                # EmuHawk would wait for ever: frames don't run while paused.
-                raise RuntimeError("emu.frameadvance() while paused never returns")
+            self._before_frame()
             step()
 
         def idle() -> None:
@@ -321,6 +361,7 @@ class MockEmuHawk:
             self._sock = sock
             self._buffer = b""
             self._lost = False
+            self.arrived = 0
             self.sessions += 1
             lua = lua54.LuaRuntime(unpack_returned_tuples=True)
             for table, fns in self._api(lua).items():

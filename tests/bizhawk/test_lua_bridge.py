@@ -16,7 +16,14 @@ from adapter_contract import AdapterContract
 from mock_emuhawk import MockEmuHawk
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.adapters.bizhawk import PROTOCOL_VERSION, BizHawkAdapter, bridge_script
+from ai_goblin_gamer.adapters.bizhawk import (
+    GREETING,
+    PROTOCOL_VERSION,
+    BizHawkAdapter,
+    FrameReader,
+    bridge_script,
+    frame_command,
+)
 from ai_goblin_gamer.core import AdapterError, Button, Capability, Frame, InvalidValueError
 from practice_game import BUTTONS, PracticeGame
 
@@ -207,7 +214,7 @@ def test_mock_treats_lab_hang_up_during_send_as_lost_connection() -> None:
                 break
             time.sleep(0.01)
         assert emuhawk._lost
-        assert emuhawk._response() == "0 BYE"
+        assert emuhawk._response() == "0 BYE #5"
         emuhawk._screenshot()  # also quiet once the lab has gone
         assert emuhawk.errors == []
     finally:
@@ -431,3 +438,251 @@ def test_without_console_controls_the_log_doesnt_mention_them(
     assert adapter.console_controls == ()
     (line,) = [r.getMessage() for r in caplog.records if "Connected to EmuHawk" in r.message]
     assert "console controls" not in line
+
+
+# --- T-631: a byte lost on EmuHawk's side, and requests asked for again ----------------------
+#
+# The user's run of 0.1.0rc5: EmuHawk lost the first digit of one request's length after about
+# three million requests, acted on the cut-off piece ("unknown command B"), read every later
+# message from the wrong place and sat paused. The mock reads as EmuHawk does and can lose a
+# chosen byte; the script is the real one.
+
+
+@pytest.fixture
+def quick_pair() -> Iterator[Callable[..., Pair]]:
+    """As ``lua_pair``, with a short usual wait and patience, so a lost request costs little."""
+    made: list[Pair] = []
+
+    def make(seed: int = 0, **options: Any) -> Pair:
+        adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=0.25)
+        adapter.seconds_per_frame = 0.0  # an advance waits the usual wait too
+        emuhawk = MockEmuHawk(adapter.start_listening(), seed=seed, **options).start()
+        made.append((adapter, emuhawk))
+        adapter.connect()
+        adapter.patience = 5
+        return adapter, emuhawk
+
+    yield make
+    for adapter, emuhawk in made:
+        adapter.close()
+        emuhawk.stop()
+        assert emuhawk.errors == []
+
+
+def next_request(adapter: BizHawkAdapter, command: str) -> bytes:
+    """The next request as it will go to EmuHawk (the id is the adapter's next)."""
+    return frame_command(f"{adapter._next_id + 1} {command}")
+
+
+def asked_again(caplog: pytest.LogCaptureFixture) -> int:
+    return sum("has been sent again" in r.getMessage() for r in caplog.records)
+
+
+def test_losing_any_one_byte_of_a_buttons_request_costs_one_repeat(
+    quick_pair: Callable[..., Pair], caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, emuhawk = quick_pair()
+    pair = sorted(adapter.capabilities.buttons, key=lambda b: b.name)[:2]
+    names = ",".join(sorted(b.name.encode().hex() for b in pair))
+    tried = 0
+    for position in range(80):
+        adapter.set_buttons([])  # arrives whole
+        request = next_request(adapter, f"BUTTONS {names}")
+        if position >= len(request):
+            break
+        emuhawk.lose = {emuhawk.arrived + position}
+        adapter.set_buttons(pair)  # one byte of this never arrives
+        tried += 1
+        assert len(emuhawk.lost_bytes) == tried, position
+        assert emuhawk.lost_bytes[-1] == request[position : position + 1]
+        assert asked_again(caplog) == tried, position  # once for each, no more
+        adapter.advance_frames(1)  # the buttons are the ones asked for
+        assert {n for n, down in emuhawk.pressed.items() if down} == {b.name for b in pair}
+    assert tried == len(next_request(adapter, f"BUTTONS {names}"))  # every position
+    assert adapter.current_frame() == Frame(tried)
+    assert ram(adapter) == bytes(emuhawk.game.ram)  # and the link is whole
+
+
+def test_losing_any_one_byte_of_an_advance_still_advances_exactly_once(
+    quick_pair: Callable[..., Pair], caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, emuhawk = quick_pair()
+    tried = 0
+    for position in range(40):
+        request = next_request(adapter, "ADVANCE 3")
+        if position >= len(request):
+            break
+        emuhawk.lose = {emuhawk.arrived + position}
+        assert adapter.advance_frames(3) == Frame(3 * (tried + 1)), position
+        tried += 1
+        assert emuhawk.game.frame == 3 * tried, position  # three frames, not six
+        assert asked_again(caplog) == tried, position
+    assert tried > 15
+    assert emuhawk.free_frames == 0
+
+
+@pytest.mark.parametrize("position", [0, 1, 2, 5, -1])
+def test_losing_a_byte_of_a_screenshot_request(
+    position: int, quick_pair: Callable[..., Pair], caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, emuhawk = quick_pair()
+    adapter.advance_frames(2)
+    whole = adapter.screen()
+    request = next_request(adapter, "SCREEN")
+    emuhawk.lose = {emuhawk.arrived + position % len(request)}
+    again = adapter.screen()
+    assert (again.width, again.height, again.pixels) == (whole.width, whole.height, whole.pixels)
+    assert asked_again(caplog) == 1
+    assert adapter.current_frame() == Frame(2)
+
+
+def test_the_users_case_the_first_digit_of_the_length_is_lost(
+    quick_pair: Callable[..., Pair], caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, emuhawk = quick_pair()
+    adapter._next_id = 1234566  # about three million requests in, the ids have seven digits
+    pair = sorted(adapter.capabilities.buttons, key=lambda b: b.name)[:2]
+    names = ",".join(sorted(b.name.encode().hex() for b in pair))
+    request = next_request(adapter, f"BUTTONS {names}")
+    length, _, body = request.partition(b" ")
+    assert len(length) == 2  # as the user's: a two-digit length
+    emuhawk.lose = {emuhawk.arrived}
+    handed = len(emuhawk.messages)
+    adapter.set_buttons(pair)  # before T-631: "EmuHawk reported an error in BUTTONS: unknown ..."
+    pieces = emuhawk.messages[handed:]
+    # EmuHawk handed the script the first bytes only (the length it read was its last digit),
+    # the script said nothing to that, and the whole request came again.
+    assert pieces[0] == body[: int(length[1:])]
+    assert pieces[-1] == body
+    assert body not in pieces[:-1]
+    assert asked_again(caplog) == 1
+    adapter.advance_frames(1)
+    assert {n for n, down in emuhawk.pressed.items() if down} == {b.name for b in pair}
+
+
+def test_a_slow_advance_is_asked_for_again_and_runs_once(quick_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = quick_pair()
+    emuhawk.frame_delay = 0.2  # four frames take 0.8 s; the usual wait is 0.25 s
+    assert adapter.advance_frames(4) == Frame(4)
+    emuhawk.frame_delay = 0.0
+    whole = [m for m in emuhawk.messages if b" ADVANCE 4 " in m]
+    assert len(whole) >= 2  # asked again at least once, the same request
+    assert len(set(whole)) == 1
+    assert emuhawk.game.frame == 4  # run once
+    assert adapter.advance_frames(1) == Frame(5)  # the repeated replies are passed over
+    assert emuhawk.game.frame == 5
+
+
+class RawLab:
+    """The lab's end of the link by hand, to send the bridge anything at all."""
+
+    def __init__(self) -> None:
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.emuhawk = MockEmuHawk(listener.getsockname()[1]).start()
+        listener.settimeout(5)
+        self.sock, _ = listener.accept()
+        listener.close()
+        self.reader = FrameReader()
+        self.pictures: list[bytes] = []
+
+    def send(self, message: str) -> None:
+        data = message.encode()
+        self.sock.sendall(str(len(data)).encode() + b" " + data)
+
+    def replies(self, wait: float = 0.3) -> list[str]:
+        """Every line the bridge sends until it has been quiet for ``wait`` seconds."""
+        lines: list[str] = []
+        self.sock.settimeout(wait)
+        while True:
+            while (line := self.reader.next_message()) is not None:
+                lines.append(line)
+                if line.endswith(" OK PNG"):  # a picture follows its reply line
+                    picture = self._picture()
+                    if picture is not None:
+                        self.pictures.append(picture)
+            try:
+                chunk = self.sock.recv(65536)
+            except TimeoutError:
+                return lines
+            if not chunk:
+                return lines
+            self.reader.feed(chunk)
+
+    def _picture(self) -> bytes | None:
+        while (picture := self.reader.next_binary()) is None:
+            try:
+                self.reader.feed(self.sock.recv(65536))
+            except TimeoutError:
+                return None  # no picture came
+        return picture
+
+    def close(self) -> None:
+        self.sock.close()
+        self.emuhawk.stop()
+        assert self.emuhawk.errors == []
+
+
+@pytest.fixture
+def raw_lab() -> Iterator[RawLab]:
+    lab = RawLab()
+    yield lab
+    lab.close()
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "7 GAME",  # no check
+        "7 GAME #5",  # the check counts wrong
+        "7 GAME #06x",  # not a number
+        "7 GAME #",  # no number
+        "7 GA",  # cut short
+        "1234567 B",  # the user's: the first nine bytes of a longer request
+        "UTTONS 50312041 #37",  # the end of a request, with its (now wrong) check
+        "x GAME #6",  # the id isn't a number
+        "7x GAME #7",
+        "7 #1",  # no command
+        " #0",
+        "#0",
+        "",
+    ],
+)
+def test_the_bridge_says_nothing_to_a_damaged_message(message: str, raw_lab: RawLab) -> None:
+    assert raw_lab.replies() == [GREETING]
+    raw_lab.send(message)
+    assert raw_lab.replies() == []
+    raw_lab.send("8 FRAME #7")  # and it goes on answering what arrives whole
+    assert raw_lab.replies() == ["R8 OK 0"]
+    assert raw_lab.emuhawk.game.frame == 0
+
+
+def test_the_bridge_answers_a_whole_request_for_something_unknown_with_an_error(
+    raw_lab: RawLab,
+) -> None:
+    assert raw_lab.replies() == [GREETING]
+    raw_lab.send("7 NOPE #6")
+    assert raw_lab.replies() == ["R7 ERR " + b"unknown command NOPE".hex()]
+
+
+def test_the_bridge_answers_the_same_request_again_without_doing_it_again(
+    raw_lab: RawLab,
+) -> None:
+    assert raw_lab.replies() == [GREETING]
+    raw_lab.send("7 ADVANCE 2 #11")
+    assert raw_lab.replies() == ["R7 OK 2"]
+    raw_lab.send("7 ADVANCE 2 #11")
+    raw_lab.send("7 ADVANCE 2 #11")
+    assert raw_lab.replies() == ["R7 OK 2", "R7 OK 2"]
+    assert raw_lab.emuhawk.game.frame == 2  # not 4, not 6
+    raw_lab.send("8 ADVANCE 2 #11")  # another request, though it reads the same
+    assert raw_lab.replies() == ["R8 OK 4"]
+    raw_lab.send("9 NOPE #6")  # an error is the answer too
+    raw_lab.send("9 NOPE #6")
+    assert raw_lab.replies() == ["R9 ERR " + b"unknown command NOPE".hex()] * 2
+    raw_lab.send("10 SCREEN #9")
+    assert raw_lab.replies() == ["R10 OK PNG"]
+    assert len(raw_lab.pictures) == 1
+    assert raw_lab.pictures[0].startswith(b"\x89PNG")
+    raw_lab.send("10 SCREEN #9")  # the reply line again; the picture is not sent twice
+    assert raw_lab.replies() == ["R10 OK PNG"]
+    assert len(raw_lab.pictures) == 1

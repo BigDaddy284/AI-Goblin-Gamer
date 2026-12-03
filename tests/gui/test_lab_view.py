@@ -183,7 +183,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     wait_until(qapp, lambda: view.frames > 0, LONG)
     left_to_the_lab(window)
     wait_until(qapp, lambda: not view.busy, LONG)
-    pictured.at_finish = through_the_end_card(qapp, view)
+    through_the_end_card(qapp, view)
 
     result = view.result
     assert result is not None
@@ -389,22 +389,23 @@ class Pictured:
     card_at: tuple[int, int, int, int] = (0, 0, 0, 0)  # where in the window: x, y, width, height
     window: tuple[int, int] = (0, 0)
     taken: int = 0
-    at_finish: int = 0  # the video's frames when the lab finished (T-627)
+    # T-627: the video's frames when the first picture after the lab finished was taken: those
+    # from before the finish. Counted here, not when the test notices the finish, which is later
+    # by however long the hand-over took.
+    at_finish: int | None = None
 
 
-def through_the_end_card(qapp: QApplication, view: LabView) -> int:
+def through_the_end_card(qapp: QApplication, view: LabView) -> None:
     """T-627: the lab has finished and the video goes on, through the end card, then ends by
-    itself. The frames it had when the lab finished."""
+    itself."""
     recorder = view.recorder
     assert recorder is not None
     assert recorder.recording
     assert view.ending.isActive()
     assert view.end_hold_s == END_HOLD_S
     assert view.video_label.text().startswith(RECORDING)
-    at_finish = recorder.frames
     wait_until(qapp, lambda: view.recorder is None, LONG)
     assert not recorder.recording
-    return at_finish
 
 
 def card_place(window: MainWindow) -> tuple[int, int, int, int]:
@@ -424,6 +425,8 @@ def watch_pictures(monkeypatch: pytest.MonkeyPatch, window: MainWindow) -> Pictu
 
     def grab(recorder: ShowRecorder) -> bytes:
         view = window.lab_view
+        if not view.busy and seen.at_finish is None:
+            seen.at_finish = recorder.frames
         seen.frame = take(recorder)
         seen.again = take(recorder)
         seen.busy, seen.status = view.busy, view.status_label.text()
@@ -447,6 +450,7 @@ def video_kept(window: MainWindow, game: PracticeAdapter, folder: Path, seen: Pi
     video = read_avi(videos[0])
     assert len(video.frames) > 2 * 10  # many frames, at 10 a second, while the lab played
     # T-627: pictures of the end hold's time were taken after the lab finished, not one repeated.
+    assert seen.at_finish is not None
     assert len(video.frames) - seen.at_finish >= int(END_HOLD_S * video.fps) - 1
     assert len(set(video.frames[: seen.at_finish])) > 2  # and the window changing before it
     # The end is the window exactly as it was at the video's last picture (T-626), which the

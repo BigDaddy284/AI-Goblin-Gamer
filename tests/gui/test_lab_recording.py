@@ -152,6 +152,9 @@ def test_a_video_that_fails_part_way_says_so_and_keeps_what_it_had(
 # --- the video goes on through the end card (T-627) -------------------------------------------
 
 CARD = EndCard("finish the first level", 500, 0)
+# Windows counts a timer's time in clock ticks of up to 15.6 ms, so by a finer clock even a
+# precise timer can be most of a tick early (seen in CI: 741.5 ms for 750).
+TIMER_MS = 20
 
 
 def recording(lab: tuple[LabView, ByHand], folder: Path, hold: float) -> tuple[LabView, ByHand]:
@@ -162,16 +165,18 @@ def recording(lab: tuple[LabView, ByHand], folder: Path, hold: float) -> tuple[L
     return view, worker
 
 
-def ended_with_the_card(qapp: QApplication, view: LabView, worker: ByHand) -> int:
-    """The lab ends with the end card showing. The frames the video had by then."""
+def ended_with_the_card(qapp: QApplication, view: LabView, worker: ByHand) -> tuple[int, float]:
+    """The lab ends with the end card showing. The frames the video had by then, and when
+    (just before, by the finest clock: the hold is timed from the lab's end)."""
     recorder = view.recorder
     assert recorder is not None
     wait_until(qapp, lambda: recorder.frames >= 2)
     view.end_card.show_card(CARD)
     assert view.running is not None
+    when = time.perf_counter()
     view.running.stopped.emit()
     worker.end()
-    return recorder.frames
+    return recorder.frames, when
 
 
 def test_the_hold_is_three_seconds_on_one_precise_timer(lab: tuple[LabView, ByHand]) -> None:
@@ -190,8 +195,7 @@ def test_with_the_end_card_the_video_goes_on_then_ends_by_itself(
     recorder = view.recorder
     assert recorder is not None
     (path,) = recorder.paths
-    at_end = ended_with_the_card(qapp, view, worker)
-    began = time.monotonic()
+    at_end, began = ended_with_the_card(qapp, view, worker)
     assert not view.busy
     assert view.recorder is recorder  # still recording: the window with the end card
     assert recorder.recording
@@ -199,7 +203,7 @@ def test_with_the_end_card_the_video_goes_on_then_ends_by_itself(
     assert view.ending.interval() == 750
     assert view.video_label.text() == f"{RECORDING}{path}"
     wait_until(qapp, lambda: view.recorder is None)
-    assert time.monotonic() - began >= 0.75
+    assert time.perf_counter() - began >= 0.75 - TIMER_MS / 1000  # not before the hold is over
     assert not recorder.recording
     assert not view.ending.isActive()
     assert view.video_label.text() == f"{VIDEO_SAVED}{path}"
@@ -229,7 +233,7 @@ def test_a_new_start_during_the_hold_ends_that_video_first(
     assert view.start()
     first = view.recorder
     assert first is not None
-    at_end = ended_with_the_card(qapp, view, worker)
+    at_end, _ = ended_with_the_card(qapp, view, worker)
     assert first.recording
     assert view.ending.isActive()
     assert view.start()

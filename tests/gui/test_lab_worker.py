@@ -46,6 +46,7 @@ from ai_goblin_gamer.core import (
     AdapterError,
     Capabilities,
     Capability,
+    GameId,
     GoblinError,
     InvalidValueError,
 )
@@ -57,7 +58,7 @@ from ai_goblin_gamer.ui.lab_worker import PATIENCE_S, LabJob, LabWorker, Say, Wa
 from ai_goblin_gamer.ui.run_strip import Strip
 from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.vision import NOMINAL_FPS, Vision
-from ai_goblin_gamer.understanding import Confidence, Notebook
+from ai_goblin_gamer.understanding import Confidence, Finding, Notebook
 
 pytestmark = pytest.mark.gui
 
@@ -73,6 +74,7 @@ class Heard(QObject):
         self.visions: list[Vision] = []
         self.told: list[str] = []  # "vision" and "frame", in the order they were heard
         self.console: list[str] = []
+        self.findings: list[tuple[object, object]] = []  # each with the game it is about
         self.cards: list[Card] = []
         self.thoughts: list[Thought] = []
         self.strips: list[Strip] = []
@@ -83,6 +85,7 @@ class Heard(QObject):
         job.frame.connect(self.frame)
         job.vision.connect(self.vision)
         job.console.connect(self.console.append)
+        job.finding.connect(self.finding)
         job.card.connect(self.card)
         job.thinking.connect(self.thinking)
         job.strip.connect(self.strip)
@@ -90,6 +93,11 @@ class Heard(QObject):
         job.finished.connect(self.finished)
         job.stopped.connect(self.stopped)
         job.failed.connect(self.failed)
+
+    @Slot(object, object)
+    def finding(self, found: object, game: object) -> None:
+        self.threads.add(threading.current_thread())
+        self.findings.append((found, game))
 
     @Slot()
     def stopped(self) -> None:
@@ -1062,3 +1070,77 @@ def test_emuhawk_runs_at_its_top_speed_during_a_job_and_at_normal_after(
     assert bridge.speed == 100
     speeds = [m.split(" ")[2] for m in bridge.received if m.split(" ")[1] == "SPEED"]
     assert speeds == ["6400", "100"]
+
+
+# --- T-628f: each finding the lab records is sent, to be kept as it comes ---------------------
+
+
+@pytest.mark.parametrize("ending", ["finished", "stopped", "failed"])
+def test_each_finding_is_sent_with_its_game_as_it_is_recorded(
+    qapp: QApplication, ending: str
+) -> None:
+    worker = LabWorker()
+    game = connected()
+    book = Notebook(GAME)
+    early = finding("early", "recorded before the lab looked", Confidence.HIGH, {})
+    first = finding("a", "a goes down", Confidence.MEDIUM, {})
+    surer = finding("a", "a goes down", Confidence.HIGH, {})
+    second = finding("b", "b goes up", Confidence.HIGH, {})
+    book.record(early)
+
+    def work(watch: Watch, _say: Say) -> str:
+        watch.look(book)
+        for found in (first, second, surer):
+            book.record(found)
+        if ending == "failed":
+            raise ValueError("it broke")
+        if ending == "stopped":
+            game.watch_frames(watch.frames)
+            worker.stop()
+            game.advance_frames(1)
+        return "done"
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends[0].startswith(ending)
+    # In order, each as it was recorded, every one of them: the later about "a" too.
+    assert heard.findings == [(first, GAME), (second, GAME), (surer, GAME)]
+    assert heard.threads == {threading.current_thread()}  # heard on the window's thread
+    book.record(finding("c", "after the job", Confidence.HIGH, {}))  # nobody is told now
+    qapp.processEvents()
+    assert len(heard.findings) == 3
+
+
+def test_a_finding_merged_with_an_imported_one_is_sent_merged(qapp: QApplication) -> None:
+    worker = LabWorker()
+    game = connected()
+    own = finding("a", "a goes down", Confidence.HIGH, {})
+    theirs = Finding("a", own.claim, Confidence.MEDIUM, own.evidence[:1], imported=True)
+    book = Notebook(GAME)
+    book.record(theirs)
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(book)
+        book.record(own)
+
+    heard = ended(qapp, worker, game, work)
+    merged = Finding("a", own.claim, own.confidence, theirs.evidence + own.evidence)
+    assert heard.findings == [(merged, GAME)]
+
+
+def test_findings_come_with_the_game_of_the_notebook_looked_at_last(qapp: QApplication) -> None:
+    worker = LabWorker()
+    game = connected()
+    other = GameId("TEST", "crc32", "00000512")
+    ours, theirs = Notebook(GAME), Notebook(other)
+    a = finding("a", "a goes down", Confidence.HIGH, {})
+    b = finding("b", "b goes up", Confidence.HIGH, {})
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(ours)
+        ours.record(a)
+        watch.look(theirs)
+        theirs.record(b)
+        ours.record(b)  # no longer looked at: nobody is told
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.findings == [(a, GAME), (b, other)]

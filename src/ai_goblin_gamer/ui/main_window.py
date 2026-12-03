@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QLabel, QMainWindow, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.challenges import Challenge, save_counted_run
 from ai_goblin_gamer.cheats import Cheat, CheatEngine, load_cheats, save_cheats
-from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.core import Capability, GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.player.demonstration import Demonstration, DemoSettings
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import AttemptJob, AttemptView
@@ -26,7 +27,7 @@ from ai_goblin_gamer.ui.map_view import MapView
 from ai_goblin_gamer.ui.notebook_view import NotebookView
 from ai_goblin_gamer.ui.on_main import OnMain
 from ai_goblin_gamer.ui.runs_view import ReplayParts, RunsView
-from ai_goblin_gamer.understanding import Notebook
+from ai_goblin_gamer.understanding import Finding, Notebook
 
 WINDOW_TITLE = "AI Goblin Gamer"
 CHEATS_BANNER_TEXT = "CHEATS ARE ON"
@@ -37,6 +38,20 @@ NEED_CONNECTION = "connect to the emulator first"
 NEED_NOTEBOOK = "the lab hasn't learned anything about this game yet"
 NEED_ENGINE = "the lab can't switch cheats off on this connection, so no run can count"
 NEED_CHALLENGE = "set a challenge first"
+
+# Said when the lab's result came after the link had gone and the game's file had been closed.
+KEPT_THOUGH_LOST = "The link to the emulator was lost; what the lab learned is kept for this game."
+NOT_KEPT = "What the lab learned couldn't be kept: "
+
+
+@dataclass
+class _Keeping:
+    """The notebook the running lab job's findings join as they are recorded, and the lab's
+    own finding last taken for each subject."""
+
+    notebook: Notebook
+    taken: dict[str, Finding] = field(default_factory=dict)
+
 
 # (tab name, what will appear there), in DESIGN.md §6 order.
 TABS: tuple[tuple[str, str], ...] = (
@@ -118,6 +133,7 @@ class MainWindow(QMainWindow):
             self.worker,
             screen=self.game_view.screen_label,
             on_result=self._lab_result,
+            on_finding=self._lab_finding,
             settings=demo_settings,
         )
         self.lab_view.set_ready(None, NEED_CONNECTION)
@@ -127,6 +143,7 @@ class MainWindow(QMainWindow):
         self.engine: CheatEngine | None = None
         self.notebook: Notebook | None = None
         self.store: GameStore | None = None
+        self._keeping: _Keeping | None = None  # where the lab job's findings go as they come
         self.cheats: tuple[Cheat, ...] = ()  # the cheats shown in the Cheats tab
         self._build_tabs()
 
@@ -174,6 +191,9 @@ class MainWindow(QMainWindow):
             self.worker.stop()
             self.worker.wait(CLOSE_WAIT_S)
             self.game_view.paused = False
+            # What the lab said last hasn't been heard yet: hear it, so that the findings it
+            # had just recorded are kept before the game's file is closed.
+            QCoreApplication.sendPostedEvents(self.lab_view, QEvent.Type.MetaCall)
         self.lab_view.end_video()  # a video still being recorded is finished, so it can be read
         if self.game_view.adapter is not None or self.game_view.waiting is not None:
             self.game_view.disconnect_emulator()
@@ -290,34 +310,81 @@ class MainWindow(QMainWindow):
         if store is not None:
             store.close()
 
+    def _lab_finding(self, finding: Finding, game: GameId) -> None:
+        """A finding the lab has just recorded joins what the window knows of that game and is
+        written to the game's file at once: however the lab's work ends, it is kept."""
+        keeping = self._keeping
+        if keeping is None or keeping.notebook.game != game:
+            held = self.notebook
+            keeping = _Keeping(held if held is not None and held.game == game else Notebook(game))
+            self._keeping = keeping
+        kept = keeping.notebook.record(finding)
+        keeping.taken[finding.subject] = finding
+        store = self.store
+        if store is None:
+            return  # nowhere to keep it
+        try:  # a file that is another game's refuses it: the game was changed in the emulator
+            keeping.notebook.save_finding(store, kept.subject)
+        except GoblinError as error:
+            self.statusBar().showMessage(f"{NOT_KEPT}{error}")
+
     def _lab_result(self, result: Demonstration) -> None:
         """What the lab's demonstration learned joins what the window shows, and is kept."""
         learned = result.notebook
         if learned is None:
             return
-        notebook = self.notebook
+        keeping = self._keeping
+        notebook = self.notebook  # what the lab recorded has joined it already, as it came
         if notebook is None or notebook.game != learned.game:
             notebook = learned
         else:
+            taken = keeping.taken if keeping is not None else {}
             for finding in learned:  # its newer findings stand; the rest are kept
-                notebook.record(finding)
+                if taken.get(finding.subject) != finding:  # the others joined as they came
+                    notebook.record(finding)
         cheats = {c.id: c for c in self.cheats}
         if result.cheat is not None:
             cheats[result.cheat.id] = result.cheat
         self.show_notebook(notebook)
         self.show_cheats(cheats.values(), notebook)
         store = self.store
-        if store is None:
-            return
+        if store is not None:
+            self._keep(store, notebook, result, whole=True)
+            self.runs_view.show_runs(store)
+        elif self.store_folder is not None and self.game_view.adapter is None:
+            # The worker is free before its result is heard, and by then the window had found
+            # the link gone and closed the game's file: open it again for what was learned.
+            try:
+                with GameStore(self.store_folder, notebook.game) as again:
+                    kept = self._keep(again, notebook, result, whole=False)
+            except GoblinError as error:
+                self.statusBar().showMessage(f"{NOT_KEPT}{error}")
+                return
+            if kept:
+                self.statusBar().showMessage(KEPT_THOUGH_LOST)
+
+    def _keep(
+        self, store: GameStore, notebook: Notebook, result: Demonstration, *, whole: bool
+    ) -> bool:
+        """Write the notebook, the cheats and the result's counted runs. ``whole``: the window
+        holds everything kept for the game, and the file is made to hold just that; otherwise
+        (the window was emptied when the link went) nothing in the file is dropped."""
         try:
-            notebook.save(store)
-            save_cheats(store, self.cheats)
+            if whole:
+                notebook.save(store)
+                save_cheats(store, self.cheats)
+            else:
+                for finding in notebook:
+                    notebook.save_finding(store, finding.subject)
+                cheats = {c.id: c for c in load_cheats(store)} | {c.id: c for c in self.cheats}
+                save_cheats(store, cheats.values())
             for run in (result.run, result.cheated):
                 if run is not None:
                     save_counted_run(store, run)
         except GoblinError as error:
-            self.statusBar().showMessage(f"What the lab learned couldn't be kept: {error}")
-        self.runs_view.show_runs(store)
+            self.statusBar().showMessage(f"{NOT_KEPT}{error}")
+            return False
+        return True
 
     def _game_status(self, message: str) -> None:
         self.statusBar().showMessage(message)
@@ -327,10 +394,16 @@ class MainWindow(QMainWindow):
     def _lab_busy(self, busy: bool) -> None:
         """While the lab plays, nothing else in the window touches the emulator."""
         if busy:
+            self._keeping = None  # a new job's findings join the notebook the window holds now
             self.game_view.pause()
         else:
             self.game_view.resume()
             self.runs_view.show_runs(self.store)  # an attempt keeps its runs
+            keeping = self._keeping
+            if keeping is not None:
+                # However the lab's work ended, with the link gone too (the tabs were emptied
+                # just now, on finding that out): they show what it had learned by then.
+                self.show_notebook(keeping.notebook)
         self.cheats_view.setEnabled(not busy)
         self.challenge_builder.setEnabled(not busy)
 

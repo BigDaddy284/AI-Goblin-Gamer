@@ -412,3 +412,67 @@ def test_a_watcher_must_be_a_function() -> None:
     with pytest.raises(InvalidValueError):
         book.watch("everything")  # type: ignore[arg-type]
     assert book.watcher is None
+
+
+# --- T-628f: one finding written on its own ------------------------------------------------
+
+
+def test_one_finding_is_written_and_the_rest_of_the_file_is_left(store: GameStore) -> None:
+    before = Notebook(GAME)
+    before.record(simple("old"))
+    before.record(simple("other"))
+    before.save(store)
+    notebook = Notebook(GAME)  # knows nothing of what the file holds
+    notebook.record(rich())
+    notebook.record(simple("unsaved"))
+    notebook.save_finding(store, rich().subject)
+    loaded = Notebook.load(store)
+    assert {f.subject: f for f in loaded} == {
+        "old": simple("old"),
+        "other": simple("other"),
+        rich().subject: rich(),
+    }
+
+
+def test_writing_a_finding_again_replaces_what_the_file_had_for_it(store: GameStore) -> None:
+    notebook = Notebook(GAME)
+    notebook.record(simple("a", "changes"))
+    notebook.record(simple("b"))
+    notebook.save(store)
+    notebook.record(simple("a", "goes down when hit"))
+    notebook.save_finding(store, "a")
+    loaded = Notebook.load(store)
+    assert loaded.get("a") == simple("a", "goes down when hit")
+    assert loaded.get("b") == simple("b")
+    assert len(loaded) == 2
+
+
+@pytest.mark.parametrize("subject", ["missing", "", None, 3, ["a"]])
+def test_a_finding_the_notebook_doesnt_hold_cant_be_written(
+    store: GameStore, subject: object
+) -> None:
+    notebook = Notebook(GAME)
+    notebook.record(simple("a"))
+    with pytest.raises(InvalidValueError, match="no finding about"):
+        notebook.save_finding(store, subject)  # type: ignore[arg-type]
+    assert len(Notebook.load(store)) == 0
+
+
+def test_a_finding_isnt_written_to_another_games_file(tmp_path: Path) -> None:
+    notebook = Notebook(GAME)
+    notebook.record(simple("a"))
+    other = GameId("NES", "sha1", "ff" * 20)
+    with GameStore(tmp_path, other) as theirs:
+        with pytest.raises(InvalidValueError, match="another game"):
+            notebook.save_finding(theirs, "a")
+        assert len(Notebook.load(theirs)) == 0
+    with pytest.raises(InvalidValueError, match="expected a GameStore"):
+        notebook.save_finding("the file", "a")  # type: ignore[arg-type]
+
+
+def test_a_file_that_cant_be_written_says_so(store: GameStore) -> None:
+    notebook = Notebook(GAME)
+    notebook.record(simple("a"))
+    store.close()
+    with pytest.raises(StorageError, match="can't write to"):
+        notebook.save_finding(store, "a")

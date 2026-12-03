@@ -174,6 +174,15 @@ class Notebook:
         self._check_store(store)
         store.put_all(FINDINGS, {f.subject: finding_to_record(f) for f in self})
 
+    def save_finding(self, store: GameStore, subject: str) -> None:
+        """Write the one finding about ``subject``, leaving the rest of the file as it is: a
+        finding can be kept the moment it is recorded."""
+        self._check_store(store)
+        finding = self._findings.get(subject) if isinstance(subject, str) else None
+        if finding is None:
+            raise InvalidValueError(f"the notebook has no finding about {subject!r}")
+        store.put(FINDINGS, subject, finding_to_record(finding))
+
     @classmethod
     def load(cls, store: GameStore) -> Notebook:
         notebook = cls(store.game)

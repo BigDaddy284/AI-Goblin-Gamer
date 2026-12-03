@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.challenges import watching_runs
-from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.core import Capability, GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.player import watching_thoughts
 from ai_goblin_gamer.player.demonstration import (
     CHALLENGE,
@@ -66,7 +66,7 @@ from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.thinking_view import ThinkingView
 from ai_goblin_gamer.ui.vision import Vision
 from ai_goblin_gamer.ui.vision_view import show_vision
-from ai_goblin_gamer.understanding import Notebook
+from ai_goblin_gamer.understanding import Finding, Notebook
 
 START_LAB = "Start the lab"
 WORKING_TEXT = "The lab is at work. Every input comes from the lab."
@@ -103,6 +103,7 @@ class LabView(QWidget):
         *,
         screen: QLabel | None = None,
         on_result: Callable[[Demonstration], None] | None = None,
+        on_finding: Callable[[Finding, GameId], None] | None = None,
         settings: DemoSettings | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -113,6 +114,8 @@ class LabView(QWidget):
             raise InvalidValueError(f"expected a QLabel or None, got {screen!r}")
         if on_result is not None and not callable(on_result):
             raise InvalidValueError("on_result must be a function that takes the Demonstration")
+        if on_finding is not None and not callable(on_finding):
+            raise InvalidValueError("on_finding must be a function that takes a finding and a game")
         if settings is not None and not isinstance(settings, DemoSettings):
             raise InvalidValueError(f"expected DemoSettings or None, got {settings!r}")
         if not callable(clock):
@@ -122,6 +125,7 @@ class LabView(QWidget):
         self.started_at: float | None = None
         self.ended_at: float | None = None
         self.on_result = on_result
+        self.on_finding = on_finding  # told each finding as the lab records it, with its game
         self.settings = settings
         self.adapter: EmulatorAdapter | None = None
         self.result: Demonstration | None = None
@@ -358,6 +362,7 @@ class LabView(QWidget):
         running.thinking.connect(self._on_thinking)
         running.strip.connect(self._on_strip)
         running.console.connect(self.console.add)
+        running.finding.connect(self._on_finding)
         running.card.connect(self._on_card)
         running.finished.connect(self._on_finished)
         running.stopped.connect(self._on_stopped)
@@ -451,6 +456,12 @@ class LabView(QWidget):
         item = QListWidgetItem(card.title)
         self.cards.addItem(item)
         self.cards.scrollToItem(item)
+
+    @Slot(object, object)
+    def _on_finding(self, finding: object, game: object) -> None:
+        told = self.on_finding
+        if told is not None and isinstance(finding, Finding) and isinstance(game, GameId):
+            told(finding, game)
 
     @Slot(object)
     def _on_vision(self, vision: object) -> None:

@@ -525,8 +525,10 @@ def reconnected(
 
 def handed_over(window: MainWindow, result: Demonstration) -> None:
     """What the lab learned is on every tab."""
-    assert window.notebook is result.notebook
+    # The window's own notebook, kept up as the lab went (T-628f): the same findings.
     assert result.notebook is not None
+    assert window.notebook is not None
+    assert list(window.notebook) == list(result.notebook)
     assert window.notebook_view.rows()
     assert window.map_view.groups()
     assert window.challenge_builder.options is not None
@@ -562,7 +564,7 @@ def left_clean(window: MainWindow, game: PracticeAdapter) -> None:
     assert window.attempt_view.ready_label.text() == NOT_YET + "set a challenge first"
 
 
-def test_stop_part_way_leaves_nothing_on_and_hands_nothing_over(
+def test_stop_part_way_leaves_nothing_on_and_keeps_only_what_was_learned(
     qapp: QApplication, labs: list[Lab], tmp_path: Path
 ) -> None:
     lab = Lab(tmp_path)
@@ -580,11 +582,13 @@ def test_stop_part_way_leaves_nothing_on_and_hands_nothing_over(
     assert game.frame_hooks == ()  # no cheat on
     assert game._held == ()  # no button held
     assert game.frame_watcher is None
-    assert window.notebook is None  # nothing handed over
+    # T-628f: what the lab had recorded by then is kept and shown (tests/gui/test_keeping.py
+    # checks it finding by finding); no cheat and no run, which come with a result.
     store = window.store
     assert store is not None
-    assert len(Notebook.load(store)) == 0  # nor kept
+    assert list(Notebook.load(store)) == list(window.notebook or ())
     assert load_cheats(store) == ()
+    assert load_counted_runs(store) == {}
     assert view.start_button.isEnabled()  # and it can start again
     (video,) = (tmp_path / VIDEOS).iterdir()  # T-620b: stopping the lab stopped the video
     assert view.video_label.text() == f"{VIDEO_SAVED}{video}"
@@ -626,7 +630,9 @@ def test_without_a_folder_nothing_is_kept(qapp: QApplication, labs: list[Lab]) -
     lab.run(qapp)
     result = lab.window.lab_view.result
     assert result is not None
-    assert lab.window.notebook is result.notebook
+    assert result.notebook is not None
+    assert lab.window.notebook is not None
+    assert list(lab.window.notebook) == list(result.notebook)
     assert lab.window.runs_view.message.text().startswith("Runs are kept once")
     assert lab.window.lab_view.recorder is None
     assert lab.window.lab_view.video_label.text() == ""
@@ -696,6 +702,7 @@ def test_invalid_input_refused(qapp: QApplication) -> None:
     for kwargs in (
         {"screen": "label"},
         {"on_result": "call me"},
+        {"on_finding": "call me"},
         {"settings": "short"},
     ):
         with pytest.raises(InvalidValueError):

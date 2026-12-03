@@ -102,6 +102,7 @@ class Watch:
         LOG.info("Recorded: %s", line)
         self._job.console.emit(line)
         if self._notebook is not None:
+            self._job.finding.emit(finding, self._notebook.game)
             card = self._cards.discovery(finding, self._notebook)
             if card is not None:
                 self._job.card.emit(card)
@@ -207,6 +208,7 @@ class LabJob(QObject):
     vision = Signal(object)  # a Vision, sent just before each screen update
     card = Signal(object)  # a discovery or decision Card
     console = Signal(str)  # a finding the lab has just recorded, as a console line
+    finding = Signal(object, object)  # that Finding itself and its GameId, to be kept at once
     rules = Signal(object)  # the challenge's checklist (RuleLines), sent after each lab step
     charts = Signal(object)  # the charts of what the lab has measured, sent after each step
     thinking = Signal(object)  # the newest Thought, sent with a screen update when there is one

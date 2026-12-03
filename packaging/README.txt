@@ -52,6 +52,18 @@ Getting started
    counts only with every cheat off, and only once its replay is proven.
    "Record a video" (beside "Start the lab") keeps a video of what you see.
 
+Arranging the Game tab
+Each section of the Game tab (Thinking ahead, The rules, Discoveries and
+decisions, The game's memory, Steps, Console, Charts) is a panel of its own.
+Drag the line between two panels to resize them. Drag a panel by its title
+to put it somewhere else: beside, above or below another, on top of another
+(they become tabs), or out of the window altogether as a window of its own
+(double-click its title to pull it out or put it back). The x on a panel
+hides it; the Sections menu at the top of the window brings it back, and
+"Reset the layout" there puts everything back as it was. The app remembers
+your arrangement and the window's size. A video shows the main window, so a
+panel you have hidden or pulled out isn't in it.
+
 Another way to start EmuHawk
 With the app open, double-click "Start EmuHawk.bat". It finds EmuHawk.exe
 (or asks: drag EmuHawk.exe into its window and press Enter) and starts it
@@ -59,7 +71,7 @@ with the same settings. EmuHawk only connects at the moment it starts, so
 open the app first.
 
 Where things are kept
-- Notebooks, videos, app.log and where EmuHawk is are in
+- Notebooks, videos, app.log, the window's layout and where EmuHawk is are in
   %LOCALAPPDATA%\AIGoblinGamer (paste that into File Explorer's address bar
   to open it).
 

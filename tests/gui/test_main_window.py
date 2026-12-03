@@ -4,9 +4,10 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QAbstractButton, QLabel
+from PySide6.QtWidgets import QAbstractButton, QDockWidget, QLabel
 
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.ui.challenge_options import RULE_TEXT
@@ -64,7 +65,18 @@ def test_no_game_controls(window: MainWindow) -> None:
         for b in window.findChildren(QAbstractButton)
         if b.parent() is not window.tabs.tabBar()  # the tab bar's scroll arrows are Qt's own
         and b.metaObject().className() != "QTableCornerButton"  # Qt's own, in a table's corner
+        # Qt's own too (T-629b): a panel's two title buttons (pull it out, close it) and the
+        # menu bar's "more" button. They move the window's parts and send the game nothing.
+        and b.metaObject().className() != "QDockWidgetTitleButton"
+        and b.parent() is not window.menuBar()
     ]
+    furniture = [
+        b
+        for b in window.findChildren(QAbstractButton)
+        if b.metaObject().className() == "QDockWidgetTitleButton"
+    ]
+    assert len(furniture) == 2 * len(window.sections.panels)  # and no more than those
+    assert all(isinstance(b.parent(), QDockWidget) for b in furniture)
     # Connecting, showing more of what the lab found, choosing a challenge's rules (each rule
     # is a switch on the form; no cheats is always on), starting and stopping the lab's own
     # attempt, replaying a kept run and stopping it, starting and stopping the lab's
@@ -92,8 +104,14 @@ def test_no_game_controls(window: MainWindow) -> None:
     )
 
 
-def test_cli_opens_window_headless() -> None:
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+def test_cli_opens_window_headless(tmp_path: Path) -> None:
+    # The app's own folder is a temporary one: the window keeps its layout there (T-629b).
+    env = dict(
+        os.environ,
+        QT_QPA_PLATFORM="offscreen",
+        XDG_DATA_HOME=str(tmp_path),
+        LOCALAPPDATA=str(tmp_path),
+    )
     result = subprocess.run(
         [sys.executable, "-m", "ai_goblin_gamer", "--window", "--close-after-ms", "200"],
         capture_output=True,

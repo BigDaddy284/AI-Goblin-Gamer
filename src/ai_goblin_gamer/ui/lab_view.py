@@ -53,6 +53,7 @@ from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.memory_grid_view import MemoryGridView
 from ai_goblin_gamer.ui.run_strip import Strip
 from ai_goblin_gamer.ui.run_strip_view import RunStripView
+from ai_goblin_gamer.ui.sections import BELOW, RIGHT, Section
 from ai_goblin_gamer.ui.session_view import (
     RuleLine,
     clock_text,
@@ -107,7 +108,10 @@ class LabView(QWidget):
         kept: Callable[[], Notebook | None] | None = None,
         settings: DemoSettings | None = None,
         clock: Callable[[], float] = time.monotonic,
+        lay_out_sections: bool = True,
     ) -> None:
+        """``lay_out_sections``: False leaves the sections (``sections()``) for the owner to
+        place, and this view is then only Start, Stop and the lab's own lines."""
         super().__init__()
         if worker is not None and not isinstance(worker, LabWorker):
             raise InvalidValueError(f"expected a LabWorker or None, got {worker!r}")
@@ -123,6 +127,8 @@ class LabView(QWidget):
             raise InvalidValueError(f"expected DemoSettings or None, got {settings!r}")
         if not callable(clock):
             raise InvalidValueError("clock must be a function that gives seconds")
+        if not isinstance(lay_out_sections, bool):
+            raise InvalidValueError("lay_out_sections must be True or False")
         self.worker = worker if worker is not None else LabWorker()
         self.clock = clock
         self.started_at: float | None = None
@@ -147,11 +153,11 @@ class LabView(QWidget):
         self.ending.setTimerType(Qt.TimerType.PreciseTimer)
         self.ending.timeout.connect(self.end_video)
         self.now: Callable[[], datetime] = datetime.now  # for a video's name
-        self._build(screen)
+        self._build(screen, lay_out_sections)
         self.worker.busy_changed.connect(self._worker_busy)
         self._update_start()
 
-    def _build(self, screen: QLabel | None) -> None:
+    def _build(self, screen: QLabel | None, lay_out_sections: bool) -> None:
         self.start_button = QPushButton(START_LAB)
         self.start_button.setObjectName("startLab")
         self.start_button.clicked.connect(self.start)
@@ -194,6 +200,8 @@ class LabView(QWidget):
         layout.addWidget(self.run_strip)
         layout.addWidget(self.end_card)
         layout.addWidget(self.card_banner)
+        if not lay_out_sections:  # the owner places them (T-629b)
+            return
         layout.addWidget(self._panels(), stretch=1)
         if screen is None:  # on its own: the screen with the thinking-ahead tree beside it
             seen = QSplitter(Qt.Orientation.Horizontal)
@@ -201,13 +209,25 @@ class LabView(QWidget):
             seen.addWidget(self.thinking)
             layout.addWidget(seen)
 
+    def sections(self) -> tuple[Section, ...]:
+        """What this view shows besides its own lines, for an owner that places them itself:
+        beside the screen from the top, then below it from the left."""
+        return (
+            Section("thinking", "Thinking ahead", self.thinking, RIGHT, 2),
+            Section("rules", "The rules", self.rules_panel, RIGHT, 1),
+            Section("cards", "Discoveries and decisions", self.cards, RIGHT, 1),
+            Section("memory", "The game's memory", self.memory, RIGHT, 3),
+            Section("steps", "Steps", self.steps, BELOW),
+            Section("console", "Console", self.console, BELOW),
+            Section("charts", "Charts", self.charts, BELOW),
+        )
+
     def _panels(self) -> QSplitter:
         """The steps, the console and the charts on the left; the rules, cards and memory right."""
         right = QWidget()
         column = QVBoxLayout(right)
         column.setContentsMargins(0, 0, 0, 0)
-        column.addWidget(self.rules_title)
-        column.addWidget(self.rules, stretch=1)
+        column.addWidget(self.rules_panel, stretch=1)
         column.addWidget(self.cards, stretch=1)
         column.addWidget(self.memory, stretch=3)
         side = QSplitter(Qt.Orientation.Horizontal)
@@ -251,6 +271,11 @@ class LabView(QWidget):
         self.rules = QListWidget()
         self.rules.setObjectName("labRules")
         self._show_rules(rule_lines(CHALLENGE, None))
+        self.rules_panel = QWidget()  # the rules under their title: one section
+        titled = QVBoxLayout(self.rules_panel)
+        titled.setContentsMargins(0, 0, 0, 0)
+        titled.addWidget(self.rules_title)
+        titled.addWidget(self.rules, stretch=1)
         self.card_banner = QLabel()
         self.card_banner.setObjectName("labCard")
         self.card_banner.setWordWrap(True)

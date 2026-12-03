@@ -27,6 +27,7 @@ from ai_goblin_gamer.ui.map_view import MapView
 from ai_goblin_gamer.ui.notebook_view import NotebookView
 from ai_goblin_gamer.ui.on_main import OnMain
 from ai_goblin_gamer.ui.runs_view import ReplayParts, RunsView
+from ai_goblin_gamer.ui.sections import MENU, Sections, recall, remember
 from ai_goblin_gamer.understanding import Finding, Notebook
 
 WINDOW_TITLE = "AI Goblin Gamer"
@@ -91,16 +92,22 @@ class MainWindow(QMainWindow):
         *,
         launcher: Launcher | None = None,
         listen_at_once: bool = False,
+        layout_file: Path | None = None,
     ) -> None:
         """``store_folder``: where each game's notebook, cheats and runs are kept (None: not
         kept). ``demo_settings``: how long the lab's demonstration plays (None: its defaults).
         ``launcher``: how to find and start EmuHawk (None: no Start EmuHawk button).
         ``listen_at_once``: start waiting for the emulator as the window is made.
+        ``layout_file``: where the window's size and the Game tab's arrangement are
+        remembered between runs of the app (None: they aren't).
         """
         super().__init__()
         if store_folder is not None and not isinstance(store_folder, Path):
             raise InvalidValueError(f"expected a folder Path or None, got {store_folder!r}")
+        if layout_file is not None and not isinstance(layout_file, Path):
+            raise InvalidValueError(f"expected a file Path or None, got {layout_file!r}")
         self.store_folder = store_folder
+        self.layout_file = layout_file
         self.setWindowTitle(WINDOW_TITLE)
         self.resize(1100, 720)
         self._built = False  # the Game tab reports its status while it is being made
@@ -136,6 +143,7 @@ class MainWindow(QMainWindow):
             on_finding=self._lab_finding,
             kept=lambda: self.notebook,
             settings=demo_settings,
+            lay_out_sections=False,  # they are panels of the Game tab
         )
         self.lab_view.set_ready(None, NEED_CONNECTION)
         if store_folder is not None:  # show-mode videos are kept beside each game's notebook
@@ -156,6 +164,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self._built = True
         self.refresh_attempt()
+        if layout_file is not None:
+            recall(layout_file, self, self.sections)
         if listen_at_once:
             self.game_view.connect_emulator()
 
@@ -163,22 +173,24 @@ class MainWindow(QMainWindow):
         playing = QSplitter(Qt.Orientation.Vertical)
         playing.addWidget(self.attempt_view)
         playing.addWidget(self.runs_view)
-        seen = QSplitter(Qt.Orientation.Horizontal)  # the screen, the lab's thoughts beside it
-        seen.setObjectName("gameSeen")
-        seen.addWidget(self.game_view)
-        seen.addWidget(self.lab_view.thinking)
-        seen.setStretchFactor(0, 3)
-        seen.setStretchFactor(1, 2)
-        game = QSplitter(Qt.Orientation.Vertical)
-        game.setObjectName("gameTab")
-        game.addWidget(seen)
-        game.addWidget(self.lab_view)
+        # The screen and the lab's own lines stay in the middle; everything else the lab shows
+        # is a panel around them that can be resized, moved, pulled out and hidden (T-629b).
+        middle = QWidget()
+        middle.setObjectName("gameSeen")
+        seen = QVBoxLayout(middle)
+        seen.setContentsMargins(0, 0, 0, 0)
+        seen.addWidget(self.game_view, stretch=1)
+        seen.addWidget(self.lab_view)
+        self.sections = Sections(middle, self.lab_view.sections())
+        self.sections.setObjectName("gameTab")
+        self.sections_menu = self.menuBar().addMenu(MENU)
+        self.sections.fill(self.sections_menu)
         challenges = QSplitter(Qt.Orientation.Horizontal)
         challenges.setObjectName("challengesTab")
         challenges.addWidget(self.challenge_builder)
         challenges.addWidget(playing)
         views: dict[str, QWidget] = {
-            "Game": game,
+            "Game": self.sections,
             "Map": self.map_view,
             "Cheats": self.cheats_view,
             "Challenges": challenges,
@@ -199,6 +211,8 @@ class MainWindow(QMainWindow):
         if self.game_view.adapter is not None or self.game_view.waiting is not None:
             self.game_view.disconnect_emulator()
         self._close_store()
+        if self.layout_file is not None:
+            remember(self.layout_file, self, self.sections)
         super().closeEvent(event)
 
     def set_cheats_active(self, active: bool) -> None:

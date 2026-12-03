@@ -13,6 +13,7 @@ from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.storage import default_folder
 from ai_goblin_gamer.ui.emuhawk import EXE_NAME, Launcher
 from ai_goblin_gamer.ui.main_window import MainWindow
+from ai_goblin_gamer.ui.sections import LAYOUT_FILE
 
 ASK_TITLE = f"Where is {EXE_NAME}?"
 
@@ -37,6 +38,7 @@ def run_window(
         store_folder=folder,
         launcher=launcher,
         listen_at_once=adapter_factory is not None,
+        layout_file=folder.parent / LAYOUT_FILE,
     )
     window.show()
     if close_after_ms is not None:

@@ -307,10 +307,10 @@ def thought_shown(window: MainWindow) -> None:
     assert view.thinking.title.text() == thought.text
     if thought.plan.choice is not None:
         assert len(view.thinking.chosen_items()) == len(thought.plan.line)
-    beside = view.thinking.parentWidget()
-    assert beside is not None
-    assert beside.objectName() == "gameSeen"
-    assert window.game_view.parentWidget() is beside
+    panel = view.thinking.parentWidget()  # a panel of the Game tab, beside the screen (T-629b)
+    assert panel is window.sections.panels["thinking"]
+    assert panel.isVisible()
+    assert window.game_view.parentWidget() is window.sections.centralWidget()
 
 
 def strip_shown(view: LabView, seen: Seen, result: Demonstration) -> None:

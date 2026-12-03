@@ -124,8 +124,11 @@ def test_a_slow_answer_is_asked_for_again_but_done_once(
     adapter.patience = 5
     assert adapter.advance_frames(3) == Frame(3)
     assert bridge.game.frame == 3  # carried out once, though asked three times
+    # The two repeated replies arrive before the next request's own: passed over. (And once
+    # the bridge has answered that one, it has read everything sent before it: the frame
+    # number is no longer asked for after an advance, T-632, so nothing else waits for it.)
+    assert adapter.game_id().system == "PRACTICE"
     assert len(copies(bridge, "ADVANCE")) == 3
-    # The two repeated replies arrive before the next request's own: passed over.
     assert adapter.current_frame() == Frame(3)
     assert adapter.advance_frames(2) == Frame(5)
     assert bridge.game.frame == 5
@@ -138,8 +141,11 @@ def test_a_slow_screenshot_is_asked_for_again_and_the_picture_is_the_one(
     adapter.patience = 5
     before = adapter.advance_frames(1)
     image = adapter.screen()
+    # The repeated reply line is passed over first; and once this is answered the bridge has
+    # read everything sent before it.
+    assert adapter.game_id().system == "PRACTICE"
     assert len(copies(bridge, "SCREEN")) == 2
-    again = adapter.screen()  # the repeated reply line is passed over first
+    again = adapter.screen()
     assert (again.width, again.height, again.pixels) == (image.width, image.height, image.pixels)
     assert adapter.current_frame() == before
     assert len([text for text in bridge.received if " SCREEN" in text]) == 3

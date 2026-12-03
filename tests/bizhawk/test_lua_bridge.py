@@ -580,6 +580,7 @@ def test_a_slow_advance_is_asked_for_again_and_runs_once(quick_pair: Callable[..
     emuhawk.frame_delay = 0.0
     assert ram(adapter) == bytes(emuhawk.game.ram)  # what came with the reply (T-632)
     assert [m.split()[1] for m in emuhawk.messages].count(b"HASH") == 1  # the first look only
+    adapter.game_id()  # answered only once the script has read everything sent before it
     whole = [m for m in emuhawk.messages if b" ADVANCE 4 " in m]
     assert len(whole) >= 2  # asked again at least once, the same request
     assert len(set(whole)) == 1

@@ -46,6 +46,8 @@ Getting started
    While the lab works, leave EmuHawk's window and menus alone: a menu left
    open, or the window being moved, holds the game up. The lab waits up to
    5 minutes for it, then stops and says so.
+   The lab runs the game as fast as EmuHawk can go while it works (the
+   sound may be choppy) and puts it back to normal speed afterwards.
 7. On the Challenges tab, set a challenge and press "Start attempt". A pass
    counts only with every cheat off, and only once its replay is proven.
    "Record a video" (beside "Start the lab") keeps a video of what you see.

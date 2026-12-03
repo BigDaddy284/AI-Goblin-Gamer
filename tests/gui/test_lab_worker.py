@@ -8,9 +8,10 @@ import itertools
 import logging
 import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import pytest
+from fake_bridge import FakeBridge
 from PySide6.QtCore import QObject, Slot
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
@@ -30,6 +31,8 @@ from scroller_game import (
     place,
 )
 
+from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT
+from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
 from ai_goblin_gamer.challenges import (
     CountedRun,
     Outcome,
@@ -39,7 +42,13 @@ from ai_goblin_gamer.challenges import (
     watching_runs,
 )
 from ai_goblin_gamer.cheats import CheatEngine
-from ai_goblin_gamer.core import GoblinError, InvalidValueError
+from ai_goblin_gamer.core import (
+    AdapterError,
+    Capabilities,
+    Capability,
+    GoblinError,
+    InvalidValueError,
+)
 from ai_goblin_gamer.observation.recording import FrameRecord
 from ai_goblin_gamer.player import Future, Option, Plan, PlayerAI, think_ahead
 from ai_goblin_gamer.ui.cards import Card, CardKind
@@ -729,6 +738,10 @@ def test_a_run_moment_must_be_one(qapp: QApplication) -> None:
 # --- the app's log (T-623a) -----------------------------------------------------------------
 
 
+# How long the job took and its pace, which a real clock decides (none when no time passed).
+PACE = r"( in \d+\.\d s, \d+ a second)?"
+
+
 def lab_log(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == "ai_goblin_gamer.ui.lab_worker"]
 
@@ -776,12 +789,16 @@ def test_the_log_records_the_job_in_order(
     ]
     assert logged[:4] == begun
     if ending == "finishes":
-        assert logged[4:] == ["Lab: step 2 of 2: done", "The lab finished after 5 frames"]
+        assert logged[4] == "Lab: step 2 of 2: done"
+        assert re.fullmatch(rf"The lab finished after 5 frames{PACE}", logged[5])
+        assert len(logged) == 6
     elif ending == "is stopped":
         assert len(logged) == 5
-        assert re.fullmatch(r"The lab was stopped after \d+ frames", logged[4])
+        assert re.fullmatch(rf"The lab was stopped after \d+ frames{PACE}", logged[4])
     else:
-        assert logged[4:] == ["Lab: step 2 of 2: done", "The lab failed after 5 frames"]
+        assert logged[4] == "Lab: step 2 of 2: done"
+        assert re.fullmatch(rf"The lab failed after 5 frames{PACE}", logged[5])
+        assert len(logged) == 6
         failure = next(r for r in caplog.records if r.getMessage().startswith("The lab failed"))
         assert failure.levelno == logging.ERROR
         assert failure.exc_info is not None
@@ -819,3 +836,229 @@ def test_a_job_runs_with_patience_and_leaves_the_adapters_own(
     assert heard.ends[0].startswith(ending)
     assert during == [PATIENCE_S]
     assert game.patience == 2
+
+
+# --- T-628c: the emulator runs at its top speed while a job works ----------------------------
+
+
+class Paced(Scroller):
+    """Notes every speed asked of it. It can be made without speed control, or to refuse some."""
+
+    def __init__(self, *, can: bool = True, refuses: Sequence[int] = ()) -> None:
+        super().__init__()
+        self.can, self.refuses = can, tuple(refuses)
+        self.asked: list[int] = []
+        self.waits: list[float] = []  # the patience it had each time it was asked
+
+    def _do_connect(self) -> Capabilities:
+        caps = super()._do_connect()
+        if self.can:
+            return caps
+        return Capabilities(caps.supported - {Capability.SPEED}, caps.regions, caps.buttons)
+
+    def _do_set_speed(self, percent: int) -> None:
+        self.asked.append(percent)
+        self.waits.append(self.patience)
+        if percent in self.refuses:
+            raise AdapterError("the link to the emulator was lost: it was closed")
+
+
+def paced(**how: object) -> Paced:
+    game = Paced(**how)  # type: ignore[arg-type]
+    game.connect()
+    return game
+
+
+def ended(qapp: QApplication, worker: LabWorker, game: Scroller, work: Work) -> Heard:
+    job = LabJob()
+    heard = Heard(job, worker)
+    assert worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    return heard
+
+
+@pytest.mark.parametrize("ending", ["finished", "stopped", "failed"])
+def test_a_job_runs_at_the_emulators_top_speed_and_leaves_it_at_normal(
+    qapp: QApplication, ending: str
+) -> None:
+    assert MAX_SPEED_PERCENT == 6400
+    worker = LabWorker()
+    game = paced()
+    during: list[list[int]] = []
+
+    def work(watch: Watch, _say: Say) -> str:
+        during.append(list(game.asked))
+        if ending == "failed":
+            raise ValueError("it broke")
+        if ending == "stopped":
+            game.watch_frames(watch.frames)
+            worker.stop()
+            game.advance_frames(1)  # the stop is noticed at the next frame
+        return "done"
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends[0].startswith(ending)
+    assert during == [[MAX_SPEED_PERCENT]]  # asked before the work begins, once
+    assert game.asked == [MAX_SPEED_PERCENT, 100]
+    # Both are asked with the job's patience: an emulator held up just then is waited for.
+    assert game.waits == [PATIENCE_S, PATIENCE_S]
+    if ending == "finished":
+        assert heard.results == ["done"]
+    if ending == "failed":
+        assert heard.ends == ["failed: ValueError: it broke"]
+
+
+def test_an_emulator_that_cannot_control_its_speed_is_not_asked(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    worker = LabWorker()
+    game = paced(can=False)
+    heard = ended(qapp, worker, game, lambda _watch, _say: "done")
+    assert heard.ends == ["finished"]
+    assert heard.results == ["done"]
+    assert game.asked == []
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []  # nothing amiss
+
+
+def test_a_speed_the_emulator_refuses_does_not_stop_the_job(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    worker = LabWorker()
+    game = paced(refuses=[MAX_SPEED_PERCENT])
+    worked: list[bool] = []
+
+    def work(_watch: Watch, _say: Say) -> str:
+        worked.append(True)
+        return "done"
+
+    heard = ended(qapp, worker, game, work)
+    assert worked == [True]
+    assert heard.ends == ["finished"]
+    assert heard.results == ["done"]
+    assert game.asked == [MAX_SPEED_PERCENT]  # never raised, so nothing to put back
+    warned = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warned] == [
+        "The emulator's speed could not be set to 6400%; the lab works at the emulator's own "
+        "pace: the link to the emulator was lost: it was closed"
+    ]
+
+
+@pytest.mark.parametrize("ending", ["finished", "stopped", "failed"])
+def test_a_speed_that_cannot_be_put_back_does_not_change_how_the_job_ended(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture, ending: str
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    worker = LabWorker()
+    game = paced(refuses=[100])
+    game.patience = 2
+
+    def work(watch: Watch, _say: Say) -> str:
+        if ending == "failed":
+            raise ValueError("it broke")
+        if ending == "stopped":
+            game.watch_frames(watch.frames)
+            worker.stop()
+            game.advance_frames(1)
+        return "done"
+
+    heard = ended(qapp, worker, game, work)
+    expected = {
+        "finished": "finished",
+        "stopped": "stopped",
+        "failed": "failed: ValueError: it broke",
+    }
+    assert heard.ends == [expected[ending]]
+    assert heard.results == (["done"] if ending == "finished" else [])
+    assert game.asked == [MAX_SPEED_PERCENT, 100]
+    assert game.patience == 2  # still put back
+    assert not worker.busy
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warned == [
+        "The emulator's speed could not be put back to 100%: the link to the emulator was "
+        "lost: it was closed"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("took", "line"),
+    [
+        (2.0, "The lab finished after 120 frames in 2.0 s, 60 a second"),
+        (0.5, "The lab finished after 120 frames in 0.5 s, 240 a second"),
+        (0.0, "The lab finished after 120 frames"),  # no time passed: no pace to give
+    ],
+)
+def test_the_log_says_how_fast_the_job_played(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture, took: float, line: str
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    now = [100.0]
+    worker = LabWorker(clock=lambda: now[0])
+    game = connected()
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            game.advance_frames(120)
+        finally:
+            game.watch_frames(None)
+        now[0] += took
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends == ["finished"]
+    assert lab_log(caplog)[-1] == line
+
+
+@pytest.mark.parametrize("ending", ["stopped", "failed"])
+def test_the_log_says_how_fast_a_job_that_did_not_finish_played(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture, ending: str
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    now = [100.0]
+    worker = LabWorker(clock=lambda: now[0])
+    game = connected()
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            game.advance_frames(30)
+            now[0] += 0.5
+            if ending == "failed":
+                raise ValueError("it broke")
+            worker.stop()
+            game.advance_frames(1)
+        finally:
+            game.watch_frames(None)
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends[0].startswith(ending)
+    said = {
+        "stopped": "The lab was stopped after 30 frames in 0.5 s, 60 a second",
+        "failed": "The lab failed after 30 frames in 0.5 s, 60 a second",
+    }
+    assert lab_log(caplog)[-1] == said[ending]
+
+
+def test_emuhawk_runs_at_its_top_speed_during_a_job_and_at_normal_after(
+    qapp: QApplication, make_pair: Callable[..., tuple[BizHawkAdapter, FakeBridge]]
+) -> None:
+    adapter, bridge = make_pair()
+    assert bridge.speed == 100
+    worker = LabWorker()
+    during: list[int] = []
+
+    def work(_watch: Watch, _say: Say) -> str:
+        adapter.advance_frames(3)
+        during.append(bridge.speed)
+        return "done"
+
+    job = LabJob()
+    heard = Heard(job, worker)
+    assert worker.start(job, adapter, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    assert during == [MAX_SPEED_PERCENT]
+    assert bridge.speed == 100
+    speeds = [m.split(" ")[2] for m in bridge.received if m.split(" ")[1] == "SPEED"]
+    assert speeds == ["6400", "100"]

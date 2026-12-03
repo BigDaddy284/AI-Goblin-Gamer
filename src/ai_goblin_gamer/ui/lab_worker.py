@@ -17,9 +17,9 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter
 from ai_goblin_gamer.challenges import RunMoment
-from ai_goblin_gamer.core import Capability, Frame, InvalidValueError
+from ai_goblin_gamer.core import Capability, Frame, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
 from ai_goblin_gamer.player import Plan, imagining
 from ai_goblin_gamer.ui.cards import CardMaker
@@ -34,6 +34,7 @@ UPDATE_MS = 50
 # How long a job goes on waiting for an emulator that has gone quiet (a menu left open in
 # EmuHawk holds the game up) before the link is given up.
 PATIENCE_S = 300.0
+NORMAL_SPEED_PERCENT = 100  # real time: what the emulator is put back to when a job ends
 
 Say = Callable[[str], None]
 Clock = Callable[[], float]
@@ -163,6 +164,42 @@ class Watch:
 Work = Callable[[Watch, Say], object]
 
 
+def _fast(adapter: EmulatorAdapter) -> bool:
+    """Ask the emulator for its top speed, where it controls speed. True once it is set; a
+    refusal is logged and the job goes on at the emulator's own pace."""
+    if not adapter.capabilities.supports(Capability.SPEED):
+        return False
+    try:
+        adapter.set_speed(MAX_SPEED_PERCENT)
+    except GoblinError as error:
+        LOG.warning(
+            "The emulator's speed could not be set to %d%%; the lab works at the emulator's "
+            "own pace: %s",
+            MAX_SPEED_PERCENT,
+            error,
+        )
+        return False
+    return True
+
+
+def _normal(adapter: EmulatorAdapter) -> None:
+    """Put the emulator back to normal speed. A failure (the link was lost) is logged: how the
+    job ended is not changed by it."""
+    try:
+        adapter.set_speed(NORMAL_SPEED_PERCENT)
+    except GoblinError as error:
+        LOG.warning(
+            "The emulator's speed could not be put back to %d%%: %s", NORMAL_SPEED_PERCENT, error
+        )
+
+
+def _played(frames: int, seconds: float) -> str:
+    """ "120 frames in 2.0 s, 60 a second": what a job played and its pace, for the log."""
+    if seconds <= 0:
+        return f"{frames} frames"
+    return f"{frames} frames in {seconds:.1f} s, {frames / seconds:.0f} a second"
+
+
 class LabJob(QObject):
     """One job's messages to the window. Connect to them before the job starts."""
 
@@ -254,23 +291,31 @@ class LabWorker(QObject):
             job.line.emit(text)
 
         LOG.info("The lab starts")
+        began = self.clock()
+
+        def played() -> str:
+            return _played(watch.watched, self.clock() - began)
+
         usual = adapter.patience
         try:
             adapter.patience = PATIENCE_S  # an emulator held up for a while is waited for
+            fast = _fast(adapter)  # not held to the game's real-time pace while it works
             try:
                 result = work(watch, say)
             finally:
+                if fast:
+                    _normal(adapter)
                 adapter.patience = usual  # the window's own reads never wait that long
                 watch.release()  # however it ends, before anyone hears that it has
                 watch.send_last()
         except LabStoppedError:
-            LOG.info("The lab was stopped after %d frames", watch.watched)
+            LOG.info("The lab was stopped after %s", played())
             self._ended.emit(job, "stopped", None)
         except Exception as error:  # shown in the window, never hidden
-            LOG.exception("The lab failed after %d frames", watch.watched)
+            LOG.exception("The lab failed after %s", played())
             self._ended.emit(job, "failed", f"{type(error).__name__}: {error}")
         else:
-            LOG.info("The lab finished after %d frames", watch.watched)
+            LOG.info("The lab finished after %s", played())
             job.frame.emit(watch.watched, -1, None)
             self._ended.emit(job, "finished", result)
 

@@ -37,6 +37,7 @@ from ai_goblin_gamer.understanding import (
     PlayStart,
     Role,
     learn_controls,
+    learn_together,
     map_game,
     measure_escapes,
     reach_play,
@@ -287,6 +288,21 @@ def _way_in(state: _Run) -> tuple[PlayStart, bool]:
     return found, False
 
 
+def _learn_together(state: _Run) -> str:
+    """Find out what buttons held together do, from the start of play: the step's line."""
+    adapter, book = state.adapter, state.notebook
+    assert book is not None
+    caps = adapter.capabilities
+    if len(caps.buttons) < 2:
+        return "buttons held together: the pad has fewer than two buttons, so there is none"
+    # The memory the lab thinks ahead with, as think_ahead chooses it. No writes: a clean start.
+    watched = [r.name for r in caps.regions if r.writable] or [r.name for r in caps.regions]
+    together = learn_together(adapter, watched)
+    book.record(together.to_finding())
+    LOG.info("Buttons held together: %s", together.claim())
+    return f"buttons held together: {together.claim()}"
+
+
 def _map(state: _Run) -> bool:
     adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
     assert book is not None
@@ -296,6 +312,7 @@ def _map(state: _Run) -> bool:
     state.start = adapter.save_state()  # only the lab's own buttons on the way: a clean start
     for effect in learn_controls(adapter, frames=20):
         book.record(effect.to_finding())
+    held = _learn_together(state)
     state.plays = [explore_inputs(adapter, book, plan.explore_frames) for _ in range(2)]
     map_game(
         adapter,
@@ -325,6 +342,7 @@ def _map(state: _Run) -> bool:
         )
     lines = [
         way_in,
+        held,
         _role_line(book, Role.LIVES.subject, "lives"),
         _role_line(book, Role.HEALTH.subject, "health"),
         _role_line(book, Role.POSITION.subject, "position"),

@@ -19,7 +19,7 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
-from ai_goblin_gamer.player import demonstration
+from ai_goblin_gamer.player import PlayerAI, demonstration, moves
 from ai_goblin_gamer.player.demonstration import (
     CHEATS_OFF,
     LEARN_WITH_CHEATS,
@@ -34,11 +34,14 @@ from ai_goblin_gamer.player.demonstration import (
 from ai_goblin_gamer.understanding import (
     ESCAPES,
     PLAY_START,
+    TOGETHER,
     Confidence,
     Evidence,
     Finding,
     Notebook,
     PlayStart,
+    Together,
+    learn_together,
     reach_play,
 )
 from practice_adapter import PracticeAdapter
@@ -181,6 +184,10 @@ def test_nothing_to_name_stops_at_mapping_and_skips_the_rest() -> None:
         "power-on; mapped from frame 0 all the same"
     ) in result.steps[1].text()
     assert "to reach play" not in result.steps[1].text()
+    # T-630b: one button can't be held together with another, and the step says so.
+    assert result.steps[1].text().splitlines()[2].strip() == (
+        "buttons held together: the pad has fewer than two buttons, so there is none"
+    )
     assert all("step 2 wasn't done" in s.text() for s in result.steps[2:])
     assert result.run is None
     assert not result.complete
@@ -434,3 +441,76 @@ def test_kept_knowledge_that_doesnt_serve_is_passed_over_and_the_search_is_made(
 def test_what_is_kept_must_be_a_notebook() -> None:
     with pytest.raises(InvalidValueError, match="known must be a Notebook"):
         demonstrate(PracticeAdapter(13), known={"how play starts": "press Start"})  # type: ignore[arg-type]
+
+
+# --- T-630b: what buttons do together, learned at the start of play ---------------------------
+
+
+class Watched(PracticeAdapter):
+    """The practice game, with the buttons last held kept for the test to see."""
+
+    last: frozenset[Button] = frozenset()
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        self.last = pressed
+        super()._do_set_buttons(pressed)
+
+
+def test_step_2_learns_what_buttons_do_together_from_the_clean_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    game = Watched(13)
+    asked: list[list[str]] = []
+    moments: list[tuple[Frame, int]] = []
+    held: list[frozenset[Button]] = []
+
+    def watched(adapter: EmulatorAdapter, regions: list[str]) -> Together:
+        asked.append(regions)
+        moments.append((adapter.current_frame(), len(adapter.write_log)))
+        found = learn_together(adapter, regions)
+        moments.append((adapter.current_frame(), len(adapter.write_log)))
+        held.append(game.last)
+        return found
+
+    monkeypatch.setattr(demonstration, "learn_together", watched)
+    said, book = through_step_2(game)
+    (regions,) = asked  # learned once
+    before, after = moments
+    caps = game.capabilities
+    assert regions == [r.name for r in caps.regions if r.writable]  # what it thinks ahead with
+    assert after == before  # back at the moment it started from, and nothing written
+    assert before[1] == 0  # no memory write on the way there: the start of play is clean
+    assert held == [frozenset()]  # nothing left held
+    finding = book.get(TOGETHER)
+    assert finding is not None
+    assert finding.confidence is Confidence.CONFIRMED
+    assert not finding.imported
+    found = Together.from_finding(finding)
+    start = book.get(PLAY_START)
+    assert start is not None
+    way = PlayStart.from_finding(start)
+    assert way is not None
+    assert found.start == way.reached == before[0]  # learned at the start of play
+    pad = [b.name for b in caps.buttons]
+    tried = {frozenset(h.buttons) for h in found.held}
+    assert tried == {frozenset(c) for size in (1, 2, 3) for c in itertools.combinations(pad, size)}
+    assert said[1].splitlines()[2].strip() == f"buttons held together: {found.claim()}"
+    assert said[1].splitlines()[2].strip().startswith("buttons held together: held for 20 ")
+
+
+def test_the_player_made_after_step_2_thinks_ahead_with_what_was_learned() -> None:
+    game = PracticeAdapter(13)
+    _, book = through_step_2(game)
+    finding = book.get(TOGETHER)
+    assert finding is not None
+    found = Together.from_finding(finding)
+    buttons = game.capabilities.buttons
+    player = PlayerAI(game, book, demonstration.CHALLENGE)
+    assert player.options == moves(buttons, player.settings.move_frames, together=found)
+    # What it learned is used: the list is not the one for nothing known.
+    old = [o.name for o in moves(buttons, player.settings.move_frames)]
+    learned = [o.name for o in player.options]
+    assert learned != old
+    assert [n for n in learned if n.count("+") > 1] == [
+        "hold " + "+".join(b.name for b in buttons if b.name in names) for names in found.adding(3)
+    ]

@@ -19,6 +19,7 @@ Attempts are counted runs; a pass stands only after its replay.
 from __future__ import annotations
 
 import itertools
+import logging
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -45,14 +46,19 @@ from ai_goblin_gamer.player.thinking import Guard, Option, think_ahead
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
+    TOGETHER,
+    Confidence,
     Notebook,
     Role,
     RuleBook,
+    Together,
     Watched,
     watch_role,
     watched_at,
 )
 from ai_goblin_gamer.understanding.places import first_details, usable, value_places
+
+LOG = logging.getLogger(__name__)
 
 PROGRESS_WEIGHT = 1000.0
 KEEP_WEIGHT = 50.0
@@ -94,19 +100,69 @@ class PlayerSettings:
         return replace(self, depth=self.depth + 1, beam=self.beam + 1)
 
 
-def moves(buttons: Iterable[Button], frames: int, *, pairs: bool = True) -> tuple[Option, ...]:
-    """Nothing, each button held, and (optionally) each pair of buttons held together."""
+def moves(
+    buttons: Iterable[Button],
+    frames: int,
+    *,
+    pairs: bool = True,
+    together: Together | None = None,
+) -> tuple[Option, ...]:
+    """Nothing, each button held, and (optionally) buttons held together.
+
+    Without anything learned about the buttons, that is each pair. With ``together`` (T-630):
+    each pair except those of two buttons that each did something alone and together played out
+    exactly as a smaller part of them does (they cancel, or one overrides the other), then each
+    larger set shown to do something of its own. A pair with a button that did nothing alone
+    stays: what was learned is of one moment, and such a button may only have been of no use
+    there.
+    """
     pressable = tuple(buttons)
     if not all(isinstance(b, Button) for b in pressable):
         raise InvalidValueError("moves are made from Buttons")
+    if together is not None and not isinstance(together, Together):
+        raise InvalidValueError("what buttons do together must be a Together")
     options = [Option.hold("nothing", (), frames)]
     options += [Option.hold(f"hold {b.name}", (b,), frames) for b in pressable]
-    if pairs:
-        options += [
-            Option.hold(f"hold {a.name}+{b.name}", (a, b), frames)
-            for a, b in itertools.combinations(pressable, 2)
-        ]
+    if not pairs:
+        return tuple(options)
+    # A moment that didn't answer to the pad teaches nothing: no button did something alone
+    # there, so no pair is left out, and such a result names no set that adds something.
+    for a, b in itertools.combinations(pressable, 2):
+        if together is not None and _wasted(together, a, b):
+            continue
+        options.append(Option.hold(f"hold {a.name}+{b.name}", (a, b), frames))
+    if together is not None:
+        known = {b.name for b in pressable}
+        for names in together.adding():
+            if len(names) > 2 and known.issuperset(names):
+                chosen = tuple(b for b in pressable if b.name in names)
+                options.append(
+                    Option.hold("hold " + "+".join(b.name for b in chosen), chosen, frames)
+                )
     return tuple(options)
+
+
+def _wasted(learned: Together, a: Button, b: Button) -> bool:
+    """Both buttons did something alone, and held together they were shown to add nothing."""
+    alone = (learned.of((a.name,)), learned.of((b.name,)))
+    pair = learned.of((a.name, b.name))
+    return (
+        pair is not None
+        and pair.adds is False
+        and all(one is not None and one.adds is True for one in alone)
+    )
+
+
+def learned_together(notebook: Notebook) -> Together | None:
+    """What the lab itself confirmed about buttons held together, if it is in the notebook."""
+    finding = notebook.get(TOGETHER)
+    if finding is None or finding.imported or finding.confidence is not Confidence.CONFIRMED:
+        return None
+    try:
+        return Together.from_finding(finding)
+    except InvalidValueError as exc:  # said, and the moves are then the ones for nothing known
+        LOG.warning("What buttons do together can't be read from the notebook: %s", exc)
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,7 +478,10 @@ class PlayerAI:
         self.aims = aims_for(challenge, notebook) if aims is None else aims
         self.book = book
         self.options = moves(
-            adapter.capabilities.buttons, self.settings.move_frames, pairs=self.settings.pairs
+            adapter.capabilities.buttons,
+            self.settings.move_frames,
+            pairs=self.settings.pairs,
+            together=learned_together(notebook),
         )
         self._explored = frozenset(self.aims.explore)
         self.seen: Counter[tuple[str, int, int, int, tuple[int, ...]]] = (

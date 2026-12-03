@@ -289,3 +289,78 @@ def test_requests_are_counted_and_summed_up_when_the_connection_ends(
     assert received is not None
     assert int(received.group(1)) > 20  # the reply's bytes are counted
     assert re.search(r"GAME 1 \(average \d+ ms, longest \d+ ms, 0 B\)", summary)  # failed
+
+
+# --- T-625a: waiting for the greeting never blocks -----------------------------------------
+
+
+def polled_until(adapter: BizHawkAdapter, seconds: float) -> tuple[int, float]:
+    """Poll until true or ``seconds`` pass: how many polls were false, and the slowest."""
+    false, slowest = 0, 0.0
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        began = time.monotonic()
+        ready = adapter.poll_bridge()
+        slowest = max(slowest, time.monotonic() - began)
+        if ready:
+            break
+        false += 1
+        time.sleep(0.01)
+    return false, slowest
+
+
+def test_until_the_script_greets_polling_is_false_and_never_waits(make_pair: MakePair) -> None:
+    adapter, _bridge = make_pair(Behaviour(greeting_delay=0.6), connect=False)
+    assert not adapter.dialled_in
+    false, slowest = polled_until(adapter, 5)
+    assert false > 20  # asked many times while EmuHawk was there without a game
+    assert slowest < 0.2
+    assert adapter.dialled_in  # EmuHawk is there; its script has now greeted
+    assert adapter.poll_bridge() is True
+    began = time.monotonic()
+    adapter.connect()
+    assert time.monotonic() - began < 0.4  # nothing left to wait for
+    assert not adapter.dialled_in
+    assert adapter.current_frame() == Frame(0)
+
+
+def test_emuhawk_is_known_to_be_there_before_it_greets(make_pair: MakePair) -> None:
+    adapter, _bridge = make_pair(Behaviour(greeting_delay=1.0), connect=False)
+    deadline = time.monotonic() + 5
+    while not adapter.dialled_in and time.monotonic() < deadline:
+        assert adapter.poll_bridge() is False
+        time.sleep(0.01)
+    assert adapter.dialled_in
+    assert adapter.poll_bridge() is False  # no greeting yet
+    assert not adapter.is_connected
+
+
+def test_emuhawk_going_away_before_greeting_is_reported_and_listening_can_start_again(
+    make_pair: MakePair,
+) -> None:
+    adapter, bridge = make_pair(Behaviour(greeting=None), connect=False, reconnect=False)
+    _false, _slowest = polled_until(adapter, 5)
+    assert adapter.poll_bridge() is True  # there is news: it hung up
+    with pytest.raises(AdapterError, match="didn't start"):
+        adapter.connect()
+    assert not adapter.is_connected
+    assert not adapter.dialled_in
+    port = adapter.port
+    adapter.close()
+    assert adapter.start_listening() == port
+    assert adapter.poll_bridge() is False
+    bridge.stop()
+
+
+def test_closing_while_emuhawk_waits_lets_go_of_it(make_pair: MakePair) -> None:
+    adapter, _bridge = make_pair(Behaviour(greeting_delay=2.0), connect=False, reconnect=False)
+    deadline = time.monotonic() + 5
+    while not adapter.dialled_in and time.monotonic() < deadline:
+        adapter.poll_bridge()
+        time.sleep(0.01)
+    pending = adapter._pending
+    assert pending is not None
+    adapter.close()
+    assert not adapter.dialled_in
+    assert pending.fileno() == -1  # closed
+    assert adapter.poll_bridge() is False

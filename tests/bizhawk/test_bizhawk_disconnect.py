@@ -74,7 +74,15 @@ def test_waiting_keeps_port_and_polls() -> None:
             adapter.connect()
         assert adapter.port == port
         assert adapter.poll_bridge() is False
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as emuhawk:
+            deadline = time.monotonic() + 2
+            while not adapter.dialled_in and time.monotonic() < deadline:
+                adapter.poll_bridge()
+                time.sleep(0.01)
+            # T-625a: dialled in is not yet ready; connect would still wait for the greeting.
+            assert adapter.dialled_in
+            assert adapter.poll_bridge() is False
+            emuhawk.sendall(b"anything\n")
             deadline = time.monotonic() + 2
             while not adapter.poll_bridge() and time.monotonic() < deadline:
                 time.sleep(0.01)

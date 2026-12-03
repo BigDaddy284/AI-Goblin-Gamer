@@ -218,6 +218,7 @@ class BizHawkAdapter(EmulatorAdapter):
         # Domains EmuHawk listed on the last connect but couldn't read; they are not offered.
         self.unreadable: tuple[str, ...] = ()
         self.console_controls: tuple[str, ...] = ()  # e.g. Power, Reset: never pressed
+        self._pending: socket.socket | None = None  # EmuHawk dialled in, not greeted yet
         # Whole-domain reads fetch only the pieces whose hash changed (T-624b).
         self.use_hashes = True
         self._kept: dict[str, tuple[tuple[str, ...], bytes]] = {}  # domain: hashes, bytes
@@ -266,12 +267,31 @@ class BizHawkAdapter(EmulatorAdapter):
             self._port = server.getsockname()[1]
         return self._port
 
+    @property
+    def dialled_in(self) -> bool:
+        """EmuHawk has dialled in, but its script hasn't greeted yet (no game is open)."""
+        return self._pending is not None
+
     def poll_bridge(self) -> bool:
-        """True if EmuHawk has dialled in and ``connect`` will not wait. Never blocks."""
+        """True if EmuHawk has dialled in and ``connect`` will not wait. Never blocks.
+
+        EmuHawk dials in as soon as it starts; its script greets only once a game is open.
+        The connection is taken when it arrives, and this is true once something has come
+        over it: the greeting, or the news that EmuHawk went away (``connect`` then says so).
+        """
         server = self._server
         if server is None:
             return False
-        readable, _, _ = select.select([server], [], [], 0)
+        if self._pending is None:
+            readable, _, _ = select.select([server], [], [], 0)
+            if not readable:
+                return False
+            server.settimeout(0)
+            try:
+                self._pending, _address = server.accept()
+            except OSError:
+                return False  # it went away again before it could be taken
+        readable, _, _ = select.select([self._pending], [], [], 0)
         return bool(readable)
 
     def close(self) -> None:
@@ -281,10 +301,11 @@ class BizHawkAdapter(EmulatorAdapter):
         self._close_sockets()
 
     def _close_sockets(self) -> None:
-        for sock in (self._bridge, self._server):
+        for sock in (self._bridge, self._pending, self._server):
             if sock is not None:
                 sock.close()
         self._bridge = None
+        self._pending = None
         self._server = None
         self._reader = FrameReader()
         self._states = set()
@@ -387,7 +408,10 @@ class BizHawkAdapter(EmulatorAdapter):
         assert server is not None
         server.settimeout(self._accept_timeout)
         try:
-            bridge, _address = server.accept()
+            if self._pending is not None:  # taken by poll_bridge
+                bridge, self._pending = self._pending, None
+            else:
+                bridge, _address = server.accept()
         except TimeoutError:
             # Keep listening: EmuHawk may still dial in, and the port must not change.
             raise AdapterError(

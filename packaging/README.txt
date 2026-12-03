@@ -43,6 +43,9 @@ Getting started
 6. Press "Start the lab" and leave it: the lab looks at the game, learns how
    it works and fills in the Map, Cheats and Notebook tabs. Every input
    comes from the lab; you never play.
+   While the lab works, leave EmuHawk's window and menus alone: a menu left
+   open, or the window being moved, holds the game up. The lab waits up to
+   5 minutes for it, then stops and says so.
 7. On the Challenges tab, set a challenge and press "Start attempt". A pass
    counts only with every cheat off, and only once its replay is proven.
    "Record a video" (beside "Start the lab") keeps a video of what you see.

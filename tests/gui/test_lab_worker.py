@@ -44,7 +44,7 @@ from ai_goblin_gamer.observation.recording import FrameRecord
 from ai_goblin_gamer.player import Future, Option, Plan, PlayerAI, think_ahead
 from ai_goblin_gamer.ui.cards import Card, CardKind
 from ai_goblin_gamer.ui.console import console_line
-from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch, Work
+from ai_goblin_gamer.ui.lab_worker import PATIENCE_S, LabJob, LabWorker, Say, Watch, Work
 from ai_goblin_gamer.ui.run_strip import Strip
 from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.vision import NOMINAL_FPS, Vision
@@ -787,3 +787,35 @@ def test_the_log_records_the_job_in_order(
         assert failure.exc_info is not None
         assert "broke on purpose" in caplog.text  # the traceback, in full
         assert "Traceback" in caplog.text
+
+
+# --- T-628b: a job is patient with an emulator that has gone quiet ----------------------------
+
+
+@pytest.mark.parametrize("ending", ["finished", "stopped", "failed"])
+def test_a_job_runs_with_patience_and_leaves_the_adapters_own(
+    qapp: QApplication, ending: str
+) -> None:
+    assert PATIENCE_S == 300
+    worker = LabWorker()
+    game = connected()
+    game.patience = 2  # its own, for the window's reads
+    during: list[float] = []
+
+    def work(watch: Watch, _say: Say) -> str:
+        during.append(game.patience)
+        if ending == "failed":
+            raise ValueError("it broke")
+        if ending == "stopped":
+            game.watch_frames(watch.frames)
+            worker.stop()
+            game.advance_frames(1)  # the stop is noticed at the next frame
+        return "done"
+
+    job = LabJob()
+    heard = Heard(job, worker)
+    assert worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends[0].startswith(ending)
+    assert during == [PATIENCE_S]
+    assert game.patience == 2

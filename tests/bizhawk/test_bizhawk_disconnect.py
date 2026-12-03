@@ -9,7 +9,7 @@ from fake_bridge import Behaviour, FakeBridge
 from mock_emuhawk import MockEmuHawk
 
 from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
-from ai_goblin_gamer.core import AdapterError, Frame
+from ai_goblin_gamer.core import AdapterError, Frame, InvalidValueError
 
 MakePair = Callable[..., tuple[BizHawkAdapter, FakeBridge]]
 
@@ -93,3 +93,77 @@ def test_waiting_keeps_port_and_polls() -> None:
 
 def test_poll_without_listening_is_false() -> None:
     assert BizHawkAdapter(port=0).poll_bridge() is False
+
+
+# --- T-628b: EmuHawk held up for a while (a menu left open, its window being moved) ----------
+
+
+def test_a_reply_that_comes_late_is_waited_for_when_there_is_patience(
+    make_pair: MakePair, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, _ = make_pair(Behaviour(held_up={"FRAME": 1.3}))  # the usual wait is 0.5 s
+    adapter.patience = 5
+    began = time.monotonic()
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        assert adapter.current_frame() == Frame(0)
+    assert 1.2 < time.monotonic() - began < 3
+    assert adapter.game_id().system == "PRACTICE"  # the link is whole: the next request works
+    lines = [r.getMessage() for r in caplog.records if "EmuHawk" in r.getMessage()]
+    assert lines[0] == (
+        "EmuHawk has not answered for 0.5 s; waiting up to 5 s more (a menu left open in "
+        "EmuHawk, or its window being moved, holds the game up until it is let go)"
+    )
+    assert caplog.records[0].levelname == "WARNING"
+    assert lines[1].startswith("EmuHawk answered again after 1.")
+    assert len(lines) == 2  # said once each, however many waits it took
+
+
+def test_patience_runs_out_and_the_reason_says_how_long(make_pair: MakePair) -> None:
+    adapter, _ = make_pair(Behaviour(silent={"FRAME"}))
+    adapter.patience = 0.6
+    began = time.monotonic()
+    with pytest.raises(AdapterError, match=r"EmuHawk stopped answering \(nothing for 1\.\d s\)"):
+        adapter.current_frame()
+    assert 1.0 < time.monotonic() - began < 2.5  # the usual 0.5 s and the patience
+    with pytest.raises(AdapterError, match="lost"):
+        adapter.game_id()
+
+
+def test_without_patience_a_late_reply_is_not_waited_for(make_pair: MakePair) -> None:
+    adapter, _ = make_pair(Behaviour(held_up={"FRAME": 1.3}))
+    assert adapter.patience == 0  # as the window's own reads use it
+    began = time.monotonic()
+    with pytest.raises(AdapterError, match=r"EmuHawk stopped answering \(timed out\)"):
+        adapter.current_frame()
+    assert time.monotonic() - began < 1.0
+
+
+def test_emuhawk_closing_during_the_wait_is_noticed_at_once(make_pair: MakePair) -> None:
+    adapter, _ = make_pair(Behaviour(hang_up_after={"FRAME": 0.8}))
+    adapter.patience = 30
+    began = time.monotonic()
+    with pytest.raises(AdapterError, match="closed the connection"):
+        adapter.current_frame()
+    assert time.monotonic() - began < 3  # not the 30 s
+
+
+def test_after_a_loss_everything_says_the_link_was_lost_and_why(make_pair: MakePair) -> None:
+    adapter, bridge = make_pair()
+    kept = adapter.save_state()
+    other = adapter.save_state()
+    bridge.behaviour.silent = {"FRAME"}
+    with pytest.raises(AdapterError, match="timed out"):
+        adapter.current_frame()
+    why = r"the link to EmuHawk was lost: EmuHawk stopped answering \(timed out\)"
+    with pytest.raises(AdapterError, match=why):
+        adapter.game_id()
+    with pytest.raises(AdapterError, match=why):  # not "no save state ..."
+        adapter.load_state(kept)
+    with pytest.raises(AdapterError, match=why):
+        adapter.release_state(other)
+    adapter.disconnect()
+    bridge.behaviour.silent = set()
+    adapter.connect()  # a new connection: the old loss is forgotten
+    assert adapter.current_frame() == Frame(0)
+    with pytest.raises(InvalidValueError, match="was not made during this connection"):
+        adapter.load_state(kept)  # that state belonged to the connection that was lost

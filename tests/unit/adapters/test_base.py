@@ -518,3 +518,23 @@ def test_goblin_error_from_backend_passes_through() -> None:
 def test_adapter_is_abstract() -> None:
     with pytest.raises(TypeError):
         EmulatorAdapter()  # type: ignore[abstract]
+
+
+# --- T-628b: patience with an emulator that has gone quiet -----------------------------------
+
+
+def test_patience_is_seconds_none_by_default() -> None:
+    adapter = FakeAdapter()
+    assert adapter.patience == 0
+    adapter.patience = 300
+    assert adapter.patience == 300
+    adapter.patience = 0.5
+    assert adapter.patience == 0.5
+
+
+@pytest.mark.parametrize("bad", [-1, True, "5", None, float("nan"), float("inf")])
+def test_bad_patience_refused(bad: object) -> None:
+    adapter = FakeAdapter()
+    with pytest.raises(InvalidValueError):
+        adapter.patience = bad  # type: ignore[assignment]
+    assert adapter.patience == 0

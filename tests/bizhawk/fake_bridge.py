@@ -41,6 +41,9 @@ class Behaviour:
     screenshot: bytes | None = None  # send these bytes instead of the real screenshot
     hang_up_mid_screenshot: bool = False
     greeting_delay: float = 0.0  # seconds before greeting (the script starts after a game opens)
+    # Seconds a command's next reply is held back, once (EmuHawk held up by an open menu).
+    held_up: dict[str, float] = field(default_factory=dict)
+    hang_up_after: dict[str, float] = field(default_factory=dict)  # seconds, then hangs up
 
 
 class FakeBridge:
@@ -144,8 +147,13 @@ class FakeBridge:
             return False
         if command in b.hang_up:
             return False
+        if command in b.hang_up_after:
+            time.sleep(b.hang_up_after.pop(command))
+            return False
         if command in b.silent:
             return True
+        if command in b.held_up:
+            time.sleep(b.held_up.pop(command))
         if command == "SCREEN" and command not in b.silent | b.hang_up | b.error | b.malformed:
             return self._screen(sock, request_id)
         if command in b.malformed:

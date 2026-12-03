@@ -219,6 +219,7 @@ class BizHawkAdapter(EmulatorAdapter):
         self.unreadable: tuple[str, ...] = ()
         self.console_controls: tuple[str, ...] = ()  # e.g. Power, Reset: never pressed
         self._pending: socket.socket | None = None  # EmuHawk dialled in, not greeted yet
+        self._lost: str | None = None  # why a link was last lost
         # Whole-domain reads fetch only the pieces whose hash changed (T-624b).
         self.use_hashes = True
         self._kept: dict[str, tuple[tuple[str, ...], bytes]] = {}  # domain: hashes, bytes
@@ -320,24 +321,52 @@ class BizHawkAdapter(EmulatorAdapter):
             LOG.warning("Lost the link to EmuHawk: %s", reason)
             self._bridge.close()
             self._bridge = None
+            self._lost = reason  # what every later failure says
         self._reader = FrameReader()
         self._states = set()
         self._kept = {}  # what was read belongs to the connection that read it
         self._unhashed = set()
         return AdapterError(reason)
 
+    def _no_bridge(self) -> AdapterError:
+        if self._lost is None:
+            return AdapterError("no bridge connected (the link to EmuHawk was lost)")
+        return AdapterError(f"the link to EmuHawk was lost: {self._lost}")
+
     def _fill(self) -> None:
         bridge = self._bridge
         if bridge is None:
-            raise AdapterError("no bridge connected (the link to EmuHawk was lost)")
-        try:
-            chunk = bridge.recv(65536)
-        except TimeoutError:
-            raise self._lose_bridge("EmuHawk stopped answering (timed out)") from None
-        except OSError as exc:
-            raise self._lose_bridge(f"the link to EmuHawk failed: {exc}") from None
+            raise self._no_bridge()
+        began = time.monotonic()
+        waiting = False
+        while True:
+            try:
+                chunk = bridge.recv(65536)
+                break
+            except TimeoutError:
+                # Nothing within the usual wait, the connection still open: EmuHawk may be
+                # held up (its script can't run while a menu is open or its window is being
+                # moved). With patience, go on waiting; a closed connection still ends it.
+                quiet = time.monotonic() - began
+                usual = bridge.gettimeout() or 0.0
+                if quiet >= usual + self.patience:
+                    how = f"nothing for {quiet:.1f} s" if self.patience else "timed out"
+                    raise self._lose_bridge(f"EmuHawk stopped answering ({how})") from None
+                if not waiting:
+                    waiting = True
+                    LOG.warning(
+                        "EmuHawk has not answered for %.3g s; waiting up to %.3g s more (a menu "
+                        "left open in EmuHawk, or its window being moved, holds the game up "
+                        "until it is let go)",
+                        usual,
+                        self.patience,
+                    )
+            except OSError as exc:
+                raise self._lose_bridge(f"the link to EmuHawk failed: {exc}") from None
         if not chunk:
             raise self._lose_bridge("EmuHawk closed the connection")
+        if waiting:
+            LOG.info("EmuHawk answered again after %.1f s", time.monotonic() - began)
         self._reader.feed(chunk)
 
     def _receive_line(self) -> str:
@@ -360,7 +389,7 @@ class BizHawkAdapter(EmulatorAdapter):
     def _request(self, command: str, *args: str, timeout: float | None = None) -> str:
         bridge = self._bridge
         if bridge is None:
-            raise AdapterError("no bridge connected (the link to EmuHawk was lost)")
+            raise self._no_bridge()
         began = time.monotonic()
         received = 0
         ok = False
@@ -598,11 +627,15 @@ class BizHawkAdapter(EmulatorAdapter):
         return StateHandle(state_id)
 
     def _do_load_state(self, handle: StateHandle) -> None:
+        if self._bridge is None:
+            raise self._no_bridge()  # its states went with the link: say that, not "no state"
         if handle.id not in self._states:
             raise InvalidValueError(f"no save state {handle.id!r} in this EmuHawk session")
         self._request("LOAD", handle.id.encode("utf-8").hex())
 
     def _do_release_state(self, handle: StateHandle) -> None:
+        if self._bridge is None:
+            raise self._no_bridge()
         if handle.id not in self._states:
             raise InvalidValueError(f"no save state {handle.id!r} in this EmuHawk session")
         try:

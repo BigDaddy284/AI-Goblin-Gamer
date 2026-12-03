@@ -31,6 +31,9 @@ from ai_goblin_gamer.ui.vision import Readout, SpeedGauge, Vision, read_values, 
 from ai_goblin_gamer.understanding import Finding, Notebook
 
 UPDATE_MS = 50
+# How long a job goes on waiting for an emulator that has gone quiet (a menu left open in
+# EmuHawk holds the game up) before the link is given up.
+PATIENCE_S = 300.0
 
 Say = Callable[[str], None]
 Clock = Callable[[], float]
@@ -251,10 +254,13 @@ class LabWorker(QObject):
             job.line.emit(text)
 
         LOG.info("The lab starts")
+        usual = adapter.patience
         try:
+            adapter.patience = PATIENCE_S  # an emulator held up for a while is waited for
             try:
                 result = work(watch, say)
             finally:
+                adapter.patience = usual  # the window's own reads never wait that long
                 watch.release()  # however it ends, before anyone hears that it has
                 watch.send_last()
         except LabStoppedError:

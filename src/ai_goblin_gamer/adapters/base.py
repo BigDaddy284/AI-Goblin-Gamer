@@ -8,6 +8,7 @@ therefore cannot skip a check or a log entry.
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -172,8 +173,24 @@ class EmulatorAdapter(ABC):
         self._frame_hooks: list[Callable[[], None]] = []
         self._watcher: FrameWatcher | None = None
         self._state_loads = 0
+        self._patience = 0.0
 
     # --- connection -----------------------------------------------------------------------
+
+    @property
+    def patience(self) -> float:
+        """Seconds to go on waiting, past the usual wait, for an emulator that has gone quiet
+        with its connection still open (it can be held up, by a menu left open in it, say).
+        None by default; long work sets it for as long as it runs. Adapters with no link to
+        go quiet take no notice."""
+        return self._patience
+
+    @patience.setter
+    def patience(self, seconds: float) -> None:
+        ok = isinstance(seconds, int | float) and not isinstance(seconds, bool)
+        if not ok or not math.isfinite(seconds) or seconds < 0:
+            raise InvalidValueError(f"patience must be seconds, 0 or more, got {seconds!r}")
+        self._patience = float(seconds)
 
     @property
     def is_connected(self) -> bool:

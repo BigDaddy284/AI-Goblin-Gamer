@@ -18,6 +18,7 @@ from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import AttemptJob, AttemptView
 from ai_goblin_gamer.ui.challenge_builder import ChallengeBuilder
 from ai_goblin_gamer.ui.cheats_view import CheatsView
+from ai_goblin_gamer.ui.emuhawk import Launcher
 from ai_goblin_gamer.ui.game_view import GameView
 from ai_goblin_gamer.ui.lab_view import LabView
 from ai_goblin_gamer.ui.lab_worker import LabWorker
@@ -72,9 +73,14 @@ class MainWindow(QMainWindow):
         adapter_factory: Callable[[], EmulatorAdapter] | None = None,
         store_folder: Path | None = None,
         demo_settings: DemoSettings | None = None,
+        *,
+        launcher: Launcher | None = None,
+        listen_at_once: bool = False,
     ) -> None:
         """``store_folder``: where each game's notebook, cheats and runs are kept (None: not
         kept). ``demo_settings``: how long the lab's demonstration plays (None: its defaults).
+        ``launcher``: how to find and start EmuHawk (None: no Start EmuHawk button).
+        ``listen_at_once``: start waiting for the emulator as the window is made.
         """
         super().__init__()
         if store_folder is not None and not isinstance(store_folder, Path):
@@ -95,7 +101,10 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("mainTabs")
         self.game_view = GameView(
-            adapter_factory, on_status=self._game_status, on_connection=self._connection
+            adapter_factory,
+            on_status=self._game_status,
+            on_connection=self._connection,
+            launcher=launcher,
         )
         self.map_view = MapView()
         self.cheats_view = CheatsView()
@@ -129,6 +138,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self._built = True
         self.refresh_attempt()
+        if listen_at_once:
+            self.game_view.connect_emulator()
 
     def _build_tabs(self) -> None:
         playing = QSplitter(Qt.Orientation.Vertical)

@@ -12,12 +12,26 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWi
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import Capability, GoblinError
+from ai_goblin_gamer.ui.emuhawk import Launcher
 
 REFRESH_MS = 50
 WAIT_POLL_MS = 100
 BRIDGE_SCRIPT = "goblin_bridge.lua"
 NO_ADAPTER_TEXT = "No emulator connection is available yet."
 NO_SCREEN_TEXT = "This emulator can't capture the screen."
+START_EMUHAWK = "Start EmuHawk"
+CHANGE_EMUHAWK = "Change where EmuHawk is"
+STARTED_TEXT = (
+    "EmuHawk is starting. Open your game in EmuHawk (File > Open ROM). "
+    "The app connects by itself once the game is running."
+)
+OPEN_A_GAME_TEXT = (
+    "EmuHawk is open. Open your game in it (File > Open ROM); "
+    "the app connects by itself once the game is running."
+)
+NOT_CHOSEN_TEXT = "EmuHawk wasn't started: no EmuHawk.exe was chosen."
+ALREADY_CONNECTED_TEXT = "EmuHawk is already connected."
+OPEN_STATUS = "EmuHawk is open: waiting for a game"
 
 
 @runtime_checkable
@@ -31,7 +45,12 @@ class WaitsForEmulator(Protocol):
     def close(self) -> None: ...
 
 
-def waiting_text(port: int) -> str:
+def waiting_text(port: int, launcher: bool = False) -> str:
+    if launcher:
+        return (
+            f"Waiting for EmuHawk on port {port}.\n"
+            f"Press {START_EMUHAWK}. The first time, it asks where EmuHawk.exe is."
+        )
     return (
         f"Waiting for EmuHawk on port {port}.\n"
         f"Start EmuHawk with --socket_ip=127.0.0.1 --socket_port={port}, "
@@ -68,9 +87,13 @@ class GameView(QWidget):
         adapter_factory: Callable[[], EmulatorAdapter] | None = None,
         on_status: Callable[[str], None] | None = None,
         on_connection: Callable[[EmulatorAdapter | None], None] | None = None,
+        launcher: Launcher | None = None,
     ) -> None:
+        """``launcher``: how to find and start EmuHawk (None: no Start EmuHawk button)."""
         super().__init__()
         self._factory = adapter_factory
+        self.launcher = launcher
+        self._said_open = False  # "EmuHawk is open, open a game" has been said
         self._on_status = on_status or (lambda _message: None)
         # Told the adapter once connected, and None once the connection has gone.
         self._on_connection = on_connection or (lambda _adapter: None)
@@ -83,6 +106,12 @@ class GameView(QWidget):
         self.disconnect_button = QPushButton("Disconnect")
         self.connect_button.clicked.connect(self.connect_emulator)
         self.disconnect_button.clicked.connect(self.disconnect_emulator)
+        self.start_emuhawk_button = QPushButton(START_EMUHAWK)
+        self.change_emuhawk_button = QPushButton(CHANGE_EMUHAWK)
+        self.start_emuhawk_button.clicked.connect(self.start_emuhawk)
+        self.change_emuhawk_button.clicked.connect(self.change_emuhawk)
+        for button in (self.start_emuhawk_button, self.change_emuhawk_button):
+            button.setVisible(launcher is not None)
 
         self.screen_label = QLabel()
         self.screen_label.setObjectName("gameScreen")
@@ -95,6 +124,8 @@ class GameView(QWidget):
         buttons = QHBoxLayout()
         buttons.addWidget(self.connect_button)
         buttons.addWidget(self.disconnect_button)
+        buttons.addWidget(self.start_emuhawk_button)
+        buttons.addWidget(self.change_emuhawk_button)
         buttons.addStretch()
         layout = QVBoxLayout(self)
         layout.addLayout(buttons)
@@ -131,7 +162,8 @@ class GameView(QWidget):
                 self._show_disconnected(f"Couldn't listen for the emulator: {exc}")
                 return
             self.waiting = adapter
-            self.info_label.setText(waiting_text(port))
+            self._said_open = False
+            self.info_label.setText(waiting_text(port, self.launcher is not None))
             self.connect_button.setEnabled(False)
             self.disconnect_button.setEnabled(True)
             self._on_status("Waiting for EmuHawk")
@@ -149,6 +181,43 @@ class GameView(QWidget):
             self.wait_timer.stop()
             self.waiting = None
             self._finish_connect(adapter)
+        elif getattr(adapter, "dialled_in", False) and not self._said_open:
+            self._said_open = True  # EmuHawk is there; its script greets once a game is open
+            self.info_label.setText(OPEN_A_GAME_TEXT)
+            self._on_status(OPEN_STATUS)
+
+    def start_emuhawk(self) -> None:
+        """Start EmuHawk for the user, listening first: it only dials in as it starts."""
+        if self.launcher is None or self.paused:
+            return
+        if self.adapter is not None:
+            self.info_label.setText(ALREADY_CONNECTED_TEXT)
+            return
+        self.connect_emulator()  # does nothing if already listening
+        waiting = self.waiting
+        if waiting is None or not isinstance(waiting, WaitsForEmulator):
+            return  # couldn't listen: the reason is already shown
+        if getattr(waiting, "dialled_in", False):
+            self.info_label.setText(OPEN_A_GAME_TEXT)  # one is open already: no second one
+            return
+        try:
+            exe = self.launcher.launch(waiting.start_listening())
+        except (GoblinError, OSError) as exc:
+            self.info_label.setText(f"Couldn't start EmuHawk: {exc}")
+            return
+        self.info_label.setText(NOT_CHOSEN_TEXT if exe is None else STARTED_TEXT)
+
+    def change_emuhawk(self) -> None:
+        """Ask where EmuHawk.exe is, even if one is remembered. Starts nothing."""
+        if self.launcher is None:
+            return
+        try:
+            exe = self.launcher.exe(ask=True)
+        except (GoblinError, OSError) as exc:
+            self.info_label.setText(f"That can't be used: {exc}")
+            return
+        if exe is not None:
+            self.info_label.setText(f"EmuHawk will be started from {exe}")
 
     def _finish_connect(self, adapter: EmulatorAdapter) -> None:
         try:

@@ -68,13 +68,16 @@ def test_no_game_controls(window: MainWindow) -> None:
     # Connecting, showing more of what the lab found, choosing a challenge's rules (each rule
     # is a switch on the form; no cheats is always on), starting and stopping the lab's own
     # attempt, replaying a kept run and stopping it, starting and stopping the lab's
-    # demonstration on the Game tab, and recording it to a video. Cheat switches appear only with
-    # cheats to switch, and are tested with the Cheats view.
+    # demonstration on the Game tab, and recording it to a video. Starting EmuHawk and saying
+    # where it is (T-625b) open the emulator and send the game nothing. Cheat switches appear
+    # only with cheats to switch, and are tested with the Cheats view.
     rules = sorted(RULE_TEXT.values())
     assert sorted(b.text() for b in ours) == sorted(
         [
             "Connect",
             "Disconnect",
+            "Start EmuHawk",  # starts the emulator; plays nothing
+            "Change where EmuHawk is",
             "Set challenge",
             "Start attempt",
             "Stop",

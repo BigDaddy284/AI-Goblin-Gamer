@@ -17,7 +17,8 @@ What you need
 
 What's in this folder
 - Open AI Goblin Gamer.bat   opens the app.
-- Start EmuHawk.bat          starts EmuHawk ready to talk to the app.
+- Start EmuHawk.bat          another way to start EmuHawk ready to talk to
+                             the app (the app's own button does the same).
 - Check this copy.bat        checks this copy has everything it needs.
 - Run the BizHawk check.bat  checks the app and EmuHawk talk properly, and
                              writes check_report.txt.
@@ -28,33 +29,41 @@ Getting started
 1. Unzip this folder anywhere, for example your Desktop.
 2. Double-click "Check this copy.bat". Every line should say PASS. If one
    says FAIL, send a screenshot of that window.
-3. Double-click "Open AI Goblin Gamer.bat". The app opens. On the Game tab,
-   press Connect: it waits for EmuHawk. (If Windows asks whether to allow
-   network access, allow it on private networks. The app only listens on
-   your own computer.)
-4. Double-click "Start EmuHawk.bat". It finds EmuHawk.exe and starts it with
-   the right settings and goblin_bridge.lua already loaded. The first time,
-   if it can't find EmuHawk.exe, it asks: drag EmuHawk.exe from your BizHawk
-   folder into its window and press Enter. It remembers it after that.
-   Tip: drag your game file onto "Start EmuHawk.bat" and EmuHawk opens the
-   game straight away. Otherwise open it in EmuHawk (File > Open ROM).
-   Always press Connect before starting EmuHawk: EmuHawk only connects at
-   the moment it starts.
-5. The app shows the game. Press "Start the lab" and leave it: the lab looks
-   at the game, learns how it works and fills in the Map, Cheats and
-   Notebook tabs. Every input comes from the lab; you never play.
-6. On the Challenges tab, set a challenge and press "Start attempt". A pass
+3. Double-click "Open AI Goblin Gamer.bat". The app opens and is already
+   waiting for EmuHawk: there is nothing to press yet. (If Windows asks
+   whether to allow network access, allow it on private networks. The app
+   only listens on your own computer.)
+4. On the Game tab, press "Start EmuHawk". The first time, if the app can't
+   find EmuHawk.exe, it asks where it is: pick EmuHawk.exe in your BizHawk
+   folder. It remembers it after that ("Change where EmuHawk is" asks
+   again). EmuHawk opens with the right settings and the app's script
+   already loaded.
+5. In EmuHawk, open your game (File > Open ROM). The app connects by itself
+   and shows the game.
+6. Press "Start the lab" and leave it: the lab looks at the game, learns how
+   it works and fills in the Map, Cheats and Notebook tabs. Every input
+   comes from the lab; you never play.
+7. On the Challenges tab, set a challenge and press "Start attempt". A pass
    counts only with every cheat off, and only once its replay is proven.
    "Record a video" (beside "Start the lab") keeps a video of what you see.
 
+Another way to start EmuHawk
+With the app open, double-click "Start EmuHawk.bat". It finds EmuHawk.exe
+(or asks: drag EmuHawk.exe into its window and press Enter) and starts it
+with the same settings. EmuHawk only connects at the moment it starts, so
+open the app first.
+
 Where things are kept
-- Notebooks, videos and app.log are in %LOCALAPPDATA%\AIGoblinGamer
-  (paste that into File Explorer's address bar to open it).
+- Notebooks, videos, app.log and where EmuHawk is are in
+  %LOCALAPPDATA%\AIGoblinGamer (paste that into File Explorer's address bar
+  to open it).
 
 If EmuHawk doesn't connect
 - In EmuHawk's Lua Console, goblin_bridge.lua should be listed with a green
   "running" arrow. If it isn't listed: Script > Open Script and pick
   goblin_bridge.lua from this folder, with the game already open.
+- EmuHawk only connects at the moment it starts. If it was already open
+  before the app, close it and press "Start EmuHawk" in the app.
 - Or start EmuHawk by hand: in EmuHawk, Config > Customize > External Tools,
   set the socket IP to 127.0.0.1 and the port to 47811, restart EmuHawk,
   open your game, then Tools > Lua Console > Script > Open Script and pick

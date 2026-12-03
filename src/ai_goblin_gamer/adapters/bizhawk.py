@@ -339,6 +339,7 @@ class BizHawkAdapter(EmulatorAdapter):
             raise self._no_bridge()
         began = time.monotonic()
         waiting = False
+        waited = 0.0  # the waits that have run out, added up (a clock can read a little less)
         while True:
             try:
                 chunk = bridge.recv(65536)
@@ -347,9 +348,10 @@ class BizHawkAdapter(EmulatorAdapter):
                 # Nothing within the usual wait, the connection still open: EmuHawk may be
                 # held up (its script can't run while a menu is open or its window is being
                 # moved). With patience, go on waiting; a closed connection still ends it.
-                quiet = time.monotonic() - began
                 usual = bridge.gettimeout() or 0.0
-                if quiet >= usual + self.patience:
+                waited += usual
+                if waited >= usual + self.patience:
+                    quiet = time.monotonic() - began
                     how = f"nothing for {quiet:.1f} s" if self.patience else "timed out"
                     raise self._lose_bridge(f"EmuHawk stopped answering ({how})") from None
                 if not waiting:

@@ -135,7 +135,7 @@ def test_without_patience_a_late_reply_is_not_waited_for(make_pair: MakePair) ->
     began = time.monotonic()
     with pytest.raises(AdapterError, match=r"EmuHawk stopped answering \(timed out\)"):
         adapter.current_frame()
-    assert time.monotonic() - began < 1.0
+    assert time.monotonic() - began < 0.9  # one usual wait of 0.5 s, never a second
 
 
 def test_emuhawk_closing_during_the_wait_is_noticed_at_once(make_pair: MakePair) -> None:
@@ -167,3 +167,17 @@ def test_after_a_loss_everything_says_the_link_was_lost_and_why(make_pair: MakeP
     assert adapter.current_frame() == Frame(0)
     with pytest.raises(InvalidValueError, match="was not made during this connection"):
         adapter.load_state(kept)  # that state belonged to the connection that was lost
+
+
+def test_one_wait_running_out_is_enough_whatever_the_clock_says(
+    make_pair: MakePair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Seen on Windows in CI: a wait of 0.5 s ran out, a clock said 0.4999 s had passed, and the
+    # adapter waited a second time. The waits that ran out are what count, not a clock.
+    adapter, _ = make_pair(Behaviour(silent={"FRAME"}))
+    real = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real() * 0.9)  # a clock that runs slow
+    began = real()
+    with pytest.raises(AdapterError, match="timed out"):
+        adapter.current_frame()
+    assert real() - began < 0.9  # the one wait of 0.5 s

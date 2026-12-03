@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
@@ -14,8 +16,14 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
-from ai_goblin_gamer.understanding import Confidence, Press
-from ai_goblin_gamer.understanding.starting import PLAY_START, reach_play
+from ai_goblin_gamer.understanding import (
+    Confidence,
+    ControlEffect,
+    Press,
+    learn_controls,
+    starting,
+)
+from ai_goblin_gamer.understanding.starting import PLAY_START, PlayStart, reach_play
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "0000512a")
@@ -28,9 +36,18 @@ class Opening(EmulatorAdapter):
     """Opening screens, each left by a newly pressed button; then play, where three move."""
 
     def __init__(
-        self, screens: tuple[Button, ...], *, dead: bool = False, menu: bool = False
+        self,
+        screens: tuple[Button, ...],
+        *,
+        dead: bool = False,
+        menu: bool = False,
+        boot: int = 0,
+        fade: int = 10,
     ) -> None:
         super().__init__()
+        self.unsteady: random.Random | None = None  # set: the last byte changes on its own
+        self.boot = boot  # frames from power-on during which no input is taken
+        self.fade = fade  # frames after an opening screen is left before input is taken
         self.screens = screens
         self.dead = dead  # nothing ever responds
         self.menu = menu  # on the first screen, Left and Right change a choice once per press
@@ -60,10 +77,12 @@ class Opening(EmulatorAdapter):
     def _tick(self) -> None:
         ram = self.ram
         ram[NOISE] = (ram[NOISE] * 5 + 3) % 256
+        if self.unsteady is not None:
+            ram[7] = self.unsteady.randrange(256)  # not part of a saved state: never repeats
         mask = sum(1 << BUTTONS.index(b) for b in self.held)
         new = mask & ~ram[PREVIOUS]
         ram[PREVIOUS] = mask
-        if self.dead:
+        if self.dead or self.frame < self.boot:
             return
         if ram[WAIT]:
             ram[WAIT] -= 1
@@ -75,7 +94,7 @@ class Opening(EmulatorAdapter):
                         ram[CHOICE] = (ram[CHOICE] + step) % 256
             if new & (1 << BUTTONS.index(self.screens[ram[SCREEN]])):
                 ram[SCREEN] += 1
-                ram[WAIT] = 10  # a short fade before the next screen takes input
+                ram[WAIT] = self.fade  # a fade before the next screen takes input
             return
         ram[POS] = (ram[POS] + 2 * ((RIGHT in self.held) - (LEFT in self.held))) % 256
         if ram[AIR]:
@@ -116,8 +135,10 @@ class Opening(EmulatorAdapter):
         self.frame = 0
 
 
-def game(*screens: Button, dead: bool = False, menu: bool = False) -> Opening:
-    adapter = Opening(screens, dead=dead, menu=menu)
+def game(
+    *screens: Button, dead: bool = False, menu: bool = False, boot: int = 0, fade: int = 10
+) -> Opening:
+    adapter = Opening(screens, dead=dead, menu=menu, boot=boot, fade=fade)
     adapter.connect()
     return adapter
 
@@ -225,3 +246,182 @@ def test_practice_game_play_is_reached_from_power_on(seed: int) -> None:
 def test_bad_arguments_refused(bad: dict[str, object]) -> None:
     with pytest.raises(InvalidValueError):
         reach_play(game(START), **bad)  # type: ignore[arg-type]
+
+
+# --- T-624c: moments that take no input, presses that lead to the same place, the log -------
+
+
+def replayed(adapter: Opening, start: PlayStart) -> tuple[bytes, int]:
+    """Power on and play the way in: the memory and frame it ends at."""
+    adapter.power_on()
+    for held in start.steps():
+        adapter.set_buttons(held)
+        adapter.advance_frames(1)
+    adapter.set_buttons([])
+    return bytes(adapter.ram), adapter.frame
+
+
+def test_a_game_that_takes_no_input_at_first_is_waited_for() -> None:
+    adapter = game(START, boot=300)
+    start = reach_play(adapter)
+    assert start.waited == 360  # three waits of 120: input is taken from frame 300
+    assert [(p.button, p.press, p.rested) for p in start.presses] == [(START, Press.TAP, 0)]
+    assert start.responsive == ("Jump", "Left", "Right")
+    assert adapter.ram[SCREEN] == 1
+    assert start.reached.number == 360 + start.frames + start.settle
+    reached = (bytes(adapter.ram), adapter.frame)
+    path = start.press_steps()
+    assert len(path) == 2  # the wait, then the press
+    assert path[0] == ((),) * 360
+    assert replayed(adapter, start) == reached
+    assert start.describe().startswith(
+        "360 frames of nothing, then Start tapped: afterwards 3 buttons steer the game"
+    )
+    finding = start.to_finding()
+    assert finding.evidence[0].details["waited"] == 360
+    assert PlayStart.from_finding(finding) == start
+
+
+def test_a_fade_longer_than_the_settle_is_rested_through() -> None:
+    adapter = game(START, fade=200)
+    start = reach_play(adapter)
+    (press,) = start.presses
+    assert (press.button, press.rested) == (START, 240)  # input again 200 frames after the tap
+    assert start.waited == 0
+    assert start.responsive == ("Jump", "Left", "Right")
+    reached = (bytes(adapter.ram), adapter.frame)
+    assert adapter.frame == start.frames + start.settle + 240
+    assert replayed(adapter, start) == reached
+    finding = start.to_finding()
+    assert finding.evidence[0].details["presses"][0]["rested"] == 240
+    assert PlayStart.from_finding(finding) == start
+
+
+def test_when_nothing_ever_answers_the_game_is_put_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = game(START, dead=True)
+    adapter.advance_frames(7)
+    learned = count_learning(monkeypatch)
+    start = reach_play(adapter, wait=100, patience=450)
+    assert not start.found
+    assert (start.waited, start.presses) == (0, ())
+    assert adapter.frame == 7 == start.reached.number
+    assert len(learned) == 5  # at once, then after 100, 200, 300 and 400 frames: 500 is too long
+    assert learned == [7, 107, 207, 307, 407]
+    assert adapter.states == {}
+    assert "waited" not in start.to_finding().evidence[0].details
+
+
+def count_learning(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The frame of every time the controls are learned from now on."""
+    learned: list[int] = []
+
+    def counted(adapter: EmulatorAdapter, *, frames: int) -> tuple[ControlEffect, ...]:
+        learned.append(adapter.current_frame().number)
+        return learn_controls(adapter, frames=frames)
+
+    monkeypatch.setattr(starting, "learn_controls", counted)
+    return learned
+
+
+def test_presses_that_lead_to_the_same_moment_are_not_learned_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every button changes the game's copy of the pad, so each "did something"; only Start
+    # leads anywhere doing nothing doesn't. Tapping and holding Start lead to the same moment.
+    adapter = game(START)
+    learned = count_learning(monkeypatch)
+    start = reach_play(adapter)
+    assert [p.button for p in start.presses] == [START]
+    # At the start; after Start (tap and hold are one moment); then in play only the presses
+    # that end somewhere of their own. Before this task: 21 times.
+    assert learned == [0, 50, 100, 100, 100, 100]
+
+
+def test_an_older_finding_without_waits_reads_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = reach_play(game(START))
+    finding = start.to_finding()
+    details = finding.evidence[0].details
+    assert "waited" not in details
+    assert "rested" not in details["presses"][0]
+    assert PlayStart.from_finding(finding) == start
+    assert (start.waited, start.presses[0].rested) == (0, 0)
+
+
+def test_progress_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    adapter = game(START, boot=100)
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        reach_play(adapter)
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines[0] == (
+        "Reaching play: no button does anything at frame 0; playing 120 frames of nothing"
+    )
+    assert lines[1] == (
+        "Reaching play: at frame 120, after 120 frames of nothing, these buttons do "
+        "something: Start; these steer: none"
+    )
+    assert (
+        "Reaching play: tried Start (tapped): after 0 more frames of nothing, these do "
+        "something: Jump, Left, Right; these steer: Jump, Left, Right"
+    ) in lines
+    assert (
+        "Reaching play: pressed Start (tapped), then 30 frames of nothing; now at frame 170 "
+        "these steer: Jump, Left, Right"
+    ) in lines
+
+
+@pytest.mark.parametrize("bad", [{"wait": 0}, {"wait": True}, {"patience": -1}, {"patience": 1.5}])
+def test_bad_waits_refused(bad: dict[str, object]) -> None:
+    adapter = game(START)
+    with pytest.raises(InvalidValueError):
+        reach_play(adapter, **bad)  # type: ignore[arg-type]
+    assert adapter.frame == 0
+
+
+def test_what_changes_on_its_own_doesnt_make_moments_look_different(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = game(START)
+    adapter.unsteady = random.Random(3)
+    learned = count_learning(monkeypatch)
+    start = reach_play(adapter)
+    assert [p.button for p in start.presses] == [START]
+    assert learned == [0, 50, 100, 100, 100, 100]  # as without the unsteady byte
+
+
+def test_patience_is_the_most_frames_waited(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = game(START, dead=True)
+    learned = count_learning(monkeypatch)
+    reach_play(adapter, wait=100, patience=400)
+    assert learned == [0, 100, 200, 300, 400]  # 400 frames of waiting is still within it
+
+
+class WithCartridge(Opening):
+    """The opening game with a read-only region beside its RAM."""
+
+    def __init__(self) -> None:
+        super().__init__((START,))
+        self.reads: list[str] = []
+
+    def _do_connect(self) -> Capabilities:
+        regions = (MemoryRegion("RAM", 8, True), MemoryRegion("ROM", 4, False))
+        return Capabilities(frozenset(Capability), regions, BUTTONS)
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        self.reads.append(region)
+        return bytes(4) if region == "ROM" else super()._do_read_memory(region, address, length)
+
+
+def test_a_moment_is_told_by_the_memory_the_game_can_change() -> None:
+    adapter = WithCartridge()
+    adapter.connect()
+    none: frozenset[tuple[str, int]] = frozenset()
+    first = starting._moment(adapter, none)
+    assert adapter.reads == ["RAM"]  # what can't change isn't read
+    assert starting._moment(adapter, none) == first
+    adapter.ram[7] = 9
+    assert starting._moment(adapter, none) != first
+    assert starting._moment(adapter, frozenset({("RAM", 7)})) == first  # set aside
+    assert starting._moment(adapter, frozenset({("ROM", 7), ("RAM", 6)})) != first
+    adapter.ram[7] = 0
+    adapter.ram[POS] = 1
+    assert starting._moment(adapter, frozenset({("RAM", 7)})) != first

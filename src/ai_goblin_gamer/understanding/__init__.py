@@ -98,6 +98,7 @@ from ai_goblin_gamer.understanding.starting import (
     reach_play,
     retrace_play,
 )
+from ai_goblin_gamer.understanding.together import TOGETHER, Held, Together, learn_together
 
 __all__ = [
     "END_OF_GAME",
@@ -111,6 +112,7 @@ __all__ = [
     "SETTINGS",
     "STAGE",
     "STAGES",
+    "TOGETHER",
     "ActionResult",
     "Candidate",
     "CandidateKind",
@@ -127,6 +129,7 @@ __all__ = [
     "EvidenceKind",
     "Finding",
     "Goal",
+    "Held",
     "Judgement",
     "LabTest",
     "MappingReport",
@@ -148,6 +151,7 @@ __all__ = [
     "RuleCheck",
     "RuleCheckOutcome",
     "StartPress",
+    "Together",
     "Verdict",
     "Watched",
     "allowed_confidence",
@@ -171,6 +175,7 @@ __all__ = [
     "hit_value",
     "lab_inputs",
     "learn_controls",
+    "learn_together",
     "look_for_ending",
     "make_rule",
     "map_game",

@@ -64,12 +64,12 @@ class MemoryGridView(QWidget):
         self.table.setHorizontalHeaderLabels([f"{c:X}" for c in range(ROW_BYTES)])
         fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.table.setFont(fixed)
-        # Fixed sizes, worked out once: resizing to contents on every look costs far too much.
+        # Fixed sizes: resizing to contents on every look costs far too much. The width of the
+        # columns is worked out when a page's cells are made (``_fit``).
         metrics = QFontMetrics(fixed)
         across = self.table.horizontalHeader()
         across.setMinimumSectionSize(1)
         across.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        across.setDefaultSectionSize(metrics.horizontalAdvance("WW") + 8)
         down = self.table.verticalHeader()
         down.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         down.setDefaultSectionSize(metrics.height() + 4)
@@ -115,6 +115,7 @@ class MemoryGridView(QWidget):
         rows = (page.size + ROW_BYTES - 1) // ROW_BYTES
         if self.table.rowCount() != rows:
             self.table.setRowCount(rows)
+            self._fit()
         labels = tuple(f"0x{page.start + r * ROW_BYTES:04X}" for r in range(rows))
         if labels != self._labels:
             self.table.setVerticalHeaderLabels(list(labels))
@@ -126,6 +127,19 @@ class MemoryGridView(QWidget):
             self._cell(grid, offset, colour_at.get(offset), bold)
         self.stack.setCurrentWidget(self.table)
         self._legend(grid)
+
+    def _fit(self) -> None:
+        """Make every column as wide as the view itself says a cell needs for a two-digit
+        number in bold (a byte that just changed). The room a style takes inside a cell differs
+        from one Windows to the next, and a cell too narrow shows "…" in place of its number."""
+        bold = QFont(self.table.font())
+        bold.setBold(True)
+        probe = QTableWidgetItem("WW")
+        probe.setFont(bold)
+        self.table.setItem(0, 0, probe)
+        wide = self.table.sizeHintForColumn(0)
+        self.table.takeItem(0, 0)  # the cell is made afresh, showing its own number
+        self.table.horizontalHeader().setDefaultSectionSize(wide)
 
     def _colours(self, grid: Grid) -> dict[int, QColor]:
         colour_at: dict[int, QColor] = {}

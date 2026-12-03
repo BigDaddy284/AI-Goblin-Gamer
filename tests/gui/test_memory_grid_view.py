@@ -6,7 +6,7 @@ import time
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle, QStyleOption, QWidget
 from qt_wait import wait_until
 
 from ai_goblin_gamer.core import Capability, InvalidValueError
@@ -165,3 +165,102 @@ def test_invalid_input_is_refused(qapp: QApplication) -> None:
     for index in (-1, 1.5, True):
         with pytest.raises(InvalidValueError):
             named_colour(index)  # type: ignore[arg-type]
+
+
+# --- T-629a: every cell is wide enough for its number -----------------------------------------
+
+
+def narrow_columns(view: MemoryGridView) -> list[int]:
+    """The columns narrower than the view itself says their cells need (shown as "…")."""
+    table = view.table
+    return [c for c in range(16) if table.columnWidth(c) < table.sizeHintForColumn(c)]
+
+
+class RoomyStyle(QProxyStyle):
+    """A style that puts ``more`` pixels of margin on each side of a cell's text, as some
+    Windows styles do."""
+
+    def __init__(self, more: int) -> None:
+        super().__init__()
+        self.more = more
+
+    def pixelMetric(  # noqa: N802 - Qt override
+        self,
+        metric: QStyle.PixelMetric,
+        option: QStyleOption | None = None,
+        widget: QWidget | None = None,
+    ) -> int:
+        plain = super().pixelMetric(metric, option, widget)
+        if metric == QStyle.PixelMetric.PM_FocusFrameHMargin:
+            return plain + self.more
+        return plain
+
+
+def test_no_cell_is_too_narrow_for_its_number_plain_or_bold(qapp: QApplication) -> None:
+    view = MemoryGridView()
+    view.show_grid(Grid(PAGE, bytes([0xFF]) * 256))
+    assert narrow_columns(view) == []
+    view.show_grid(Grid(PAGE, DATA, (), frozenset(range(256))))  # every byte just changed
+    assert all(view.is_marked_changed(o) for o in range(256))
+    assert narrow_columns(view) == []
+    assert len({view.table.columnWidth(c) for c in range(16)}) == 1  # all the same width
+
+
+def test_a_font_that_isnt_fixed_width_still_fits_bytes_that_just_changed(
+    qapp: QApplication,
+) -> None:
+    view = MemoryGridView()
+    view.table.setFont(qapp.font())  # the window's own font, where letters differ in width
+    view.show_grid(Grid(PAGE, bytes([0x11]) * 256))  # the cells are made plain
+    view.show_grid(Grid(PAGE, DATA, (), frozenset(range(256))))  # then every one is bold
+    assert all(view.is_marked_changed(o) for o in range(256))
+    assert narrow_columns(view) == []
+
+
+def test_a_style_that_needs_more_room_in_a_cell_gets_wider_columns(qapp: QApplication) -> None:
+    """The user's screenshot of 0.1.0rc5: every cell read "…" on their Windows."""
+    plain = MemoryGridView()
+    plain.show_grid(Grid(PAGE, DATA))
+    roomy = MemoryGridView()
+    style = RoomyStyle(12)
+    roomy.table.setStyle(style)
+    roomy.show_grid(Grid(PAGE, DATA, (), frozenset(range(256))))
+    assert narrow_columns(roomy) == []
+    # 12 more pixels on each side of the text: the columns are wider by as much.
+    assert roomy.table.columnWidth(0) >= plain.table.columnWidth(0) + 24
+    roomy.table.setStyle(qapp.style())  # the test's style goes before the view does
+
+
+def test_a_page_that_couldnt_be_read_at_first_still_leaves_room_for_numbers(
+    qapp: QApplication,
+) -> None:
+    view = MemoryGridView()
+    view.show_grid(Grid(PAGE, None))  # the cells are made showing no numbers
+    assert view.cell_text(0) == UNREAD
+    view.show_grid(Grid(PAGE, DATA, (), frozenset(range(256))))
+    assert view.cell_text(0xFF) == "FF"
+    assert narrow_columns(view) == []
+
+
+def test_the_width_is_worked_out_when_the_cells_are_made_not_on_every_look(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = MemoryGridView()
+    view.show_grid(Grid(PAGE, DATA))
+    asked: list[int] = []
+    hint = view.table.sizeHintForColumn
+
+    def counted(column: int) -> int:
+        asked.append(column)
+        return hint(column)
+
+    monkeypatch.setattr(view.table, "sizeHintForColumn", counted)
+    for value in range(10):
+        view.show_grid(Grid(PAGE, bytes([value]) * 256, (), frozenset(range(256))))
+    view.show_grid(Grid(PAGE, DATA))
+    assert asked == []  # a look costs what it did
+    view.clear()
+    view.show_grid(Grid(PAGE, DATA))  # the cells are made anew: measured once more
+    assert len(asked) == 1
+    assert view.cell_text(0) == "00"  # and the cell used for measuring shows its own number
+    assert not view.is_marked_changed(0)

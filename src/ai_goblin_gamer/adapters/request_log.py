@@ -2,9 +2,9 @@
 
 The adapter tells ``RequestStats`` about every request it makes. Once at least ``every``
 seconds of use have passed, the next request sends one summary line to ``report``: per
-command, how many, their average and longest time, and the bytes received; and how many
-failed. ``flush`` sends what is left (when the connection ends). Nothing here talks to the
-emulator; it only counts.
+command, how many, their average and longest time, and the bytes received; how many frames
+the game was run; and how many failed. ``flush`` sends what is left (when the connection
+ends). Nothing here talks to the emulator; it only counts.
 """
 
 from __future__ import annotations
@@ -52,9 +52,13 @@ class RequestStats:
         self._clock = clock
         self._tallies: dict[str, _Tally] = {}
         self._began: float | None = None
+        self._frames = 0
 
-    def record(self, command: str, seconds: float, received: int, *, ok: bool = True) -> None:
-        """One request: how long it took and how many bytes came back."""
+    def record(
+        self, command: str, seconds: float, received: int, *, ok: bool = True, frames: int = 0
+    ) -> None:
+        """One request: how long it took, how many bytes came back and how many frames of the
+        game it ran."""
         now = self._clock()
         if self._began is None:
             self._began = now - seconds
@@ -64,6 +68,7 @@ class RequestStats:
         tally.longest = max(tally.longest, seconds)
         tally.received += received
         tally.failed += 0 if ok else 1
+        self._frames += frames
         if now - self._began >= self._every:
             self.flush()
 
@@ -74,6 +79,7 @@ class RequestStats:
         self._report(self.summary())
         self._tallies = {}
         self._began = None
+        self._frames = 0
 
     def summary(self) -> str:
         if self._began is None:
@@ -87,5 +93,6 @@ class RequestStats:
             f"{t.longest * 1000:.0f} ms, {_size(t.received)})"
             for command, t in busiest
         ]
-        line = f"EmuHawk answered {total} requests in {span:.1f} s: " + ", ".join(parts)
+        ran = f" and ran {self._frames} frames" if self._frames else ""
+        line = f"EmuHawk answered {total} requests{ran} in {span:.1f} s: " + ", ".join(parts)
         return line + (f"; {failed} failed" if failed else "")

@@ -219,6 +219,9 @@ class MockEmuHawk:
 
     def _hash(self, address: int, count: int, name: str) -> str:
         self.hashed += 1
+        if address < 0 or count < 0 or address + count > len(self._domain(name)):
+            # As EmuHawk's memory.hash_region: a range that leaves the domain is refused.
+            raise RuntimeError(f"System.ArgumentOutOfRangeException hashing {name}")
         if name in self.no_hash:
             return ""  # as EmuHawk answers a range it won't hash
         if name in self.stuck_hash:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
 import socket
 import struct
@@ -474,6 +475,12 @@ def next_request(adapter: BizHawkAdapter, command: str) -> bytes:
     return frame_command(f"{adapter._next_id + 1} {command}")
 
 
+def checked(message: bytes) -> bool:
+    """Whether a message EmuHawk handed the script arrived whole (its check is right)."""
+    body, _, count = message.rpartition(b" #")
+    return count.isdigit() and int(count) == len(body)
+
+
 def asked_again(caplog: pytest.LogCaptureFixture) -> int:
     return sum("has been sent again" in r.getMessage() for r in caplog.records)
 
@@ -507,6 +514,7 @@ def test_losing_any_one_byte_of_an_advance_still_advances_exactly_once(
     quick_pair: Callable[..., Pair], caplog: pytest.LogCaptureFixture
 ) -> None:
     adapter, emuhawk = quick_pair()
+    ram(adapter)  # from here on what each advance changed comes back with it (T-632)
     tried = 0
     for position in range(40):
         request = next_request(adapter, "ADVANCE 3")
@@ -517,8 +525,12 @@ def test_losing_any_one_byte_of_an_advance_still_advances_exactly_once(
         tried += 1
         assert emuhawk.game.frame == 3 * tried, position  # three frames, not six
         assert asked_again(caplog) == tried, position
+        assert ram(adapter) == bytes(emuhawk.game.ram), position  # the changes, applied once
     assert tried > 15
     assert emuhawk.free_frames == 0
+    asked = [m.split()[1] for m in emuhawk.messages if checked(m)]
+    assert asked.count(b"HASH") == asked.count(b"READ") == 1  # the first look, none since
+    assert asked.count(b"FRAME") == 0
 
 
 @pytest.mark.parametrize("position", [0, 1, 2, 5, -1])
@@ -562,9 +574,12 @@ def test_the_users_case_the_first_digit_of_the_length_is_lost(
 
 def test_a_slow_advance_is_asked_for_again_and_runs_once(quick_pair: Callable[..., Pair]) -> None:
     adapter, emuhawk = quick_pair()
+    ram(adapter)
     emuhawk.frame_delay = 0.2  # four frames take 0.8 s; the usual wait is 0.25 s
     assert adapter.advance_frames(4) == Frame(4)
     emuhawk.frame_delay = 0.0
+    assert ram(adapter) == bytes(emuhawk.game.ram)  # what came with the reply (T-632)
+    assert [m.split()[1] for m in emuhawk.messages].count(b"HASH") == 1  # the first look only
     whole = [m for m in emuhawk.messages if b" ADVANCE 4 " in m]
     assert len(whole) >= 2  # asked again at least once, the same request
     assert len(set(whole)) == 1
@@ -686,3 +701,49 @@ def test_the_bridge_answers_the_same_request_again_without_doing_it_again(
     raw_lab.send("10 SCREEN #9")  # the reply line again; the picture is not sent twice
     assert raw_lab.replies() == ["R10 OK PNG"]
     assert len(raw_lab.pictures) == 1
+
+
+def ask(lab: RawLab, request_id: int, text: str) -> str:
+    """Send one whole request by hand; what came after its ``OK``."""
+    body = f"{request_id} {text}"
+    lab.send(f"{body} #{len(body)}")
+    (reply,) = lab.replies()
+    head = f"R{request_id} OK"
+    assert reply.startswith(head), reply
+    return reply[len(head) :].strip()
+
+
+def test_only_a_hash_of_a_whole_domain_makes_the_bridge_report_it(raw_lab: RawLab) -> None:
+    assert raw_lab.replies() == [GREETING]
+    game = raw_lab.emuhawk.game
+    name, size = b"RAM".hex(), len(game.ram)
+    ask(raw_lab, 1, f"HASH {name} 0 {size - 1} 4096")  # from the start, but not all of it
+    assert ask(raw_lab, 2, "ADVANCE 1") == "1"
+    ask(raw_lab, 3, f"HASH {name} 1 {size - 1} 4096")  # to the end, but not from the start
+    assert ask(raw_lab, 4, "ADVANCE 1") == "2"
+    before = ask(raw_lab, 5, f"HASH {name} 0 {size} 4096")
+    assert before == hashlib.sha256(bytes(game.ram)).hexdigest().upper()
+    state = ask(raw_lab, 6, "SAVE")
+    frame, told = ask(raw_lab, 7, "ADVANCE 1").split(" ")
+    domain, number, after, data = told.split(":")
+    assert (frame, domain, number) == ("3", name, "0")
+    assert bytes.fromhex(data) == bytes(game.ram)
+    assert after == hashlib.sha256(bytes(game.ram)).hexdigest().upper() != before
+    # Loading the state puts the memory back: that is a change from what was last told.
+    frame, told = ask(raw_lab, 8, f"LOAD {state}").split(" ")
+    assert (frame, told.split(":")[2]) == ("2", before)
+    assert ask(raw_lab, 9, f"LOAD {state}") == "2"  # the same again: nothing new
+
+
+def test_forget_stops_the_reports_and_takes_any_names(raw_lab: RawLab) -> None:
+    assert raw_lab.replies() == [GREETING]
+    name, size = b"RAM".hex(), len(raw_lab.emuhawk.game.ram)
+    ask(raw_lab, 1, f"HASH {name} 0 {size} 4096")
+    assert ask(raw_lab, 2, "FORGET") == ""  # nothing named
+    assert ask(raw_lab, 3, f"FORGET {b'Nope'.hex()}") == ""  # a domain never reported
+    assert ask(raw_lab, 4, "ADVANCE 1").startswith(f"1 {name}:0:")  # RAM still is
+    hashed = raw_lab.emuhawk.hashed
+    assert ask(raw_lab, 5, f"FORGET {b'Nope'.hex()},{name}") == ""
+    assert ask(raw_lab, 6, "ADVANCE 1") == "2"
+    assert ask(raw_lab, 7, "POWERON") == "0"
+    assert raw_lab.emuhawk.hashed == hashed  # and costs EmuHawk nothing more

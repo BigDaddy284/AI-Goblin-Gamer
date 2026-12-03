@@ -16,7 +16,7 @@ from png_encode import encode_png
 
 from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
-GREETING = "HELLO goblin-bridge 5"
+GREETING = "HELLO goblin-bridge 6"
 
 
 @dataclass
@@ -48,6 +48,9 @@ class Behaviour:
     deaf_until: dict[str, int] = field(default_factory=dict)
     # Before the reply to these, one more reply to the request before (a late repeat).
     stale_first: set[str] = field(default_factory=set)
+    extra_changes: str = ""  # added to every reply that carries changes (a bridge gone wrong)
+    changes_reply: str | None = None  # sent in place of every such reply
+    more_memory: dict[str, bytearray] = field(default_factory=dict)  # further domains
 
 
 class FakeBridge:
@@ -68,6 +71,7 @@ class FakeBridge:
         self.received_at: list[float] = []  # when each arrived (time.monotonic)
         self.damaged: list[str] = []  # messages whose check was wrong or missing: dropped
         self.answered: tuple[str, list[bytes]] | None = None  # the last id answered, its reply
+        self.reported: dict[str, tuple[int, list[str]]] = {}  # domain: piece size, hashes told
         self._sending: list[bytes] | None = None
         self.held: tuple[str, ...] = ()
         self.speed = 100
@@ -241,6 +245,7 @@ class FakeBridge:
         if self.behaviour.caps is not None:
             return self.behaviour.caps
         domains = [("RAM", RAM_SIZE), ("Cartridge ROM", len(self.game.rom()))]
+        domains += [(name, len(data)) for name, data in self.behaviour.more_memory.items()]
         domain_text = ",".join(f"{name.encode().hex()}:{size}" for name, size in domains)
         button_text = ",".join(name.encode().hex() for name in BUTTONS)
         return f"{domain_text};{button_text}"
@@ -250,7 +255,7 @@ class FakeBridge:
             return bytes(self.game.ram)
         if name == "Cartridge ROM":
             return self.game.rom()
-        raise KeyError(name)
+        return bytes(self.behaviour.more_memory[name])
 
     def _cmd_read(self, args: list[str]) -> str:
         if self.behaviour.read_reply is not None:
@@ -263,14 +268,41 @@ class FakeBridge:
         if self.behaviour.hash_reply is not None:
             return self.behaviour.hash_reply
         name = bytes.fromhex(args[0]).decode()
-        if name in self.behaviour.unhashable:
-            raise ValueError(f"no hash for {name}")
         data = self._domain(name)
         address, length, piece = int(args[1]), int(args[2]), int(args[3])
-        return ",".join(
+        whole = address == 0 and length == len(data)
+        if whole:  # reported from now on if this works, not at all if it doesn't
+            self.reported.pop(name, None)
+        if name in self.behaviour.unhashable:
+            raise ValueError(f"no hash for {name}")
+        hashes = [
             hashlib.sha256(data[start : min(start + piece, address + length)]).hexdigest().upper()
             for start in range(address, address + length, piece)
-        )
+        ]
+        if whole:
+            self.reported[name] = (piece, list(hashes))
+        return ",".join(hashes)
+
+    def _with_changes(self) -> str:
+        """As the bridge (protocol 6): the frame, then each piece of a reported domain whose
+        hash is different now, as ``hex(domain):number:hash:hex bytes``."""
+        if self.behaviour.changes_reply is not None:
+            return self.behaviour.changes_reply
+        out = [str(self.game.frame)]
+        for name, (piece, hashes) in self.reported.items():
+            data = self._domain(name)
+            for index, start in enumerate(range(0, len(data), piece)):
+                part = bytes(data[start : start + piece])
+                digest = hashlib.sha256(part).hexdigest().upper()
+                if digest != hashes[index]:
+                    hashes[index] = digest
+                    out.append(f"{name.encode().hex()}:{index}:{digest}:{part.hex()}")
+        return " ".join(out) + self.behaviour.extra_changes
+
+    def _cmd_forget(self, args: list[str]) -> str:
+        for name in args[0].split(",") if args else []:
+            self.reported.pop(bytes.fromhex(name).decode(), None)
+        return ""
 
     def _cmd_buttons(self, args: list[str]) -> str:
         names = [bytes.fromhex(h).decode() for h in args[0].split(",")] if args else []
@@ -283,7 +315,7 @@ class FakeBridge:
     def _cmd_advance(self, args: list[str]) -> str:
         for _ in range(int(args[0])):
             self.game.step(self.held)
-        return str(self.game.frame)
+        return self._with_changes()
 
     def _cmd_speed(self, args: list[str]) -> str:
         self.speed = int(args[0])
@@ -297,7 +329,7 @@ class FakeBridge:
 
     def _cmd_load(self, args: list[str]) -> str:
         self.game.restore(self.states[bytes.fromhex(args[0]).decode()])
-        return ""
+        return self._with_changes()
 
     def _cmd_drop(self, args: list[str]) -> str:
         del self.states[bytes.fromhex(args[0]).decode()]
@@ -308,11 +340,11 @@ class FakeBridge:
             raise ValueError("domain is read-only")
         address, data = int(args[1]), bytes.fromhex(args[2])
         self.game.ram[address : address + len(data)] = data
-        return ""
+        return self._with_changes()
 
     def _cmd_poweron(self, args: list[str]) -> str:
         self.game = PracticeGame(self.seed)
-        return str(self.game.frame)
+        return self._with_changes()
 
     def _cmd_frame(self, args: list[str]) -> str:
         return str(self.game.frame)

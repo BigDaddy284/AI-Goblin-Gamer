@@ -32,10 +32,11 @@ from ai_goblin_gamer.core.offline import is_local_address
 
 LOG = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
 DEFAULT_PORT = 47811
 MAX_MESSAGE = 1 << 24
+FORGET_AFTER = 3  # advances in a row whose report of a domain went unread: it is forgotten
 WRITE_CHUNK = 4096
 # Bytes asked for in one READ (protocol 3); the script reads them from EmuHawk 4096 at a time.
 READ_CHUNK = 65536
@@ -227,6 +228,12 @@ class BizHawkAdapter(EmulatorAdapter):
         self.use_hashes = True
         self._kept: dict[str, tuple[tuple[str, ...], bytes]] = {}  # domain: hashes, bytes
         self._unhashed: set[str] = set()  # domains EmuHawk couldn't hash: read in full
+        # What came with the reply to the last request that changed the game (protocol 6).
+        self._frame: int | None = None  # the frame the game is at, if such a reply said so
+        self._reported: set[str] = set()  # domains the bridge reports the changes of
+        self._fresh: set[str] = set()  # of those, the ones not read since that reply
+        self._unread: dict[str, int] = {}  # advances since a domain was last read whole
+        self._held: frozenset[Button] | None = frozenset()  # the buttons the bridge holds
         # How fast EmuHawk answers, logged now and then (T-623a).
         self.stats = RequestStats(LOG.info)
 
@@ -312,9 +319,18 @@ class BizHawkAdapter(EmulatorAdapter):
         self._pending = None
         self._server = None
         self._reader = FrameReader()
+        self._forget_link()
+
+    def _forget_link(self) -> None:
+        """What was known belongs to the connection it came over."""
         self._states = set()
-        self._kept = {}  # what was read belongs to the connection that read it
+        self._kept = {}
         self._unhashed = set()
+        self._frame = None
+        self._reported = set()
+        self._fresh = set()
+        self._unread = {}
+        self._held = frozenset()  # a bridge that has just started holds nothing
 
     # --- messaging ------------------------------------------------------------------------
 
@@ -326,9 +342,7 @@ class BizHawkAdapter(EmulatorAdapter):
             self._bridge = None
             self._lost = reason  # what every later failure says
         self._reader = FrameReader()
-        self._states = set()
-        self._kept = {}  # what was read belongs to the connection that read it
-        self._unhashed = set()
+        self._forget_link()
         return AdapterError(reason)
 
     def _no_bridge(self) -> AdapterError:
@@ -440,7 +454,8 @@ class BizHawkAdapter(EmulatorAdapter):
             ok = True
             return payload
         finally:
-            self.stats.record(command, time.monotonic() - began, received, ok=ok)
+            frames = int(args[0]) if ok and command == "ADVANCE" else 0
+            self.stats.record(command, time.monotonic() - began, received, ok=ok, frames=frames)
 
     def _exchange(
         self, bridge: socket.socket, command: str, args: tuple[str, ...], timeout: float | None
@@ -551,6 +566,8 @@ class BizHawkAdapter(EmulatorAdapter):
         return GameId(system, algorithm, digest)
 
     def _do_current_frame(self) -> Frame:
+        if self._frame is not None:  # said by the reply to what last changed the game
+            return Frame(self._frame)
         reply = self._request("FRAME")
         if not reply.isdigit():
             raise AdapterError(f"protocol error: bad FRAME reply {reply!r}")
@@ -563,9 +580,63 @@ class BizHawkAdapter(EmulatorAdapter):
         return AdapterError(f"{what} is not available in this version of the BizHawk adapter")
 
     def _do_advance_frames(self, count: int) -> None:
-        reply = self._request("ADVANCE", str(count), timeout=self.advance_timeout(count))
-        if not reply.isdigit():
-            raise AdapterError(f"protocol error: bad ADVANCE reply {reply!r}")
+        self._changing("ADVANCE", str(count), timeout=self.advance_timeout(count))
+
+    def _changing(self, command: str, *args: str, timeout: float | None = None) -> None:
+        """A request that changes the game. Its reply says the frame the game is at and, for
+        the domains the bridge reports, every piece that is different now: the next whole
+        read of each is answered from that, with no request of its own (protocol 6)."""
+        self._frame = None  # nothing is known until the reply is in
+        self._fresh = set()
+        stale = sorted(r for r in self._reported if self._unread.get(r, 0) >= FORGET_AFTER)
+        if stale:  # reported frame after frame and never read: the bridge can stop
+            self._reported.difference_update(stale)
+            self._request("FORGET", ",".join(r.encode("utf-8").hex() for r in stale))
+        reply = self._request(command, *args, timeout=timeout)
+        if command == "ADVANCE":  # play; a write in pieces or a load is not time going by
+            for region in self._reported:
+                self._unread[region] = self._unread.get(region, 0) + 1
+        try:
+            self._take_changes(reply)
+        except ValueError:
+            raise self._lose_bridge(f"protocol error: bad {command} reply {reply[:60]!r}") from None
+
+    def _take_changes(self, reply: str) -> None:
+        """Bring what is kept up to date from ``<frame> <domain>:<piece>:<hash>:<bytes> ...``.
+        ValueError if the reply isn't that."""
+        frame, *pieces = reply.split(" ")
+        if not frame.isdigit():
+            raise ValueError("no frame number")
+        changed: dict[str, list[tuple[int, str, bytes]]] = {}
+        for piece in pieces:
+            name, _, rest = piece.partition(":")
+            region = bytes.fromhex(name).decode("utf-8")
+            if region not in self._reported:
+                raise ValueError("a domain that isn't reported")
+            if rest == "!":  # the bridge can't go through it any more: read the old way
+                self._reported.discard(region)  # what is kept is as it last told it: still true
+                continue
+            number, digest, sent = rest.split(":")
+            if not number.isdigit() or not digest:
+                raise ValueError("a bad piece")
+            changed.setdefault(region, []).append((int(number), digest, bytes.fromhex(sent)))
+        fresh = set()
+        for region in self._reported:
+            kept = self._kept.get(region)
+            if kept is None:  # a read of it failed part-way: the next read starts afresh
+                continue
+            if region in changed:
+                hashes, data = list(kept[0]), bytearray(kept[1])
+                for index, digest, part in changed[region]:
+                    start = index * HASH_PIECE
+                    if index >= len(hashes) or len(part) != min(HASH_PIECE, len(data) - start):
+                        raise ValueError("a piece of the wrong size")
+                    hashes[index] = digest
+                    data[start : start + len(part)] = part
+                self._kept[region] = (tuple(hashes), bytes(data))
+            fresh.add(region)
+        self._fresh = fresh
+        self._frame = int(frame)
 
     def _do_set_speed(self, percent: int) -> None:
         self._request("SPEED", str(percent))
@@ -578,6 +649,10 @@ class BizHawkAdapter(EmulatorAdapter):
     def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
         whole = address == 0 and length == self.capabilities.region(region).size
         if whole and length and self.use_hashes and region not in self._unhashed:
+            if region in self._fresh:  # it came with the reply to what last changed the game
+                self._fresh.discard(region)
+                self._unread[region] = 0
+                return self._kept[region][1]
             data = self._read_changed(region, length)
             if data is not None:
                 return data
@@ -596,12 +671,16 @@ class BizHawkAdapter(EmulatorAdapter):
                 raise
             self._unhashed.add(region)
             self._kept.pop(region, None)
+            self._reported.discard(region)
             LOG.warning("EmuHawk can't hash %s (%s); it is read in full every time", region, exc)
             return None
         hashes = tuple(reply.split(","))
         count = -(-length // HASH_PIECE)
         if len(hashes) != count or not all(h.strip() for h in hashes):
             raise AdapterError(f"protocol error: bad HASH reply for {region}: {reply[:60]!r}")
+        # Hashed whole, the bridge reports this domain's changes from now on (protocol 6).
+        self._reported.add(region)
+        self._unread[region] = 0
         kept = self._kept.pop(region, None)  # put back only once the read has worked
         if kept is None:  # a domain's size doesn't change while connected
             changed = list(range(count))
@@ -644,7 +723,7 @@ class BizHawkAdapter(EmulatorAdapter):
         domain = region.encode("utf-8").hex()
         for offset in range(0, len(data), self.write_chunk):
             chunk = data[offset : offset + self.write_chunk]
-            self._request("WRITE", domain, str(address + offset), chunk.hex())
+            self._changing("WRITE", domain, str(address + offset), chunk.hex())
 
     def _do_screen(self) -> ScreenImage:
         kind = self._request("SCREEN")
@@ -656,7 +735,11 @@ class BizHawkAdapter(EmulatorAdapter):
     def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
         names = sorted(b.name.encode("utf-8").hex() for b in pressed)
         args = (",".join(names),) if names else ()
+        if pressed == self._held:  # the bridge holds them already
+            return
+        self._held = None  # not known until the bridge has answered
         self._request("BUTTONS", *args)
+        self._held = pressed
 
     def _do_save_state(self) -> StateHandle:
         reply = self._request("SAVE")
@@ -674,7 +757,7 @@ class BizHawkAdapter(EmulatorAdapter):
             raise self._no_bridge()  # its states went with the link: say that, not "no state"
         if handle.id not in self._states:
             raise InvalidValueError(f"no save state {handle.id!r} in this EmuHawk session")
-        self._request("LOAD", handle.id.encode("utf-8").hex())
+        self._changing("LOAD", handle.id.encode("utf-8").hex())
 
     def _do_release_state(self, handle: StateHandle) -> None:
         if self._bridge is None:
@@ -687,6 +770,4 @@ class BizHawkAdapter(EmulatorAdapter):
             self._states.discard(handle.id)
 
     def _do_power_on(self) -> None:
-        reply = self._request("POWERON")
-        if not reply.isdigit():
-            raise AdapterError(f"protocol error: bad POWERON reply {reply[:40]!r}")
+        self._changing("POWERON")

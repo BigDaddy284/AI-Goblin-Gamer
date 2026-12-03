@@ -66,6 +66,25 @@ def test_the_first_request_counts_from_when_it_began() -> None:
     ]
 
 
+def test_the_frames_run_are_said_and_start_again_with_each_report() -> None:
+    clock = Clock()
+    reports: list[str] = []
+    stats = RequestStats(reports.append, clock=clock)
+    for _ in range(4):
+        clock.now += 3
+        stats.record("ADVANCE", 1.0, 400, frames=8)
+        stats.record("SCREEN", 0.0, 5000)
+    assert reports == [
+        "EmuHawk answered 7 requests and ran 32 frames in 10.0 s: ADVANCE 4 (average 1000 ms, "
+        "longest 1000 ms, 1.6 kB), SCREEN 3 (average 0 ms, longest 0 ms, 15.0 kB)"
+    ]
+    clock.now += 1
+    stats.record("ADVANCE", 0.5, 400, ok=False)  # failed: no frames to count
+    assert stats.summary().startswith("EmuHawk answered 2 requests in 1.0 s: ")
+    stats.record("ADVANCE", 0.5, 400, frames=1)
+    assert stats.summary().startswith("EmuHawk answered 3 requests and ran 1 frames in 1.0 s: ")
+
+
 def test_nothing_counted() -> None:
     reports: list[str] = []
     stats = RequestStats(reports.append)

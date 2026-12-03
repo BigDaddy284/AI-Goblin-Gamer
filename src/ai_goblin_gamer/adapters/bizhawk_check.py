@@ -399,11 +399,11 @@ def wait_for_loss(adapter: EmulatorAdapter, seconds: float, *, every: float = 0.
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
-            adapter.current_frame()
+            adapter.game_id()  # always asks EmuHawk (the frame number may be one it was told)
         except AdapterError:
             began = time.monotonic()
             try:
-                adapter.current_frame()
+                adapter.game_id()
             except AdapterError:
                 fast = time.monotonic() - began < 1.0
                 return CheckResult(

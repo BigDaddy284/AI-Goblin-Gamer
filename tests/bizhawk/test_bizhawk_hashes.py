@@ -109,11 +109,16 @@ def test_a_domain_that_ends_part_way_through_a_piece(big: Callable[..., MockPair
     adapter, emuhawk, sent = big()
     size = adapter.capabilities.region("RAM").size
     assert size % HASH_PIECE  # the practice game's RAM is smaller than a piece
-    whole(adapter, "RAM")
-    sent.clear()
-    adapter.advance_frames(3)
     assert whole(adapter, "RAM") == bytes(emuhawk.game.ram)
     assert sent == [("HASH", "0", str(size)), ("READ", "0", str(size))]
+    sent.clear()
+    adapter.advance_frames(3)
+    # T-632: what the frames changed came back with them, so this read asks nothing...
+    assert whole(adapter, "RAM") == bytes(emuhawk.game.ram)
+    assert sent == []
+    # ...and a second read with nothing run between is a real look at the game.
+    assert whole(adapter, "RAM") == bytes(emuhawk.game.ram)
+    assert sent == [("HASH", "0", str(size))]
 
 
 def test_part_of_a_domain_is_read_as_before(big: Callable[..., MockPair]) -> None:

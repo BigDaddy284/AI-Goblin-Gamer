@@ -4,7 +4,7 @@
 -- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
-local PROTOCOL = 5
+local PROTOCOL = 6
 
 local function send(text)
   comm.socketServerSend(text .. "\n")
@@ -103,10 +103,7 @@ local READ_PIECE = 4096
 local HEX = {}
 for b = 0, 255 do HEX[b] = string.format("%02x", b) end
 
-handlers.READ = function(args)
-  local domain = fromhex(args[1])
-  local address = tonumber(args[2])
-  local length = tonumber(args[3])
+local function read_hex(domain, address, length)
   local out = {}
   local n = 0
   local offset = 0
@@ -126,6 +123,74 @@ handlers.READ = function(args)
   return table.concat(out)
 end
 
+handlers.READ = function(args)
+  return read_hex(fromhex(args[1]), tonumber(args[2]), tonumber(args[3]))
+end
+
+-- What the lab knows (protocol 6). For each domain the lab last hashed whole: the hash of
+-- each piece as last told to the lab. Whatever changes the game (ADVANCE, LOAD, POWERON,
+-- WRITE) answers with the frame number and every piece of those domains whose hash is now
+-- different, so a frame of play is one request, not one for each thing the lab then reads.
+local reported = {}
+local reported_order = {}
+local reported_listed = {}
+
+local function report(domain, size, piece, hashes)
+  reported[domain] = { size = size, piece = piece, hashes = hashes, hex = tohex(domain) }
+  if not reported_listed[domain] then
+    reported_listed[domain] = true
+    reported_order[#reported_order + 1] = domain
+  end
+end
+
+-- "<frame>", then " <hex(domain)>:<piece number>:<hash>:<hex bytes>" for each changed piece.
+-- A domain that can't be gone through any more is dropped from the reports and said so
+-- (" <hex(domain)>:!"); nothing of it is told or kept half-way.
+local function with_changes()
+  local out = { tostring(emu.framecount()) }
+  for _, domain in ipairs(reported_order) do
+    local entry = reported[domain]
+    if entry ~= nil then
+      local found = {}
+      local ok = pcall(function()
+        local offset = 0
+        local index = 1
+        while offset < entry.size do
+          local size = math.min(entry.piece, entry.size - offset)
+          local hash = memory.hash_region(offset, size, domain)
+          if type(hash) ~= "string" or hash == "" or string.find(hash, "[%s,:]") then
+            error("no hash", 0)
+          end
+          if hash ~= entry.hashes[index] then
+            found[#found + 1] = { index, hash, read_hex(domain, offset, size) }
+          end
+          offset = offset + size
+          index = index + 1
+        end
+      end)
+      if ok then
+        for _, piece in ipairs(found) do
+          entry.hashes[piece[1]] = piece[2]
+          out[#out + 1] = entry.hex .. ":" .. (piece[1] - 1) .. ":" .. piece[2] .. ":" .. piece[3]
+        end
+      else
+        reported[domain] = nil
+        out[#out + 1] = entry.hex .. ":!"
+      end
+    end
+  end
+  return table.concat(out, " ")
+end
+
+-- The lab has stopped reading these domains: stop going through them until it hashes them
+-- again (thinking ahead on two domains shouldn't pay for seven).
+handlers.FORGET = function(args)
+  if args[1] ~= nil then
+    for item in string.gmatch(args[1], "[^,]+") do reported[fromhex(item)] = nil end
+  end
+  return ""
+end
+
 -- EmuHawk's own hash of each piece of a range (protocol 4), so the lab can fetch only the
 -- pieces that changed. An EmuHawk that can't hash says so and the lab reads in full instead.
 handlers.HASH = function(args)
@@ -135,6 +200,11 @@ handlers.HASH = function(args)
   local length = tonumber(args[3])
   local piece = tonumber(args[4])
   if piece == nil or piece < 1 then error("bad piece size", 0) end
+  local known, all = pcall(memory.getmemorydomainsize, domain)
+  local whole = known and address == 0 and length == all
+  -- The whole domain: reported from now on if this works, and not at all if it doesn't
+  -- (the lab then reads it in full, and must not be told of it again).
+  if whole then reported[domain] = nil end
   local out = {}
   local n = 0
   local offset = 0
@@ -148,6 +218,7 @@ handlers.HASH = function(args)
     out[n] = hash
     offset = offset + size
   end
+  if whole then report(domain, length, piece, out) end
   return table.concat(out, ",")
 end
 
@@ -182,7 +253,7 @@ handlers.WRITE = function(args)
   local bytes = {}
   for i = 1, #data do bytes[i] = string.byte(data, i) end
   memory.write_bytes_as_array(address, bytes, domain)
-  return ""
+  return with_changes()
 end
 
 -- EmuHawk runs frames only while unpaused, and wakes a script waiting in emu.frameadvance()
@@ -200,7 +271,7 @@ handlers.ADVANCE = function(args)
   end)
   client.pause()
   if not ok then error(err) end
-  return tostring(emu.framecount())
+  return with_changes()
 end
 
 handlers.SPEED = function(args)
@@ -221,7 +292,7 @@ handlers.LOAD = function(args)
   local id = fromhex(args[1])
   if not states[id] then error("no such state") end
   memorysavestate.loadcorestate(id)
-  return ""
+  return with_changes()
 end
 
 -- Let go of a state the lab no longer needs (thinking ahead makes many).
@@ -236,7 +307,7 @@ end
 -- Power-on: the emulator's own reset of the game. Nothing on disk is touched.
 handlers.POWERON = function(args)
   client.reboot_core()
-  return tostring(emu.framecount())
+  return with_changes()
 end
 
 local function drop_states()

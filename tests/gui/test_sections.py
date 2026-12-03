@@ -259,7 +259,10 @@ def test_the_menu_offers_the_sections_and_the_reset_and_nothing_else(window: Mai
     assert [a.text() for a in actions if not a.isSeparator()] == [*TITLES.values(), RESET]
     assert [a.isSeparator() for a in actions] == [False] * 7 + [True, False]
     assert [a.isCheckable() for a in actions if not a.isSeparator()] == [True] * 7 + [False]
-    assert window.findChildren(QMenu) == [window.sections_menu]
+    # The only menu in the menu bar. (On Windows Qt keeps a menu of its own inside the window
+    # as well, so the menus aren't counted: what the user can open is what is checked.)
+    assert window.menuBar().actions() == [window.sections_menu.menuAction()]
+    assert window.sections_menu in window.findChildren(QMenu)
 
 
 def test_reset_puts_every_section_back_where_it_was_made(

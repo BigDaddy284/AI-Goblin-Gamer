@@ -223,6 +223,7 @@ class Script:
         self.at_end = at_end
         self.then = then  # another notebook the lab goes on to, and what it records in it
         self.stop: Callable[[], object] | None = None  # the window's Stop, for "stopped"
+        self.known: list[Notebook | None] = []  # what it was handed, each time it was started
 
     def __call__(
         self,
@@ -232,7 +233,9 @@ class Script:
         say: Callable[[str], object],
         look: Callable[[Notebook], object],
         decide: Callable[[str], object],
+        known: Notebook | None = None,
     ) -> Demonstration:
+        self.known.append(known)
         book = Notebook(self.game)
         look(book)  # as the lab does once step 1 is done
         for found in self.findings:
@@ -633,3 +636,83 @@ def test_the_lab_view_passes_on_findings_only_and_only_when_asked(qapp: QApplica
     view._on_finding(B, "a game")
     view._on_finding(B, OTHER)
     assert heard == [(A, GAME), (B, OTHER)]
+
+
+# --- T-628e: starting again picks up from what was kept ---------------------------------------
+
+
+def test_the_lab_is_handed_a_copy_of_what_the_window_holds_for_the_game(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: list[MainWindow],
+    tmp_path: Path,
+) -> None:
+    kept_before(tmp_path, OLD, A)
+    script = Script([B])
+    window = scripted(monkeypatch, windows, tmp_path, script)
+    run(qapp, window)
+    (handed,) = script.known
+    assert handed is not None
+    assert handed.game == GAME
+    assert known(handed) == {"a": A, "old": OLD}  # as it stood at Start: b came afterwards
+    assert handed is not window.notebook  # its own copy: the window's changes as the lab works
+    assert known(window.notebook) == {"a": A, "b": B, "old": OLD}
+    run(qapp, window)  # and each start is handed what the window holds then
+    assert known(script.known[1]) == {"a": A, "b": B, "old": OLD}
+
+
+def test_with_nothing_kept_the_lab_is_handed_nothing(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: list[MainWindow],
+    tmp_path: Path,
+) -> None:
+    script = Script([A])
+    window = scripted(monkeypatch, windows, tmp_path, script)
+    run(qapp, window)
+    assert script.known == [None]
+    alone = LabView()  # a view on its own, with no window to ask
+    assert alone.kept is None
+    game = Scroller()
+    game.connect()
+    alone.set_ready(game)
+    assert alone.start()
+    wait_until(qapp, lambda: not alone.busy)
+    assert alone.result is not None
+    assert script.known == [None, None]
+
+
+def practice_window(windows: list[MainWindow], folder: Path) -> MainWindow:
+    game = PracticeAdapter(13)
+    window = MainWindow(adapter_factory=lambda: game, store_folder=folder)
+    windows.append(window)
+    window.show()
+    window.game_view.connect_emulator()
+    window.lab_view.settings = SHORT
+    return window
+
+
+def started(qapp: QApplication, window: MainWindow) -> tuple[str, int]:
+    """Start the lab and let it finish: what it said of step 2, and the frames it played."""
+    view = window.lab_view
+    assert view.start()
+    wait_until(qapp, lambda: not view.busy, LONG)
+    return view.step_texts()[1], view.frames
+
+
+def test_a_second_start_follows_the_way_into_play_kept_from_the_first(
+    qapp: QApplication, windows: list[MainWindow], tmp_path: Path
+) -> None:
+    window = practice_window(windows, tmp_path)
+    first, first_frames = started(qapp, window)
+    assert "button(s) to reach play (frame " in first
+    assert "kept from before" not in first
+    second, second_frames = started(qapp, window)
+    assert "followed the way into play kept from before" in second
+    assert second_frames < first_frames  # the search was not made again
+    window.close()
+    # The app closed and opened again: what was kept is read from the game's file.
+    again = practice_window(windows, tmp_path)
+    third, third_frames = started(qapp, again)
+    assert "followed the way into play kept from before" in third
+    assert third_frames == second_frames

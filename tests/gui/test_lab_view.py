@@ -703,6 +703,7 @@ def test_invalid_input_refused(qapp: QApplication) -> None:
         {"screen": "label"},
         {"on_result": "call me"},
         {"on_finding": "call me"},
+        {"kept": "the notebook"},
         {"settings": "short"},
     ):
         with pytest.raises(InvalidValueError):

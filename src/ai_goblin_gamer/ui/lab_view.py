@@ -104,6 +104,7 @@ class LabView(QWidget):
         screen: QLabel | None = None,
         on_result: Callable[[Demonstration], None] | None = None,
         on_finding: Callable[[Finding, GameId], None] | None = None,
+        kept: Callable[[], Notebook | None] | None = None,
         settings: DemoSettings | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -116,6 +117,8 @@ class LabView(QWidget):
             raise InvalidValueError("on_result must be a function that takes the Demonstration")
         if on_finding is not None and not callable(on_finding):
             raise InvalidValueError("on_finding must be a function that takes a finding and a game")
+        if kept is not None and not callable(kept):
+            raise InvalidValueError("kept must be a function that gives the notebook kept")
         if settings is not None and not isinstance(settings, DemoSettings):
             raise InvalidValueError(f"expected DemoSettings or None, got {settings!r}")
         if not callable(clock):
@@ -126,6 +129,7 @@ class LabView(QWidget):
         self.ended_at: float | None = None
         self.on_result = on_result
         self.on_finding = on_finding  # told each finding as the lab records it, with its game
+        self.kept = kept  # gives what is kept for the game, for the lab to pick up from
         self.settings = settings
         self.adapter: EmulatorAdapter | None = None
         self.result: Demonstration | None = None
@@ -403,6 +407,7 @@ class LabView(QWidget):
         running = self._job()
         self.running = running
         self._start_recording(adapter)
+        known = self._known()
 
         def work(watch: Watch, say: Say) -> Demonstration:
             def look(notebook: Notebook) -> None:  # after each step, on the worker thread
@@ -415,13 +420,29 @@ class LabView(QWidget):
                 # every plan it makes for the tree, each real frame of a counted run for the strip
                 with watching_thoughts(watch.thought), watching_runs(watch.run):
                     return demonstrate(
-                        adapter, settings=settings, say=say, look=look, decide=watch.decide
+                        adapter,
+                        settings=settings,
+                        say=say,
+                        look=look,
+                        decide=watch.decide,
+                        known=known,
                     )
             finally:
                 adapter.watch_frames(None)
 
         self.worker.start(running, adapter, work)
         return True
+
+    def _known(self) -> Notebook | None:
+        """A copy of what is kept for the game, for the lab to pick up from. Its own copy: the
+        window's notebook goes on changing on the window's thread while the lab works."""
+        held = self.kept() if self.kept is not None else None
+        if held is None:
+            return None
+        copy = Notebook(held.game)
+        for finding in held:
+            copy.record(finding)
+        return copy
 
     def stop(self) -> None:
         """Stop at the next frame the lab plays."""

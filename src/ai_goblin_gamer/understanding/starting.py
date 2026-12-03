@@ -126,6 +126,25 @@ class PlayStart:
                 raise InvalidValueError(f"a damaged '{PLAY_START}' finding: {exc}") from exc
         return None
 
+    def again(self, kept: Finding) -> Finding:
+        """The finding ``kept`` from an earlier session with this session's check added: the
+        way was followed again and still leads to play (``retrace_play``). A check added on an
+        earlier start is replaced, so the trail doesn't grow with every start."""
+        if PlayStart.from_finding(kept) != self:
+            raise InvalidValueError("that finding records another way into play")
+        check = Evidence(
+            EvidenceKind.EXPERIMENT,
+            f"followed again from frame {self.start.number} in a later session: it ends at "
+            f"frame {self.reached.number} as before, and the same {len(self.responsive)} "
+            f"buttons steer the game there ({', '.join(self.responsive)}), each from repeated "
+            "trials against doing nothing",
+            frames=(self.start, self.reached),
+            trials=2,
+            details={"retraced": True},
+        )
+        earlier = tuple(e for e in kept.evidence if not e.details.get("retraced"))
+        return Finding(PLAY_START, kept.claim, kept.confidence, (*earlier, check), kept.judgements)
+
     def to_finding(self) -> Finding:
         evidence = Evidence(
             EvidenceKind.EXPERIMENT,
@@ -269,6 +288,32 @@ def _moment(adapter: EmulatorAdapter, aside: frozenset[tuple[str, int]]) -> str:
         digest.update(region.name.encode())
         digest.update(data)
     return digest.hexdigest()
+
+
+def retrace_play(adapter: EmulatorAdapter, way: PlayStart) -> bool:
+    """Follow a way into play found before, from where the game is, and check that it still
+    leads there: it ends at the frame it ended at then, and the same buttons steer the game.
+
+    True: the game is left at that moment, as ``reach_play`` leaves it. False: the game is put
+    back where it was. A way with no presses, or one found from another frame than the game is
+    at, is not tried at all.
+    """
+    if not isinstance(way, PlayStart):
+        raise InvalidValueError(f"expected a PlayStart, got {way!r}")
+    if not way.found or adapter.current_frame() != way.start:
+        return False
+    began = adapter.save_state()
+    try:
+        _play(adapter, way.steps())
+        if adapter.current_frame() == way.reached:
+            effects = learn_controls(adapter, frames=way.frames)
+            adapter.set_buttons([])  # the trials end with the last button held
+            if _responsive(effects) == way.responsive:
+                return True
+        adapter.load_state(began)
+        return False
+    finally:
+        adapter.release_state(began)
 
 
 def reach_play(

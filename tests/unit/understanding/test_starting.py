@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -19,11 +20,21 @@ from ai_goblin_gamer.core import (
 from ai_goblin_gamer.understanding import (
     Confidence,
     ControlEffect,
+    Evidence,
+    EvidenceKind,
+    Finding,
+    Judgement,
     Press,
+    Verdict,
     learn_controls,
     starting,
 )
-from ai_goblin_gamer.understanding.starting import PLAY_START, PlayStart, reach_play
+from ai_goblin_gamer.understanding.starting import (
+    PLAY_START,
+    PlayStart,
+    reach_play,
+    retrace_play,
+)
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "0000512a")
@@ -577,3 +588,142 @@ def test_one_press_is_said_as_one_press(caplog: pytest.LogCaptureFixture) -> Non
         "Reaching play: no moment was found where a button steers the game, after 1 press "
         "(Start tapped); back at frame 0, where these buttons do something: Start"
     )
+
+
+# --- T-628e: following a way into play found before -------------------------------------------
+
+
+def found_way(*screens: Button, boot: int = 0, fade: int = 10) -> tuple[Opening, PlayStart]:
+    adapter = game(*screens, boot=boot, fade=fade)
+    way = reach_play(adapter)
+    assert way.found
+    return adapter, way
+
+
+def as_left(adapter: Opening) -> tuple[bytes, int, frozenset[Button], dict[str, object]]:
+    return bytes(adapter.ram), adapter.frame, adapter.held, dict(adapter.states)
+
+
+@pytest.mark.parametrize(
+    ("screens", "boot", "fade"),
+    [((START,), 0, 10), ((START, START, SELECT), 0, 10), ((START,), 300, 10), ((START,), 0, 45)],
+)
+def test_a_way_found_before_is_followed_and_checks_out(
+    monkeypatch: pytest.MonkeyPatch, screens: tuple[Button, ...], boot: int, fade: int
+) -> None:
+    adapter, way = found_way(*screens, boot=boot, fade=fade)
+    there = as_left(adapter)  # where the search left the game: in play
+    adapter.power_on()
+    learned: list[tuple[int, int]] = []
+
+    def counted(adapter: EmulatorAdapter, *, frames: int) -> tuple[ControlEffect, ...]:
+        learned.append((adapter.current_frame().number, frames))
+        return learn_controls(adapter, frames=frames)
+
+    monkeypatch.setattr(starting, "learn_controls", counted)
+    assert retrace_play(adapter, way)
+    assert as_left(adapter) == there  # the same moment, nothing held, no save state left
+    assert adapter.states == {}
+    # The controls learned once, where the way led, with presses as long as the search's.
+    assert learned == [(way.reached.number, way.frames)]
+
+
+def test_a_way_that_leads_somewhere_else_now_is_not_followed() -> None:
+    _, way = found_way(START)  # found on a game with one opening screen
+    other = game(START, SELECT)  # here another screen comes after it
+    other.set_buttons([JUMP])
+    before = as_left(other)
+    assert not retrace_play(other, way)
+    assert as_left(other) == (before[0], before[1], frozenset(), {})  # put back, nothing held
+
+
+@pytest.mark.parametrize("wrong", ["the frame it ends at", "the buttons that steer there"])
+def test_a_way_whose_record_isnt_what_happens_is_not_followed(wrong: str) -> None:
+    adapter, way = found_way(START)
+    if wrong == "the frame it ends at":
+        altered = replace(way, reached=Frame(way.reached.number + 1))
+    else:
+        last = replace(way.presses[-1], responsive_after=("Jump", "Left"))
+        altered = replace(way, presses=(*way.presses[:-1], last))
+    adapter.power_on()
+    assert not retrace_play(adapter, altered)
+    assert as_left(adapter) == (bytes(8), 0, frozenset(), {})
+    assert retrace_play(adapter, way)  # the true record still checks out from there
+
+
+def test_a_way_with_no_presses_is_nothing_to_follow(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = game(START, dead=True)
+    way = reach_play(adapter, patience=0)
+    assert not way.found
+    adapter.power_on()
+    learned = count_learning(monkeypatch)
+    assert not retrace_play(adapter, way)
+    assert as_left(adapter) == (bytes(8), 0, frozenset(), {})
+    assert learned == []  # nothing was tried
+
+
+def test_a_way_is_followed_only_from_the_frame_it_was_found_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, way = found_way(START)
+    adapter.power_on()
+    adapter.advance_frames(5)
+    before = as_left(adapter)
+    made = adapter.made
+    learned = count_learning(monkeypatch)
+    assert not retrace_play(adapter, way)
+    assert as_left(adapter) == before
+    assert learned == []
+    assert adapter.made == made  # not tried at all: not even a save state to come back to
+
+
+def test_only_a_way_can_be_retraced() -> None:
+    adapter, way = found_way(START)
+    with pytest.raises(InvalidValueError, match="expected a PlayStart"):
+        retrace_play(adapter, way.to_finding())  # type: ignore[arg-type]
+
+
+def test_a_way_followed_again_keeps_its_evidence_and_adds_the_retrace() -> None:
+    _, way = found_way(START, START)
+    kept = way.to_finding()
+    once = way.again(kept)
+    assert (once.subject, once.claim, once.confidence) == (PLAY_START, kept.claim, kept.confidence)
+    assert once.evidence[:-1] == kept.evidence
+    retrace = once.evidence[-1]
+    assert retrace.kind is EvidenceKind.EXPERIMENT
+    assert retrace.supports
+    assert retrace.trials == 2
+    assert retrace.frames == (way.start, way.reached)
+    assert dict(retrace.details) == {"retraced": True}
+    assert retrace.summary == (
+        f"followed again from frame 0 in a later session: it ends at frame "
+        f"{way.reached.number} as before, and the same 3 buttons steer the game there "
+        "(Jump, Left, Right), each from repeated trials against doing nothing"
+    )
+    assert PlayStart.from_finding(once) == way  # still read back as the same way
+    twice = way.again(once)
+    assert twice == once  # an earlier retrace is replaced: the trail doesn't grow each start
+    judged = Finding(
+        PLAY_START,
+        kept.claim,
+        kept.confidence,
+        kept.evidence,
+        (Judgement(Verdict.AGREE, "looks right"),),
+    )
+    assert way.again(judged).judgements == judged.judgements  # what was said of it stays
+
+
+def test_a_retrace_is_only_added_to_the_finding_of_that_very_way() -> None:
+    _, way = found_way(START)
+    _, other = found_way(START, START)
+    with pytest.raises(InvalidValueError, match="another way into play"):
+        way.again(other.to_finding())
+    elsewhere = Finding("somewhere", "changes", Confidence.MEDIUM, way.to_finding().evidence)
+    with pytest.raises(InvalidValueError, match="expected the 'how play starts' finding"):
+        way.again(elsewhere)
+    with pytest.raises(InvalidValueError):
+        way.again("a finding")  # type: ignore[arg-type]
+    unfound = replace(way, presses=())
+    seen = Evidence(EvidenceKind.MEMORY_CHANGE, "nothing answered")
+    with pytest.raises(InvalidValueError, match="another way into play"):
+        way.again(Finding(PLAY_START, unfound.describe(), Confidence.UNKNOWN, (seen,)))

@@ -91,7 +91,13 @@ from ai_goblin_gamer.understanding.settings import (
     tap_steps,
 )
 from ai_goblin_gamer.understanding.stages import STAGE, STAGES, find_stages
-from ai_goblin_gamer.understanding.starting import PLAY_START, PlayStart, StartPress, reach_play
+from ai_goblin_gamer.understanding.starting import (
+    PLAY_START,
+    PlayStart,
+    StartPress,
+    reach_play,
+    retrace_play,
+)
 
 __all__ = [
     "END_OF_GAME",
@@ -173,6 +179,7 @@ __all__ = [
     "reach_play",
     "record_roles",
     "rejudge_end_of_level",
+    "retrace_play",
     "role_place",
     "run_lab_test",
     "tap_steps",

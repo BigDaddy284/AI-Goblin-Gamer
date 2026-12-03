@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import logging
+from dataclasses import replace
 
 import pytest
 
@@ -29,7 +31,16 @@ from ai_goblin_gamer.player.demonstration import (
     StepOutcome,
     demonstrate,
 )
-from ai_goblin_gamer.understanding import ESCAPES, Confidence, Notebook
+from ai_goblin_gamer.understanding import (
+    ESCAPES,
+    PLAY_START,
+    Confidence,
+    Evidence,
+    Finding,
+    Notebook,
+    PlayStart,
+    reach_play,
+)
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "512e0000")
@@ -288,3 +299,138 @@ def test_bad_arguments_refused() -> None:
         demonstrate(Still(), look="closely")  # type: ignore[arg-type]
     with pytest.raises(InvalidValueError):
         demonstrate(Still(), decide="firmly")  # type: ignore[arg-type]
+
+
+# --- T-628e: starting again picks up the way into play kept from before -----------------------
+
+
+class EnoughError(Exception):
+    """The test has seen what it came for: step 2 was said."""
+
+
+def through_step_2(game: PracticeAdapter, **parts: object) -> tuple[list[str], Notebook]:
+    """Run the demonstration until step 2 has been said: what was said, and the notebook."""
+    said: list[str] = []
+    books: list[Notebook] = []
+
+    def look(book: Notebook) -> None:
+        books.append(book)
+        if len(said) == 2:
+            raise EnoughError
+
+    with pytest.raises(EnoughError):
+        demonstrate(game, settings=SMALL, say=said.append, look=look, **parts)  # type: ignore[arg-type]
+    return said, books[-1]
+
+
+def test_a_first_run_records_how_play_starts_and_started_from_nothing() -> None:
+    said, book = through_step_2(PracticeAdapter(13))
+    start = book.get(PLAY_START)
+    assert start is not None
+    assert start.confidence is Confidence.CONFIRMED
+    assert len(start.evidence) == 1  # the search itself
+    way = PlayStart.from_finding(start)
+    assert way is not None
+    assert way.found
+    assert said[1].splitlines()[1].strip() == (
+        f"started from power-on and pressed {len(way.presses)} button(s) to reach play "
+        f"(frame {way.reached.number})"
+    )
+    assert book.started_empty
+
+
+def test_a_run_given_what_was_kept_follows_the_kept_way_in_without_searching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, first = through_step_2(PracticeAdapter(13))
+    kept = first.get(PLAY_START)
+    assert kept is not None
+    way = PlayStart.from_finding(kept)
+    assert way is not None
+
+    def no_search(*_: object, **__: object) -> PlayStart:
+        raise AssertionError("the way into play was searched for again")
+
+    monkeypatch.setattr(demonstration, "reach_play", no_search)
+    result = demonstrate(PracticeAdapter(13), known=first)
+    assert result.complete, result.report()  # every step, as on a first run
+    assert result.steps[1].text().splitlines()[1].strip() == (
+        f"started from power-on and followed the way into play kept from before "
+        f"({len(way.presses)} button(s), frame {way.reached.number}): the same buttons steer "
+        "the game there"
+    )
+    book = result.notebook
+    assert book is not None
+    start = book.get(PLAY_START)
+    assert start is not None
+    assert start.evidence[:-1] == kept.evidence  # the search, from the session that made it
+    assert dict(start.evidence[-1].details) == {"retraced": True}  # and this session's check
+    assert PlayStart.from_finding(start) == way
+    # It did not start from nothing, and no run judged with this notebook may say it did.
+    assert not book.started_empty
+    assert result.run is not None
+    assert result.run.proven
+    assert first.get(PLAY_START) == kept  # what it was handed is left as it was
+
+
+def kept_that_doesnt_serve(what: str, first: Notebook) -> Notebook:
+    start = first.get(PLAY_START)
+    assert start is not None
+    way = PlayStart.from_finding(start)
+    assert way is not None
+    known = Notebook(GAME if what == "another game's" else first.game)
+    if what == "nothing about the start":
+        known.record(next(f for f in first if f.subject != PLAY_START))
+    elif what == "a damaged start":
+        broken = replace(start.evidence[0], details={"presses": [{"button": "Start"}]})
+        known.record(Finding(PLAY_START, start.claim, start.confidence, (broken,)))
+    elif what == "a way that no longer leads there":
+        known.record(replace(way, reached=Frame(way.reached.number + 1)).to_finding())
+    elif what == "a start that was not found":
+        known.record(replace(way, presses=()).to_finding())
+    elif what == "a start with no way recorded":
+        seen = Evidence(start.evidence[0].kind, "it started somehow", trials=1)
+        known.record(Finding(PLAY_START, start.claim, Confidence.MEDIUM, (seen,)))
+    else:
+        known.record(start)  # the right finding, in another game's notebook
+    return known
+
+
+@pytest.mark.parametrize(
+    "what",
+    [
+        "another game's",
+        "nothing about the start",
+        "a damaged start",
+        "a way that no longer leads there",
+        "a start that was not found",
+        "a start with no way recorded",
+    ],
+)
+def test_kept_knowledge_that_doesnt_serve_is_passed_over_and_the_search_is_made(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, what: str
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    _, first = through_step_2(PracticeAdapter(13))
+    known = kept_that_doesnt_serve(what, first)
+    searched: list[int] = []
+
+    def noted(adapter: EmulatorAdapter) -> PlayStart:
+        searched.append(adapter.current_frame().number)
+        return reach_play(adapter)
+
+    monkeypatch.setattr(demonstration, "reach_play", noted)
+    said, book = through_step_2(PracticeAdapter(13), known=known)
+    assert searched == [0]  # searched for, from power-on
+    assert "button(s) to reach play (frame " in said[1]
+    assert "kept from before" not in said[1]
+    start = book.get(PLAY_START)
+    assert start == first.get(PLAY_START)  # this run's own search, the same as the first's
+    assert book.started_empty  # nothing kept was used
+    told = "the way into play kept from before no longer leads there" in caplog.text
+    assert told == (what == "a way that no longer leads there")
+
+
+def test_what_is_kept_must_be_a_notebook() -> None:
+    with pytest.raises(InvalidValueError, match="known must be a Notebook"):
+        demonstrate(PracticeAdapter(13), known={"how play starts": "press Start"})  # type: ignore[arg-type]

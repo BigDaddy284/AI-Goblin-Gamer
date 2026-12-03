@@ -134,6 +134,7 @@ class MainWindow(QMainWindow):
             screen=self.game_view.screen_label,
             on_result=self._lab_result,
             on_finding=self._lab_finding,
+            kept=lambda: self.notebook,
             settings=demo_settings,
         )
         self.lab_view.set_ready(None, NEED_CONNECTION)

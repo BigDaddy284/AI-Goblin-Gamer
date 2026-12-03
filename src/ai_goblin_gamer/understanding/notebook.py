@@ -168,6 +168,17 @@ class Notebook:
             self._watcher(finding)
         return finding
 
+    def recall(self, finding: Finding) -> Finding:
+        """Keep a finding the lab made in an earlier session and has taken up again.
+
+        What this notebook knows then no longer all comes from this session, so it stops
+        counting as started empty (DESIGN.md §3.5 "first time seeing the game"), for good.
+        """
+        if not isinstance(finding, Finding):
+            raise InvalidValueError(f"expected a Finding, got {finding!r}")
+        self._started_empty = False
+        return self.record(finding)
+
     # --- saving and loading ---------------------------------------------------------------
 
     def save(self, store: GameStore) -> None:

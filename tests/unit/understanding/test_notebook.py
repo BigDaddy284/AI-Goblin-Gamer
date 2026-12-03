@@ -476,3 +476,27 @@ def test_a_file_that_cant_be_written_says_so(store: GameStore) -> None:
     store.close()
     with pytest.raises(StorageError, match="can't write to"):
         notebook.save_finding(store, "a")
+
+
+# --- T-628e: a finding the lab made in an earlier session ----------------------------------
+
+
+def test_a_recalled_finding_is_kept_and_the_notebook_no_longer_started_empty() -> None:
+    notebook = Notebook(GAME)
+    told: list[Finding] = []
+    notebook.watch(told.append)
+    assert notebook.started_empty
+    assert notebook.recall(rich()) == rich()
+    assert notebook.get(rich().subject) == rich()
+    assert told == [rich()]  # recorded like any other: whoever watches is told
+    assert not notebook.started_empty
+    notebook.record(simple("a"))
+    assert not notebook.started_empty  # for good
+
+
+def test_only_a_finding_can_be_recalled() -> None:
+    notebook = Notebook(GAME)
+    with pytest.raises(InvalidValueError, match="expected a Finding"):
+        notebook.recall("a finding")  # type: ignore[arg-type]
+    assert notebook.started_empty  # a refusal changes nothing
+    assert len(notebook) == 0

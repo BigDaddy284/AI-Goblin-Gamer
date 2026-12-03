@@ -8,6 +8,7 @@ skipped and why; nothing is claimed that wasn't shown.
 from __future__ import annotations
 
 import contextlib
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -28,16 +29,22 @@ from ai_goblin_gamer.player.reaching import ReachOutcome, reach_further, recheck
 from ai_goblin_gamer.player.showing import replay_with_cheat
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
+    PLAY_START,
     Confidence,
+    Finding,
     MappingSettings,
     Notebook,
+    PlayStart,
     Role,
     learn_controls,
     map_game,
     measure_escapes,
     reach_play,
     rejudge_end_of_level,
+    retrace_play,
 )
+
+LOG = logging.getLogger(__name__)
 
 CHALLENGE = Challenge(
     "finish the first level without losing a life, no cheats",
@@ -144,9 +151,11 @@ class _Run:
         say: Callable[[str], None],
         look: Callable[[Notebook], object],
         decide: Callable[[str], object],
+        known: Notebook | None = None,
     ) -> None:
         self.adapter, self.settings, self.say, self.look = adapter, settings, say, look
         self.decide = decide
+        self.known = known  # what is kept for the game from earlier sessions, if anything
         self.steps: list[DemoStep] = []
         self.notebook: Notebook | None = None
         self.engine: CheatEngine | None = None
@@ -176,11 +185,14 @@ def demonstrate(
     say: Callable[[str], None] | None = None,
     look: Callable[[Notebook], object] | None = None,
     decide: Callable[[str], object] | None = None,
+    known: Notebook | None = None,
 ) -> Demonstration:
     """Run DESIGN.md §10 steps 1 to 7 in order on the connected game, saying each step.
 
     ``look`` is told the lab's notebook as it stands after each step (on this thread), and
-    ``decide`` each deliberate choice just before it is carried out.
+    ``decide`` each deliberate choice just before it is carried out. ``known`` is what is kept
+    for the game from earlier sessions: the way into play it records is followed and checked
+    in place of a new search (only read here, never changed).
     """
     plan = DemoSettings() if settings is None else settings
     if not isinstance(plan, DemoSettings):
@@ -191,8 +203,10 @@ def demonstrate(
         raise InvalidValueError("look must be a function that takes a notebook")
     if decide is not None and not callable(decide):
         raise InvalidValueError("decide must be a function that takes a line of text")
+    if known is not None and not isinstance(known, Notebook):
+        raise InvalidValueError(f"known must be a Notebook or None, got {known!r}")
     quiet = lambda _: None  # noqa: E731
-    state = _Run(adapter, plan, say or quiet, look or quiet, decide or quiet)
+    state = _Run(adapter, plan, say or quiet, look or quiet, decide or quiet, known)
     try:
         for step in (_connect, _map, _reach, _cheats_off, _challenge, _verdicts, _replay):
             done = len(state.steps)
@@ -241,12 +255,44 @@ def _connect(state: _Run) -> bool:
     )
 
 
+def _kept_way(kept: Finding | None) -> PlayStart | None:
+    """The way into play a kept finding records, if it records one that can be followed."""
+    if kept is None:
+        return None
+    try:
+        way = PlayStart.from_finding(kept)
+    except InvalidValueError:  # damaged: nothing to follow
+        return None
+    return way if way is not None and way.found else None
+
+
+def _way_in(state: _Run) -> tuple[PlayStart, bool]:
+    """Reach play from power-on: by the way kept from before when it still leads there (True),
+    else by searching (False). How play starts is recorded at once, so it is kept at once."""
+    adapter, book, known = state.adapter, state.notebook, state.known
+    assert book is not None
+    kept = known.get(PLAY_START) if known is not None and known.game == book.game else None
+    way = _kept_way(kept)
+    if kept is not None and way is not None:
+        if retrace_play(adapter, way):
+            # Taken up from an earlier session: this notebook did not start from nothing.
+            book.recall(way.again(kept))
+            return way, True
+        LOG.info(
+            "Reaching play: the way into play kept from before no longer leads there; "
+            "searching again"
+        )
+    found = reach_play(adapter)
+    book.record(found.to_finding())
+    return found, False
+
+
 def _map(state: _Run) -> bool:
     adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
     assert book is not None
     assert engine is not None
     adapter.power_on()
-    found = reach_play(adapter)
+    found, followed = _way_in(state)
     state.start = adapter.save_state()  # only the lab's own buttons on the way: a clean start
     for effect in learn_controls(adapter, frames=20):
         book.record(effect.to_finding())
@@ -261,7 +307,13 @@ def _map(state: _Run) -> bool:
     check_limits(adapter, engine, book, frames=plan.limit_frames)
     find_running_out_costs(adapter, engine, book, state.plays[0])
     escapes = measure_escapes(adapter, book, state.start, state.plays)  # no cheats: none on
-    if found.responsive:
+    if followed:
+        way_in = (
+            "started from power-on and followed the way into play kept from before "
+            f"({len(found.presses)} button(s), frame {found.reached.number}): the same buttons "
+            "steer the game there"
+        )
+    elif found.responsive:
         way_in = (
             f"started from power-on and pressed {len(found.presses)} button(s) to reach play "
             f"(frame {found.reached.number})"

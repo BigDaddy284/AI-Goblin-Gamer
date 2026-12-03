@@ -1048,6 +1048,177 @@ def test_the_log_says_how_fast_a_job_that_did_not_finish_played(
     assert lab_log(caplog)[-1] == said[ending]
 
 
+# --- T-633: the log says each minute where the job is -------------------------------------------
+
+
+def minute_job(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture, steps: Sequence[object]
+) -> tuple[list[str], Heard]:
+    """Run a job from ``steps``: a number plays that many frames, a float moves the clock on
+    that many seconds, a string is something the lab says. The log's lines and what was heard."""
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    now = [100.0]
+    worker = LabWorker(clock=lambda: now[0])
+    game = connected()
+
+    def work(watch: Watch, say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            for step in steps:
+                if isinstance(step, str):
+                    say(step)
+                elif isinstance(step, float):
+                    now[0] += step
+                else:
+                    assert isinstance(step, int)
+                    game.advance_frames(step)
+        finally:
+            game.watch_frames(None)
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends == ["finished"]
+    return lab_log(caplog), heard
+
+
+def test_the_log_says_each_minute_where_the_job_is(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    looking, playing = "step 1 of 2: looking", "step 2 of 2: playing"
+    steps = [looking, 40, 30.0, 40, 30.0, 400, playing, 30.0, 100, 30.0, 500, 30.0]
+    logged, heard = minute_job(qapp, caplog, steps)
+    assert logged == [
+        "The lab starts",
+        f"Lab: {looking}",
+        f"Still at work after 1 min: {looking}. 480 frames played so far, 480 in the last minute "
+        "(8 a second)",
+        f"Lab: {playing}",
+        f"Still at work after 2 min: {playing}. 1080 frames played so far, 600 in the last "
+        "minute (10 a second)",
+        "The lab finished after 1080 frames in 150.0 s, 7 a second",
+    ]
+    assert heard.lines == [looking, playing]  # the window is told nothing more than before
+
+
+def test_a_job_that_has_said_nothing_still_gets_its_line(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    logged, heard = minute_job(qapp, caplog, [60, 61.5, 60])
+    assert logged[1:-1] == [
+        "Still at work after 1 min. 120 frames played so far, 120 in the last minute (2 a second)"
+    ]
+    assert heard.lines == []
+
+
+@pytest.mark.parametrize(("took", "lines"), [(59.9, 0), (60.0, 1), (119.9, 1)])
+def test_a_line_only_once_a_whole_minute_has_gone_by(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture, took: float, lines: int
+) -> None:
+    logged, _ = minute_job(qapp, caplog, [10, took, 10, 10])
+    assert sum(line.startswith("Still at work") for line in logged) == lines
+    assert logged[0] == "The lab starts"
+    assert logged[-1].startswith("The lab finished after 30 frames in ")
+
+
+def test_after_a_long_gap_the_line_says_how_long_and_the_next_counts_from_it(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One request can run many frames and take minutes: the line says the time it covers."""
+    logged, _ = minute_job(qapp, caplog, [10, 185.0, 1850, 60.0, 600, 30.0, 5, 30.0, 55])
+    assert logged[1:-1] == [
+        "Still at work after 3 min. 1860 frames played so far, 1860 in the last 3 minutes (10 a "
+        "second)",
+        "Still at work after 4 min. 2460 frames played so far, 600 in the last minute (10 a "
+        "second)",
+        "Still at work after 5 min. 2520 frames played so far, 60 in the last minute (1 a second)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("gap", "said"),
+    [(119.5, "the last minute"), (120.0, "the last 2 minutes"), (270.0, "the last 4 minutes")],
+)
+def test_the_line_says_the_time_it_covers(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture, gap: float, said: str
+) -> None:
+    logged, _ = minute_job(qapp, caplog, [10, gap, 110])
+    assert logged[1].startswith(f"Still at work after {int(gap // 60)} min. 120 frames played")
+    assert f", 120 in {said} (" in logged[1]
+
+
+def test_frames_played_thinking_ahead_are_counted_and_named(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    now = [100.0]
+    worker = LabWorker(clock=lambda: now[0])
+    game = connected()
+    run, wait = Option.hold("run", [RIGHT], 4), Option.hold("wait", [], 4)
+    seen: list[Watch] = []
+    plans: list[Plan] = []
+
+    extra = [3]
+
+    def unhurt(records: Sequence[FrameRecord]) -> float | None:
+        now[0] += 31  # two futures weighed: a minute gone, while the lab is still imagining
+        ram = [r.memory["RAM"] for r in records]
+        if extra:  # three more frames of this future in one go: three imagined frames
+            game.advance_frames(extra.pop())
+        return None if ram[-1][HEALTH] < ram[0][HEALTH] else float(ram[-1][POS_LO])
+
+    def work(watch: Watch, say: Say) -> None:
+        seen.append(watch)
+        game.watch_frames(watch.frames)
+        try:
+            say("thinking")
+            game.advance_frames(3)  # real
+            plans.append(think_ahead(game, [run, wait], unhurt))  # imagined
+            game.advance_frames(2)  # real
+        finally:
+            game.watch_frames(None)
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends == ["finished"]
+    imagined = 4 * plans[0].futures + 3
+    assert (seen[0].watched, seen[0].imagined) == (5 + imagined, imagined)
+    told = [line for line in lab_log(caplog) if line.startswith("Still at work")]
+    assert told
+    first = re.fullmatch(
+        r"Still at work after 1 min: thinking\. (\d+) frames played so far \((\d+) of them "
+        r"thinking ahead\), (\d+) in the last minute \(\d+ a second\)",
+        told[0],
+    )
+    assert first is not None, told[0]
+    total, thinking, lately = (int(group) for group in first.groups())
+    assert total == lately == 3 + thinking  # the three real frames, and the imagined so far
+    assert 8 < thinking <= imagined  # said while it was imagining, after two futures
+
+
+def test_a_stop_after_a_minutes_line_still_stops_the_job(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    now = [100.0]
+    worker = LabWorker(clock=lambda: now[0])
+    game = connected()
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            game.advance_frames(10)
+            now[0] += 60
+            worker.stop()
+            game.advance_frames(10)  # stopped here, before another line is written
+        finally:
+            game.watch_frames(None)
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends == ["stopped"]
+    assert lab_log(caplog) == [
+        "The lab starts",
+        "The lab was stopped after 10 frames in 60.0 s, 0 a second",
+    ]
+
+
 def test_emuhawk_runs_at_its_top_speed_during_a_job_and_at_normal_after(
     qapp: QApplication, make_pair: Callable[..., tuple[BizHawkAdapter, FakeBridge]]
 ) -> None:

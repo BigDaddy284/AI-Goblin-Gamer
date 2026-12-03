@@ -6,6 +6,10 @@ sees through a ``LabJob``'s signals, queued to the window's thread: frames (at m
 ``update_ms`` milliseconds, with the screen when the emulator can capture it, and what the lab
 sees: the values it has named, its speed and the page of memory they are on), lines, then the
 result, "stopped" or the error. Stop is honoured at the job's next real frame.
+
+The log has a line for each minute a job goes on playing (T-633): what the lab last said it
+was doing, the frames played so far and the pace over that minute, so that a long step and a
+stuck one don't look the same.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ UPDATE_MS = 50
 # EmuHawk holds the game up) before the link is given up.
 PATIENCE_S = 300.0
 NORMAL_SPEED_PERCENT = 100  # real time: what the emulator is put back to when a job ends
+PROGRESS_S = 60.0  # the log says where a job is each time this much of it has gone by
 
 Say = Callable[[str], None]
 Clock = Callable[[], float]
@@ -68,7 +73,11 @@ class Watch:
         self._every = update_ms / 1000
         self._screen = adapter.capabilities.supports(Capability.SCREEN)
         self.watched = 0
+        self.imagined = 0  # of those, the frames of futures the lab was imagining
         self._last = float("-inf")
+        self._began = self._told = clock()  # when the job began; when the log last said where
+        self._told_at = 0  # the frames watched then
+        self._said = ""  # the last line the lab said
         self._readouts: tuple[Readout, ...] = ()
         self._gauge = SpeedGauge()
         self._memory = MemoryWatch(adapter)
@@ -106,6 +115,11 @@ class Watch:
             card = self._cards.discovery(finding, self._notebook)
             if card is not None:
                 self._job.card.emit(card)
+
+    def said(self, text: str) -> None:
+        """The lab said what it is doing (the worker passes each line on): the log's line for
+        each minute gone by repeats the last one."""
+        self._said = text
 
     def decide(self, text: str) -> None:
         """The lab says a deliberate choice: a decision card (show mode)."""
@@ -146,9 +160,14 @@ class Watch:
         if self._stop.is_set():
             raise LabStoppedError("stopped")
         self.watched += count  # every frame the lab plays, imagined ones too
-        if imagining():
-            return  # the screen shows the real game, never a future the lab is imagining
+        thinking = imagining()
+        if thinking:
+            self.imagined += count
         now = self._clock()
+        if now - self._told >= PROGRESS_S:
+            self._tell(now)
+        if thinking:
+            return  # the screen shows the real game, never a future the lab is imagining
         if now - self._last >= self._every:
             self._last = now
             image = self._adapter.screen() if self._screen else None
@@ -160,6 +179,23 @@ class Watch:
                 self._thought = None
             self.send_last()
             self._job.frame.emit(self.watched, number, image)
+
+    def _tell(self, now: float) -> None:
+        """One line in the log: where the job is, a minute (or more) after the last."""
+        frames, seconds = self.watched - self._told_at, now - self._told
+        thinking = f" ({self.imagined} of them thinking ahead)" if self.imagined else ""
+        LOG.info(
+            "Still at work after %d min%s %d frames played so far%s, %d in the last %s (%.0f "
+            "a second)",
+            (now - self._began) // 60,
+            f": {self._said}." if self._said else ".",
+            self.watched,
+            thinking,
+            frames,
+            "minute" if seconds < 2 * PROGRESS_S else f"{seconds / 60:.0f} minutes",
+            frames / seconds,
+        )
+        self._told, self._told_at = now, self.watched
 
 
 Work = Callable[[Watch, Say], object]
@@ -290,6 +326,7 @@ class LabWorker(QObject):
 
         def say(text: str) -> None:
             LOG.info("Lab: %s", text)
+            watch.said(text)
             job.line.emit(text)
 
         LOG.info("The lab starts")

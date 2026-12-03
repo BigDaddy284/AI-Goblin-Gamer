@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import functools
+import time
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from by_hand import ByHand, Clock
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from qt_wait import wait_until
 
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.ui.avi import AviWriter, read_avi
+from ai_goblin_gamer.ui.end_card import EndCard
 from ai_goblin_gamer.ui.lab_view import (
+    END_HOLD_S,
     NO_VIDEOS_FOLDER,
     NOT_RECORDED,
     RECORDING,
@@ -143,3 +147,122 @@ def test_a_video_that_fails_part_way_says_so_and_keeps_what_it_had(
     view.running.stopped.emit()
     worker.end()
     assert view.video_label.text().startswith(RECORDING_STOPPED)  # still says so
+
+
+# --- the video goes on through the end card (T-627) -------------------------------------------
+
+CARD = EndCard("finish the first level", 500, 0)
+
+
+def recording(lab: tuple[LabView, ByHand], folder: Path, hold: float) -> tuple[LabView, ByHand]:
+    view, worker = lab
+    view.set_videos_folder(folder)
+    view.record_box.setChecked(True)
+    view.end_hold_s = hold
+    return view, worker
+
+
+def ended_with_the_card(qapp: QApplication, view: LabView, worker: ByHand) -> int:
+    """The lab ends with the end card showing. The frames the video had by then."""
+    recorder = view.recorder
+    assert recorder is not None
+    wait_until(qapp, lambda: recorder.frames >= 2)
+    view.end_card.show_card(CARD)
+    assert view.running is not None
+    view.running.stopped.emit()
+    worker.end()
+    return recorder.frames
+
+
+def test_the_hold_is_three_seconds_on_one_precise_timer(lab: tuple[LabView, ByHand]) -> None:
+    view, _ = lab
+    assert view.end_hold_s == END_HOLD_S == 3.0
+    assert view.ending.isSingleShot()
+    assert view.ending.timerType() == Qt.TimerType.PreciseTimer  # a coarse one may be early
+    assert not view.ending.isActive()
+
+
+def test_with_the_end_card_the_video_goes_on_then_ends_by_itself(
+    qapp: QApplication, lab: tuple[LabView, ByHand], tmp_path: Path
+) -> None:
+    view, worker = recording(lab, tmp_path / "videos", 0.75)
+    assert view.start()
+    recorder = view.recorder
+    assert recorder is not None
+    (path,) = recorder.paths
+    at_end = ended_with_the_card(qapp, view, worker)
+    began = time.monotonic()
+    assert not view.busy
+    assert view.recorder is recorder  # still recording: the window with the end card
+    assert recorder.recording
+    assert view.ending.isActive()
+    assert view.ending.interval() == 750
+    assert view.video_label.text() == f"{RECORDING}{path}"
+    wait_until(qapp, lambda: view.recorder is None)
+    assert time.monotonic() - began >= 0.75
+    assert not recorder.recording
+    assert not view.ending.isActive()
+    assert view.video_label.text() == f"{VIDEO_SAVED}{path}"
+    video = read_avi(path)
+    assert len(video.frames) - at_end >= int(0.75 * video.fps) - 1  # pictures of that time
+    view.end_video()  # nothing recording now: nothing changes
+    assert view.video_label.text() == f"{VIDEO_SAVED}{path}"
+
+
+def test_no_hold_asked_for_ends_at_once_even_with_the_card(
+    qapp: QApplication, lab: tuple[LabView, ByHand], tmp_path: Path
+) -> None:
+    view, worker = recording(lab, tmp_path / "videos", 0)
+    assert view.start()
+    recorder = view.recorder
+    assert recorder is not None
+    ended_with_the_card(qapp, view, worker)
+    assert view.recorder is None
+    assert not view.ending.isActive()
+    assert len(read_avi(recorder.paths[0]).frames) >= 2
+
+
+def test_a_new_start_during_the_hold_ends_that_video_first(
+    qapp: QApplication, lab: tuple[LabView, ByHand], tmp_path: Path
+) -> None:
+    view, worker = recording(lab, tmp_path / "videos", 60)
+    assert view.start()
+    first = view.recorder
+    assert first is not None
+    at_end = ended_with_the_card(qapp, view, worker)
+    assert first.recording
+    assert view.ending.isActive()
+    assert view.start()
+    assert not first.recording  # ended, and whole
+    assert len(read_avi(first.paths[0]).frames) >= at_end
+    second = view.recorder
+    assert second is not None
+    assert second is not first
+    assert second.recording
+    assert second.paths != first.paths
+    assert not view.ending.isActive()  # the old hold is not left to end the new video
+    assert view.end_card.card is None
+    assert view.video_label.text() == f"{RECORDING}{second.paths[0]}"
+    assert view.running is not None
+    view.running.stopped.emit()  # no end card this time: ended at once
+    worker.end()
+    assert view.recorder is None
+    assert len(read_avi(second.paths[0]).frames) >= 1
+
+
+def test_ending_the_video_during_the_hold(
+    qapp: QApplication, lab: tuple[LabView, ByHand], tmp_path: Path
+) -> None:
+    view, worker = recording(lab, tmp_path / "videos", 60)
+    view.end_video()  # nothing recording: nothing happens
+    assert view.video_label.text() == ""
+    assert view.start()
+    recorder = view.recorder
+    assert recorder is not None
+    ended_with_the_card(qapp, view, worker)
+    view.end_video()  # as closing the window does
+    assert view.recorder is None
+    assert not recorder.recording
+    assert not view.ending.isActive()
+    assert view.video_label.text() == f"{VIDEO_SAVED}{recorder.paths[0]}"
+    assert len(read_avi(recorder.paths[0]).frames) >= 2

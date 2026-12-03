@@ -174,6 +174,7 @@ class MainWindow(QMainWindow):
             self.worker.stop()
             self.worker.wait(CLOSE_WAIT_S)
             self.game_view.paused = False
+        self.lab_view.end_video()  # a video still being recorded is finished, so it can be read
         if self.game_view.adapter is not None or self.game_view.waiting is not None:
             self.game_view.disconnect_emulator()
         self._close_store()

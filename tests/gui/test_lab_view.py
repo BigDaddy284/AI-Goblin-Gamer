@@ -181,11 +181,9 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     assert all(t and t.text().startswith(NOT_YET_TICKED) for t in at_start)  # none ticked yet
     assert view.status_label.text() == WORKING_TEXT
     wait_until(qapp, lambda: view.frames > 0, LONG)
-    assert window.game_view.paused  # the window leaves the emulator to the lab
-    assert not window.game_view.disconnect_button.isEnabled()
-    assert not window.attempt_view.start_button.isEnabled()
-    assert not window.runs_view.replay_button.isEnabled()
+    left_to_the_lab(window)
     wait_until(qapp, lambda: not view.busy, LONG)
+    pictured.at_finish = through_the_end_card(qapp, view)
 
     result = view.result
     assert result is not None
@@ -219,6 +217,14 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     nothing_held(window)
 
     reconnected(qapp, labs, tmp_path, result, before)
+
+
+def left_to_the_lab(window: MainWindow) -> None:
+    """While the lab plays, the window leaves the emulator to it."""
+    assert window.game_view.paused
+    assert not window.game_view.disconnect_button.isEnabled()
+    assert not window.attempt_view.start_button.isEnabled()
+    assert not window.runs_view.replay_button.isEnabled()
 
 
 def nothing_held(window: MainWindow) -> None:
@@ -383,6 +389,28 @@ class Pictured:
     card_at: tuple[int, int, int, int] = (0, 0, 0, 0)  # where in the window: x, y, width, height
     window: tuple[int, int] = (0, 0)
     taken: int = 0
+    at_finish: int = 0  # the video's frames when the lab finished (T-627)
+
+
+def through_the_end_card(qapp: QApplication, view: LabView) -> int:
+    """T-627: the lab has finished and the video goes on, through the end card, then ends by
+    itself. The frames it had when the lab finished."""
+    recorder = view.recorder
+    assert recorder is not None
+    assert recorder.recording
+    assert view.ending.isActive()
+    assert view.end_hold_s == END_HOLD_S
+    assert view.video_label.text().startswith(RECORDING)
+    at_finish = recorder.frames
+    wait_until(qapp, lambda: view.recorder is None, LONG)
+    assert not recorder.recording
+    return at_finish
+
+
+def card_place(window: MainWindow) -> tuple[int, int, int, int]:
+    card = window.lab_view.end_card
+    corner = card.mapTo(window, QPoint(0, 0))
+    return corner.x(), corner.y(), card.width(), card.height()
 
 
 def watch_pictures(monkeypatch: pytest.MonkeyPatch, window: MainWindow) -> Pictured:
@@ -400,8 +428,7 @@ def watch_pictures(monkeypatch: pytest.MonkeyPatch, window: MainWindow) -> Pictu
         seen.again = take(recorder)
         seen.busy, seen.status = view.busy, view.status_label.text()
         seen.card = view.end_card.card if view.end_card.isVisible() else None
-        corner = view.end_card.mapTo(window, QPoint(0, 0))
-        seen.card_at = (corner.x(), corner.y(), view.end_card.width(), view.end_card.height())
+        seen.card_at = card_place(window)
         seen.window = (window.width(), window.height())
         seen.taken += 1
         return seen.frame
@@ -411,7 +438,7 @@ def watch_pictures(monkeypatch: pytest.MonkeyPatch, window: MainWindow) -> Pictu
 
 
 def video_kept(window: MainWindow, game: PracticeAdapter, folder: Path, seen: Pictured) -> None:
-    """T-620b: the whole run as a video in the videos folder, ending with the end card held."""
+    """T-620b: the whole run as a video in the videos folder, going on through the end card."""
     view = window.lab_view
     videos = sorted((folder / VIDEOS).iterdir())
     assert [v.name for v in videos] == [video_name(game.game_id(), STARTED)]
@@ -419,11 +446,11 @@ def video_kept(window: MainWindow, game: PracticeAdapter, folder: Path, seen: Pi
     assert view.recorder is None
     video = read_avi(videos[0])
     assert len(video.frames) > 2 * 10  # many frames, at 10 a second, while the lab played
-    held = int(END_HOLD_S * video.fps)
-    assert len(set(video.frames[-held - 1 :])) == 1  # the end, held
-    assert len(set(video.frames)) > 2  # and the window changing before it
-    # The end is the window exactly as it was when the lab finished (T-626): the recorder's last
-    # picture, which the window taken again at that moment matched byte for byte.
+    # T-627: pictures of the end hold's time were taken after the lab finished, not one repeated.
+    assert len(video.frames) - seen.at_finish >= int(END_HOLD_S * video.fps) - 1
+    assert len(set(video.frames[: seen.at_finish])) > 2  # and the window changing before it
+    # The end is the window exactly as it was at the video's last picture (T-626), which the
+    # window taken again at that moment matched byte for byte: the lab finished, the end card up.
     assert seen.taken > 2
     assert video.frames[-1] == seen.frame
     assert seen.again == seen.frame
@@ -431,6 +458,9 @@ def video_kept(window: MainWindow, game: PracticeAdapter, folder: Path, seen: Pi
     assert seen.status == f"Finished: all {len(TITLES)} steps done."
     assert seen.card is not None
     assert seen.card == view.end_card.card
+    # T-627: by then the window had made room for the card: it is that size, the card there, now.
+    assert seen.window == (window.width(), window.height())
+    assert seen.card_at == card_place(window)
     last = QImage.fromData(video.frames[-1])  # Qt's own decoder
     assert (last.width(), last.height()) == (video.width, video.height)
     # The end card is in that frame, where it was in the window (fitted inside the video).
@@ -557,6 +587,27 @@ def test_stop_part_way_leaves_nothing_on_and_hands_nothing_over(
     frames = read_avi(video).frames
     assert len(frames) >= 1
     assert len(set(frames[-3:])) > 1 or len(frames) < 3  # nothing held after a stop
+
+
+def test_closing_the_window_while_the_lab_plays_finishes_the_video(
+    qapp: QApplication, labs: list[Lab], tmp_path: Path
+) -> None:
+    """T-627: a video is only readable once finished; closing the window finishes it."""
+    lab = Lab(tmp_path)
+    labs.append(lab)
+    window, view = lab.window, lab.window.lab_view
+    window.game_view.connect_emulator()
+    view.record_box.setChecked(True)
+    assert view.start()
+    recorder = view.recorder
+    assert recorder is not None
+    wait_until(qapp, lambda: view.frames > 200 and recorder.frames >= 2, LONG)
+    window.close()
+    assert view.recorder is None
+    assert not recorder.recording
+    (video,) = (tmp_path / VIDEOS).iterdir()
+    assert len(read_avi(video).frames) >= 2
+    assert view.video_label.text() == f"{VIDEO_SAVED}{video}"
 
 
 def test_without_a_folder_nothing_is_kept(qapp: QApplication, labs: list[Lab]) -> None:

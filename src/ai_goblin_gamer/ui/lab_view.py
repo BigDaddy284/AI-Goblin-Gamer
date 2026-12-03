@@ -89,7 +89,7 @@ RECORDING = "Recording a video to "
 VIDEO_SAVED = "Video saved: "
 NOT_RECORDED = "Couldn't record a video (the lab runs anyway): "
 RECORDING_STOPPED = "The video stopped recording: "
-END_HOLD_S = 3.0  # how long a video holds the end, after a finish
+END_HOLD_S = 3.0  # how long a video goes on after a finish, on the end card
 CARD_SECONDS = 4.0  # how long the newest card stays drawn on the screen
 CARD_STYLE = "background: #19193c; color: white; padding: 6px; border-radius: 6px;"
 
@@ -132,6 +132,12 @@ class LabView(QWidget):
         self._reason = "connect to the emulator first"
         self.videos_folder: Path | None = None  # where show-mode videos are kept, if anywhere
         self.recorder: ShowRecorder | None = None  # the video being recorded, while it is
+        self.end_hold_s = END_HOLD_S
+        # Ends a video that has gone on through the end card. Precise: never early.
+        self.ending = QTimer(self)
+        self.ending.setSingleShot(True)
+        self.ending.setTimerType(Qt.TimerType.PreciseTimer)
+        self.ending.timeout.connect(self.end_video)
         self.now: Callable[[], datetime] = datetime.now  # for a video's name
         self._build(screen)
         self.worker.busy_changed.connect(self._worker_busy)
@@ -317,11 +323,14 @@ class LabView(QWidget):
         kept = ", ".join(str(p) for p in recorder.paths) if recorder is not None else ""
         self.video_label.setText(f"{RECORDING_STOPPED}{why}. What was recorded: {kept}")
 
-    def _stop_recording(self, hold_s: float) -> None:
+    @Slot()
+    def end_video(self) -> None:
+        """End the video being recorded, if one is: now, with the window as it is."""
+        self.ending.stop()
         recorder, self.recorder = self.recorder, None
         if recorder is None:
             return
-        paths = recorder.stop(hold_s)
+        paths = recorder.stop()
         saved = ", ".join(str(p) for p in paths)
         if recorder.error is not None:
             self.video_label.setText(f"{RECORDING_STOPPED}{recorder.error}. Kept: {saved}")
@@ -360,6 +369,7 @@ class LabView(QWidget):
         adapter, settings = self.adapter, self.settings
         if adapter is None or self.worker.busy:
             return False
+        self.end_video()  # one still going on through the last run's end card
         self.busy = True
         self.result = None
         self.frames = 0
@@ -523,7 +533,12 @@ class LabView(QWidget):
         self.status_label.setText(status)
         self.stop_button.setEnabled(False)
         self._update_start()
-        self._stop_recording(END_HOLD_S if self.end_card.card is not None else 0.0)
+        if self.recorder is not None and self.end_card.card is not None and self.end_hold_s > 0:
+            # The video goes on through the end card: the window as the user sees it, making
+            # room for the card and then standing still, not one picture repeated.
+            self.ending.start(round(self.end_hold_s * 1000))
+        else:
+            self.end_video()
 
     def step_texts(self) -> tuple[str, ...]:
         return tuple(item.text() for i in range(self.steps.count()) if (item := self.steps.item(i)))

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QObject, Slot
+from PySide6.QtCore import QObject, QPoint, Slot
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
@@ -35,6 +37,7 @@ from ai_goblin_gamer.ui.avi import read_avi
 from ai_goblin_gamer.ui.charts import ESCAPE_TITLE, Chart, charts
 from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.end_card import EndCard, end_card
+from ai_goblin_gamer.ui.end_card_view import END_CARD_STYLE
 from ai_goblin_gamer.ui.lab_view import (
     END_HOLD_S,
     NO_VIDEOS_FOLDER,
@@ -52,7 +55,7 @@ from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, VIDEOS, MainWindow
 from ai_goblin_gamer.ui.run_strip import StageState, Strip
 from ai_goblin_gamer.ui.run_strip_view import NO_RUN
 from ai_goblin_gamer.ui.session_view import RuleLine, summary
-from ai_goblin_gamer.ui.show_recorder import fitted, video_name
+from ai_goblin_gamer.ui.show_recorder import ShowRecorder, video_name
 from ai_goblin_gamer.ui.vision import Vision, readouts
 from ai_goblin_gamer.understanding import ESCAPES, Finding, Notebook
 from practice_adapter import PracticeAdapter
@@ -160,11 +163,12 @@ def labs() -> Iterator[list[Lab]]:
 
 
 def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
-    qapp: QApplication, labs: list[Lab], tmp_path: Path
+    qapp: QApplication, labs: list[Lab], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = Lab(tmp_path)
     labs.append(first)
     window, game, view = first.window, first.game, first.window.lab_view
+    pictured = watch_pictures(monkeypatch, window)
     assert view.ready_label.text() == NOT_YET + NEED_CONNECTION
     window.game_view.connect_emulator()
     assert window.notebook is None  # nothing kept yet for this game
@@ -202,7 +206,9 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     thought_shown(window)
     strip_shown(view, seen, result)
     card_shown(view, result)
-    video_kept(window, game, tmp_path)
+    video_kept(window, game, tmp_path, pictured)
+    later(qapp)  # T-626: whatever the window does afterwards, the video's end is what it was
+    video_kept(window, game, tmp_path, pictured)
     handed_over(window, result)
     kept(window, result)
     left_clean(window, game)
@@ -210,12 +216,25 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     assert result.notebook is not None
     before = {f.subject: f for f in result.notebook}
     window.game_view.disconnect_emulator()
+    nothing_held(window)
+
+    reconnected(qapp, labs, tmp_path, result, before)
+
+
+def nothing_held(window: MainWindow) -> None:
+    """Once disconnected the window holds nothing of the game's."""
     assert window.notebook is None
     assert window.store is None
     assert window.cheats == ()
     assert window.engine is None
 
-    reconnected(qapp, labs, tmp_path, result, before)
+
+def later(qapp: QApplication, seconds: float = 0.5) -> None:
+    """Let the window handle whatever is waiting (at its smallest it grows for the end card)."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.005)
 
 
 def session_and_console(view: LabView, seen: Seen, result: Demonstration) -> None:
@@ -351,7 +370,47 @@ def rgb(image: QImage, x: int, y: int) -> tuple[int, int, int]:
     return colour.red(), colour.green(), colour.blue()
 
 
-def video_kept(window: MainWindow, game: PracticeAdapter, folder: Path) -> None:
+@dataclass
+class Pictured:
+    """The recorder's latest picture, and the window as it was at that same moment (T-626)."""
+
+    frame: bytes = field(default=b"", repr=False)  # the picture the recorder took
+    # The window taken again there and then, made into a frame the same way.
+    again: bytes = field(default=b"", repr=False)
+    busy: bool = True
+    status: str = ""
+    card: EndCard | None = None  # the end card showing
+    card_at: tuple[int, int, int, int] = (0, 0, 0, 0)  # where in the window: x, y, width, height
+    window: tuple[int, int] = (0, 0)
+    taken: int = 0
+
+
+def watch_pictures(monkeypatch: pytest.MonkeyPatch, window: MainWindow) -> Pictured:
+    """Note the lab's state each time a recorder takes a picture of the window.
+
+    The window goes on changing after the lab finishes (at its smallest size it grows for the end
+    card), so a picture of it taken later is not what the video's last frame has to match.
+    """
+    seen = Pictured()
+    take = ShowRecorder._grab
+
+    def grab(recorder: ShowRecorder) -> bytes:
+        view = window.lab_view
+        seen.frame = take(recorder)
+        seen.again = take(recorder)
+        seen.busy, seen.status = view.busy, view.status_label.text()
+        seen.card = view.end_card.card if view.end_card.isVisible() else None
+        corner = view.end_card.mapTo(window, QPoint(0, 0))
+        seen.card_at = (corner.x(), corner.y(), view.end_card.width(), view.end_card.height())
+        seen.window = (window.width(), window.height())
+        seen.taken += 1
+        return seen.frame
+
+    monkeypatch.setattr(ShowRecorder, "_grab", grab)
+    return seen
+
+
+def video_kept(window: MainWindow, game: PracticeAdapter, folder: Path, seen: Pictured) -> None:
     """T-620b: the whole run as a video in the videos folder, ending with the end card held."""
     view = window.lab_view
     videos = sorted((folder / VIDEOS).iterdir())
@@ -363,17 +422,32 @@ def video_kept(window: MainWindow, game: PracticeAdapter, folder: Path) -> None:
     held = int(END_HOLD_S * video.fps)
     assert len(set(video.frames[-held - 1 :])) == 1  # the end, held
     assert len(set(video.frames)) > 2  # and the window changing before it
+    # The end is the window exactly as it was when the lab finished (T-626): the recorder's last
+    # picture, which the window taken again at that moment matched byte for byte.
+    assert seen.taken > 2
+    assert video.frames[-1] == seen.frame
+    assert seen.again == seen.frame
+    assert not seen.busy
+    assert seen.status == f"Finished: all {len(TITLES)} steps done."
+    assert seen.card is not None
+    assert seen.card == view.end_card.card
     last = QImage.fromData(video.frames[-1])  # Qt's own decoder
-    now = fitted(window.grab().toImage(), video.width, video.height)
-    assert (last.width(), last.height()) == (now.width(), now.height())
-    step = 40
-    points = [(x, y) for x in range(5, now.width(), step) for y in range(5, now.height(), step)]
-    off = [
-        (x, y)
-        for x, y in points
-        if max(abs(a - b) for a, b in zip(rgb(last, x, y), rgb(now, x, y), strict=True)) > 60
-    ]
-    assert len(off) < len(points) // 20  # the window as it was at the end, end card and all
+    assert (last.width(), last.height()) == (video.width, video.height)
+    # The end card is in that frame, where it was in the window (fitted inside the video).
+    wide, high = seen.window
+    scale = min(video.width / wide, video.height / high)
+    left, top = (video.width - wide * scale) / 2, (video.height - high * scale) / 2
+    x, y, width, height = seen.card_at
+    assert width > wide // 2
+    assert height > 30
+    found = re.search(r"background: (#[0-9a-f]{6})", END_CARD_STYLE)
+    assert found is not None
+    card_colour = QColor(found.group(1))
+    wanted = (card_colour.red(), card_colour.green(), card_colour.blue())
+    for across in (x + 12, x + width - 12):  # inside its border, clear of its centred words
+        point = (round(left + across * scale), round(top + (y + height / 2) * scale))
+        got = rgb(last, *point)
+        assert max(abs(a - b) for a, b in zip(got, wanted, strict=True)) <= 30, (point, got)
 
 
 def reconnected(

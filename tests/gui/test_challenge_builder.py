@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontMetrics, QStandardItemModel
+from PySide6.QtGui import QStandardItemModel
 from PySide6.QtWidgets import QApplication, QCheckBox, QGridLayout, QLabel
 
 from ai_goblin_gamer.challenges import BUTTON, Better, Challenge, Finish, Rule, RuleKind, Way
@@ -134,9 +134,9 @@ def test_no_cheats_is_always_on(builder: ChallengeBuilder) -> None:
     assert label.text() == NO_CHEATS_TEXT == LOCKED
     assert label.wordWrap()
     assert label.isVisible()
-    # Every character can be drawn here (the label's font, or one Qt falls back to).
-    drawn = QFontMetrics(label.font())
-    assert all(drawn.inFontUcs4(ord(c)) for c in label.text())
+    # Plain letters only, which every font draws: no padlock (CI's Windows fonts can't draw it,
+    # and there Qt's font check says no to every character, so it can't be asked).
+    assert label.text().isascii()
     # Where the check box was: under the last rule's rows, across both columns.
     form = builder.form.layout()
     assert form is not None

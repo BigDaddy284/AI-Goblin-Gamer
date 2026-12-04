@@ -17,9 +17,18 @@ from PySide6.QtWidgets import QApplication, QLabel, QListWidget
 from qt_wait import WAIT_S, wait_until
 from scroller_game import gated
 
+from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.challenges import load_counted_runs
 from ai_goblin_gamer.cheats import load_cheats
-from ai_goblin_gamer.core import GameId, InvalidValueError
+from ai_goblin_gamer.core import (
+    Button,
+    Capabilities,
+    Capability,
+    Frame,
+    GameId,
+    InvalidValueError,
+    MemoryRegion,
+)
 from ai_goblin_gamer.player.demonstration import (
     CHALLENGE,
     CHEATS_OFF,
@@ -46,6 +55,7 @@ from ai_goblin_gamer.ui.lab_view import (
     END_HOLD_S,
     MET_COLOUR,
     NO_VIDEOS_FOLDER,
+    NOT_PLAYED,
     NOT_PLAYED_YET,
     NOT_YET_TICKED,
     PLAYED,
@@ -824,6 +834,7 @@ NOT_PLAYED_YET_TEXT = (
 BEING_PLAYED_TEXT = "Being played now, with no cheats."
 PLAYED_TEXT = "Played. The verdict is in the steps."
 STOPPED_WHILE_PLAYED_TEXT = "Stopped while it was being played: there is no verdict."
+NOT_PLAYED_TEXT = "Not played: the lab stopped before the challenge. The steps say why."
 
 
 def by_hand(qapp: QApplication) -> tuple[LabView, ByHand]:
@@ -888,21 +899,22 @@ def test_the_rules_panel_says_whether_the_challenge_is_being_played(qapp: QAppli
         assert rules_phase(finished) == want
     worker.end()
     view.running.finished.emit(Demonstration(()))  # type: ignore[union-attr]
-    assert phase(view) == PLAYED_TEXT
+    assert phase(view) == NOT_PLAYED_TEXT  # T-703b: a result with no step 5 was not played
     assert view.start()  # a new start says it again from the beginning
     assert phase(view) == NOT_PLAYED_YET_TEXT
 
 
 @pytest.mark.parametrize("finished", [0, 2, 4])
 def test_after_a_finish_the_challenge_has_been_played(qapp: QApplication, finished: int) -> None:
-    """T1 (AC 1): a job that finished says "played", however many steps it said."""
+    """T1 (AC 1): a job that finished goes by its result, however many steps it said. T-703b:
+    a result with fewer than five steps never played the challenge."""
     view, worker = by_hand(qapp)
     assert view.start()
     finish_steps(view, finished)
     done = DemoStep(1, TITLES[0], StepOutcome.DONE, ())
     worker.end()
     view.running.finished.emit(Demonstration((done,)))  # type: ignore[union-attr]
-    assert phase(view) == PLAYED_TEXT
+    assert phase(view) == NOT_PLAYED_TEXT
 
 
 @pytest.mark.parametrize(
@@ -988,3 +1000,254 @@ def test_the_key_says_what_the_marks_mean(qapp: QApplication) -> None:
     order = [panel.itemAt(i).widget() for i in range(panel.count())]  # type: ignore[union-attr]
     assert order == [view.rules_title, view.rules_phase, view.rules, view.rules_key]
     assert isinstance(order[2], QListWidget)  # the key is under the list
+
+
+# --- T-703b: "played" only when the challenge was played -------------------------------------
+
+
+def outcomes_said(view: LabView, outcomes: list[StepOutcome]) -> list[str]:
+    """The job says one step per outcome, as the demonstration does, and gives the phase
+    label after each. Steps after a step that wasn't done are skipped with a reason line."""
+    job = view.running
+    assert job is not None
+    shown = []
+    for outcome in outcomes:
+        n = view.steps.count() + 1
+        why = ("step 2 wasn't done",) if outcome is StepOutcome.SKIPPED else ()
+        job.line.emit(DemoStep(n, TITLES[n - 1], outcome, why).text())
+        shown.append(phase(view))
+    return shown
+
+
+# What the still game of the demonstration tests says: step 2 not done, the rest skipped.
+STUCK_AT_2 = [StepOutcome.DONE, StepOutcome.NOT_DONE] + [StepOutcome.SKIPPED] * 5
+
+
+def stuck_result() -> Demonstration:
+    return Demonstration(
+        tuple(DemoStep(n, TITLES[n - 1], outcome, ()) for n, outcome in enumerate(STUCK_AT_2, 1))
+    )
+
+
+def test_the_not_played_text_is_the_planned_one() -> None:
+    assert NOT_PLAYED == NOT_PLAYED_TEXT
+    assert NOT_PLAYED not in {NOT_PLAYED_YET, BEING_PLAYED, PLAYED, STOPPED_WHILE_PLAYED}
+
+
+@pytest.mark.parametrize("ended", [False, True])
+@pytest.mark.parametrize("finished", [0, 3, 4, 5, 7])
+def test_rules_phase_says_not_played_when_step_5_was_skipped(finished: int, ended: bool) -> None:
+    """T1 (AC 1): with ``skipped`` NOT_PLAYED from 4 steps finished, ended or not; T-703's
+    texts below 4 and whenever ``skipped`` is False."""
+    if finished < 4:
+        before = NOT_PLAYED_YET_TEXT
+    elif finished == 4:
+        before = STOPPED_WHILE_PLAYED_TEXT if ended else BEING_PLAYED_TEXT
+    else:
+        before = PLAYED_TEXT
+    assert rules_phase(finished, ended=ended) == before  # T-703, unchanged
+    assert rules_phase(finished, ended=ended, skipped=False) == before
+    want = NOT_PLAYED_TEXT if finished >= 4 else NOT_PLAYED_YET_TEXT
+    assert rules_phase(finished, ended=ended, skipped=True) == want
+
+
+def test_rules_phase_refuses_a_count_that_isnt_one_when_skipped() -> None:
+    for wrong in (-1, 1.5, "4", True, None):
+        with pytest.raises(InvalidValueError):
+            rules_phase(wrong, skipped=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("ending", ["finished", "finished without a result", "stopped", "failed"])
+@pytest.mark.parametrize("said", [5, 6, 7])
+def test_a_skipped_step_5_says_not_played_from_that_text_on(
+    qapp: QApplication, ending: str, said: int
+) -> None:
+    """T2 (AC 2): the texts one by one with step 5 skipped: the label after each, then after
+    a finish, a stop or a failure with 5, 6 or 7 said."""
+    view, worker = by_hand(qapp)
+    assert view.start()
+    shown = outcomes_said(view, STUCK_AT_2[:said])
+    assert (
+        shown
+        == [
+            NOT_PLAYED_YET_TEXT,
+            NOT_PLAYED_YET_TEXT,
+            NOT_PLAYED_YET_TEXT,
+            BEING_PLAYED_TEXT,  # 4 said: step 5 may still be played; it hasn't been said yet
+            NOT_PLAYED_TEXT,  # step 5 said as skipped
+            NOT_PLAYED_TEXT,
+            NOT_PLAYED_TEXT,
+        ][:said]
+    )
+    job = view.running
+    assert job is not None
+    if ending == "finished":
+        worker.end()
+        job.finished.emit(stuck_result())
+    elif ending == "finished without a result":
+        worker.end()
+        job.finished.emit(None)
+    elif ending == "stopped":
+        view.stop()
+        assert phase(view) == NOT_PLAYED_TEXT  # stopping changes nothing yet
+        worker.end()
+        job.stopped.emit()
+    else:
+        worker.end()
+        job.failed.emit("GoblinError: the link was lost")
+    assert phase(view) == NOT_PLAYED_TEXT
+
+
+@pytest.mark.parametrize("fifth", [StepOutcome.DONE, StepOutcome.NOT_DONE])
+def test_a_step_5_that_was_played_still_says_played(qapp: QApplication, fifth: StepOutcome) -> None:
+    """T2 (AC 1, 2): step 4 skipped but step 5 played, done or not, is played; only step 5's
+    own first line counts, not the word "skipped" in a line under it."""
+    view, worker = by_hand(qapp)
+    assert view.start()
+    job = view.running
+    assert job is not None
+    outcomes = [StepOutcome.DONE] * 3 + [StepOutcome.SKIPPED]
+    assert outcomes_said(view, outcomes) == [NOT_PLAYED_YET_TEXT] * 3 + [BEING_PLAYED_TEXT]
+    job.line.emit(DemoStep(5, TITLES[4], fifth, ("a try was skipped",)).text())
+    assert phase(view) == PLAYED_TEXT
+    assert outcomes_said(view, [StepOutcome.DONE] * 2) == [PLAYED_TEXT] * 2
+    worker.end()
+    job.stopped.emit()
+    assert phase(view) == PLAYED_TEXT
+
+
+@pytest.mark.parametrize("fifth", list(StepOutcome))
+def test_a_finish_goes_by_the_results_own_fifth_step(
+    qapp: QApplication, fifth: StepOutcome
+) -> None:
+    """T3 (AC 3), by hand: the result's own step 5 decides at the finish, whatever was said."""
+    for said_fifth in (StepOutcome.DONE, StepOutcome.SKIPPED):
+        view, worker = by_hand(qapp)
+        assert view.start()
+        outcomes_said(view, [StepOutcome.DONE] * 4 + [said_fifth])
+        result = Demonstration(
+            tuple(
+                DemoStep(n, TITLES[n - 1], fifth if n == 5 else StepOutcome.DONE, ())
+                for n in range(1, len(TITLES) + 1)
+            )
+        )
+        worker.end()
+        view.running.finished.emit(result)  # type: ignore[union-attr]
+        want = NOT_PLAYED_TEXT if fifth is StepOutcome.SKIPPED else PLAYED_TEXT
+        assert phase(view) == want, (fifth, said_fifth)
+
+
+class Still(EmulatorAdapter):
+    """The still game of the demonstration tests: nothing ever happens, there is nothing to
+    name, so step 2 is not done and step 5 is skipped."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.frame = 0
+        self.states: dict[str, int] = {}
+        self.made = 0
+
+    def _do_connect(self) -> Capabilities:
+        return Capabilities(frozenset(Capability), (MemoryRegion("RAM", 16, True),), (Button("A"),))
+
+    def _do_disconnect(self) -> None:
+        pass
+
+    def _do_game_id(self) -> GameId:
+        return GameId("TEST", "crc32", "703b0000")
+
+    def _do_current_frame(self) -> Frame:
+        return Frame(self.frame)
+
+    def _do_advance_frames(self, count: int) -> None:
+        self.frame += count
+
+    def _do_set_speed(self, percent: int) -> None:
+        pass
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        return bytes(length)
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        pass
+
+    def _do_screen(self) -> ScreenImage:
+        return ScreenImage(1, 1, bytes(3))
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        pass
+
+    def _do_save_state(self) -> StateHandle:
+        self.made += 1
+        handle = StateHandle(f"s{self.made}")
+        self.states[handle.id] = self.frame
+        return handle
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        self.frame = self.states[handle.id]
+
+    def _do_release_state(self, handle: StateHandle) -> None:
+        del self.states[handle.id]
+
+    def _do_power_on(self) -> None:
+        self.frame = 0
+
+
+def run_on(
+    qapp: QApplication, game: EmulatorAdapter, settings: DemoSettings | None = SHORT
+) -> LabView:
+    """The demonstration on ``game``, through the real worker, to its end."""
+    view = LabView(LabWorker(), settings=settings, clock=Clock())
+    game.connect()
+    view.set_ready(game)
+    assert view.start()
+    wait_until(qapp, lambda: not view.busy, LONG)
+    return view
+
+
+def test_the_still_game_through_the_worker_ends_not_played(qapp: QApplication) -> None:
+    """T3 (AC 3): step 2 not done, step 5 skipped: the label at the end says not played."""
+    view = run_on(qapp, Still())
+    result = view.result
+    assert result is not None
+    assert [s.outcome for s in result.steps] == STUCK_AT_2
+    assert view.step_texts() == tuple(s.text() for s in result.steps)  # all seven said
+    assert phase(view) == NOT_PLAYED_TEXT
+
+
+def test_the_practice_game_through_the_worker_ends_played(qapp: QApplication) -> None:
+    """T3 (AC 3): step 5 played, done or not: the label at the end says played."""
+    view = run_on(qapp, PracticeAdapter(13), settings=None)  # its own settings: it gets there
+    result = view.result
+    assert result is not None
+    assert len(result.steps) == len(TITLES)
+    assert result.steps[4].outcome is not StepOutcome.SKIPPED
+    assert phase(view) == PLAYED_TEXT
+
+
+@pytest.mark.parametrize("ending", ["finished", "stopped", "failed"])
+def test_the_next_job_starts_again_after_a_skipped_one(qapp: QApplication, ending: str) -> None:
+    """T4 (AC 4): after a job that skipped step 5, the next starts with the first text and
+    goes by its own steps."""
+    view, worker = by_hand(qapp)
+    assert view.start()
+    outcomes_said(view, STUCK_AT_2)
+    job = view.running
+    assert job is not None
+    worker.end()
+    if ending == "finished":
+        job.finished.emit(stuck_result())
+    elif ending == "stopped":
+        job.stopped.emit()
+    else:
+        job.failed.emit("GoblinError: the link was lost")
+    assert phase(view) == NOT_PLAYED_TEXT
+    assert view.start()
+    assert phase(view) == NOT_PLAYED_YET_TEXT  # the first text again
+    assert (
+        outcomes_said(view, [StepOutcome.DONE] * 7)
+        == [NOT_PLAYED_YET_TEXT] * 3 + [BEING_PLAYED_TEXT] + [PLAYED_TEXT] * 3
+    )
+    worker.end()
+    view.running.stopped.emit()  # type: ignore[union-attr]
+    assert phase(view) == PLAYED_TEXT

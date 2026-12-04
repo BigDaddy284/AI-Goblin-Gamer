@@ -94,7 +94,10 @@ NOT_PLAYED_YET = (
 BEING_PLAYED = "Being played now, with no cheats."
 PLAYED = "Played. The verdict is in the steps."
 STOPPED_WHILE_PLAYED = "Stopped while it was being played: there is no verdict."
+# Step 5, the counted run, was skipped: the lab stopped before it (T-703b).
+NOT_PLAYED = "Not played: the lab stopped before the challenge. The steps say why."
 PLAYING_AFTER = 4  # steps finished when step 5, the counted run, is under way
+CHALLENGE_STEP = PLAYING_AFTER + 1  # the step that plays the counted run
 CLOCK_MS = 1000
 RECORD = "Record a video"
 NO_VIDEOS_FOLDER = "There is no folder to keep videos in."
@@ -107,16 +110,19 @@ CARD_SECONDS = 4.0  # how long the newest card stays drawn on the screen
 CARD_STYLE = "background: #19193c; color: white; padding: 6px; border-radius: 6px;"
 
 
-def rules_phase(finished: int, *, ended: bool = False) -> str:
+def rules_phase(finished: int, *, ended: bool = False, skipped: bool = False) -> str:
     """Whether the challenge is being played, once ``finished`` steps are done.
 
-    ``ended``: the job was stopped or failed with that many steps done. (A job that finished
-    has been played whatever the count: ``PLAYED``.)
+    ``ended``: the job was stopped or failed with that many steps done. ``skipped``: step 5,
+    the counted run, was skipped, so it was never played: ``NOT_PLAYED`` from there on. (A job
+    that finished goes by its result instead.)
     """
     if isinstance(finished, bool) or not isinstance(finished, int) or finished < 0:
         raise InvalidValueError(f"finished must be a whole number >= 0, got {finished!r}")
     if finished < PLAYING_AFTER:
         return NOT_PLAYED_YET
+    if skipped:
+        return NOT_PLAYED
     if finished == PLAYING_AFTER:
         return STOPPED_WHILE_PLAYED if ended else BEING_PLAYED
     return PLAYED
@@ -171,6 +177,7 @@ class LabView(QWidget):
         self.busy = False  # this view's demonstration is running
         self.running: LabJob | None = None
         self.stopping = False  # Stop was pressed and the job hasn't ended yet
+        self.skipped = False  # this job said step 5, the counted run, as skipped (T-703b)
         self._reason = "connect to the emulator first"
         self.videos_folder: Path | None = None  # where show-mode videos are kept, if anywhere
         self.recorder: ShowRecorder | None = None  # the video being recorded, while it is
@@ -443,6 +450,7 @@ class LabView(QWidget):
         self.end_video()  # one still going on through the last run's end card
         self.busy = True
         self.stopping = False
+        self.skipped = False
         self.result = None
         self.frames = 0
         self.vision = None
@@ -563,7 +571,11 @@ class LabView(QWidget):
         self.steps.addItem(item)
         self.steps.scrollToItem(item)
         done = self.steps.count()
-        self.rules_phase.setText(rules_phase(done))
+        if done == CHALLENGE_STEP and text.split("\n", 1)[0].endswith(
+            f": {StepOutcome.SKIPPED.value}"
+        ):
+            self.skipped = True
+        self.rules_phase.setText(rules_phase(done, skipped=self.skipped))
         if done < len(TITLES):
             self.step_label.setText(step_label(done))
 
@@ -606,22 +618,29 @@ class LabView(QWidget):
             )
             if card is not None:
                 self.end_card.show_card(card)
-            self._done(summary(result), PLAYED)
+            # From the result itself: not played if it ended before step 5 or skipped it.
+            steps = result.steps
+            skipped = (
+                len(steps) < CHALLENGE_STEP
+                or steps[CHALLENGE_STEP - 1].outcome is StepOutcome.SKIPPED
+            )
+            self._done(summary(result), NOT_PLAYED if skipped else PLAYED)
             if self.on_result is not None:
                 self.on_result(result)
         else:
             self.step_label.setText("Finished.")
-            self._done("Finished.", PLAYED)
+            self._done("Finished.", NOT_PLAYED if self.skipped else PLAYED)
 
     @Slot()
     def _on_stopped(self) -> None:
         self.step_label.setText(stopped_label(self.steps.count()))
-        self._done(STOPPED_TEXT, rules_phase(self.steps.count(), ended=True))
+        self._done(STOPPED_TEXT, rules_phase(self.steps.count(), ended=True, skipped=self.skipped))
 
     @Slot(str)
     def _on_failed(self, error: str) -> None:
         self.step_label.setText(stopped_label(self.steps.count(), error=True))
-        self._done(f"The lab couldn't go on: {error}", rules_phase(self.steps.count(), ended=True))
+        phase = rules_phase(self.steps.count(), ended=True, skipped=self.skipped)
+        self._done(f"The lab couldn't go on: {error}", phase)
 
     def _colour(self, result: Demonstration) -> None:
         for step in result.steps:

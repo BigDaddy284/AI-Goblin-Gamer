@@ -176,7 +176,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-633 | The log says each minute where the lab is (the step, frames played, the pace), so a long step is never silent (the user's run of 0.1.0rc5: 68 minutes of step 2 without a line) | 6 | Done | 113bd5d | 2675 passed; CI green |
 | T-634 | Version 0.1.0rc6: the build with T-629a to T-633, from main, for the user's next run on the NES game | 6 | Done | 9943529 | 2675 passed; CI green |
 | T-635 | Version 0.1.0rc7: the build with T-630a to T-630c on top of 0.1.0rc6 (which the user did not run), from main, for the user's next run on the NES game | 6 | Done | f939f14 | 2779 passed; CI green |
-| T-636 | The user's run of 0.1.0rc7 read (`app.log`, 22 minutes, and the notebook file), the user's remarks taken, and the improvements listed as E-7; the way of working changed to planner, build thread and check thread (CLAUDE.md §1a) | 6 | Done (CI pending) | – | – |
+| T-636 | The user's run of 0.1.0rc7 read (`app.log`, 22 minutes, and the notebook file), the user's remarks taken, and the improvements listed as E-7; the way of working changed to planner, build thread and check thread (CLAUDE.md §1a) | 6 | Done | 6451738 | documents only; CI green |
 | T-701 | The game's memory panel shows its numbers on the user's PC (0.1.0rc7: every cell showed only dots) | 7 | Planned | – | – |
 | T-702 | The lab says what it is doing inside a long step, in the window and in the minute line of the log | 7 | To plan | – | – |
 | T-703 | The rules panel says when no challenge is being played yet, explains its marks, and shows "No cheats" as a locked rule, not a tick box that can't be unticked | 7 | To plan | – | – |

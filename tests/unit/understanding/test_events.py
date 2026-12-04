@@ -307,3 +307,19 @@ def test_t3_a_value_changing_twice_counts_once() -> None:
     assert kind.signature != BIG_CHANGE
     assert len(kind.occurrences[0].changes) == 25
     assert kind.occurrences[0].values == 24
+
+
+def test_t3_a_big_change_counts_its_values_and_its_changes_apart() -> None:
+    """T3 (AC 3): 25 values, one of them changing twice in the window: 26 changes. The line
+    says 25 values; the details hold 25 values and a count of 26 changes."""
+    columns = together(range(24), (100,))
+    columns[24] = lambda i: sum(1 for f in (100, 101) if f <= i)
+    recording = wide(columns)
+    (kind,) = find_events(recording, find_candidates(recording, "RAM"))
+    assert kind.signature == BIG_CHANGE
+    (evidence,) = kind.to_finding().evidence
+    assert evidence.summary == "at frame 100: 25 values changed at once"
+    assert evidence.details["values"] == 25
+    assert evidence.details["count"] == 26
+    assert len(evidence.details["changes"]) == 24
+    assert evidence.frames == (Frame(100), Frame(101))

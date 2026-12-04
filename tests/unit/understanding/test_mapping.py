@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import logging
 from pathlib import Path
 
 import pytest
@@ -25,13 +26,20 @@ from ai_goblin_gamer.understanding import (
     MOST_KINDS,
     MOST_RELATIONSHIP_FINDINGS,
     SEARCH_LIMITS,
+    Change,
     Confidence,
+    EventKind,
     MappingReport,
     MappingSettings,
     Notebook,
+    Occurrence,
+    RelationKind,
+    Relationship,
     lab_inputs,
     map_game,
 )
+from ai_goblin_gamer.understanding import mapping as mapping_module
+from ai_goblin_gamer.understanding.relationships import Support
 from practice_adapter import PracticeAdapter
 
 QUICK = MappingSettings(probe_frames=60, play_frames=300, plays=2, control_frames=15)
@@ -359,3 +367,93 @@ def test_t9_everything_recorded_is_as_on_main(case: str) -> None:
     assert report.compared == report.kinds < MOST_KINDS
     assert len(report.events) <= MOST_EVENT_FINDINGS
     assert len(report.relationships) <= MOST_RELATIONSHIP_FINDINGS
+
+
+# --- T-711: the bounds on what is written, from a report made by hand ------------------------
+
+
+def hand_kind(n: int, times: int) -> EventKind:
+    subject = f"RAM 0x{n:04X}"
+    return EventKind(
+        ((subject, "goes up"),),
+        tuple(Occurrence((Change(subject, Frame(10 * k + 1), 0, 1),)) for k in range(times)),
+    )
+
+
+def hand_relationship(n: int, times: int) -> Relationship:
+    supports = tuple(
+        Support((Frame(10 * k + 1),), f"seen at {10 * k + 1}", delay=3) for k in range(times)
+    )
+    return Relationship(
+        RelationKind.FOLLOWS,
+        ((f"RAM 0x{n:04X}", "goes up"),),
+        ((f"RAM 0x{n + 1:04X}", "goes down"),),
+        None,
+        None,
+        None,
+        supports,
+    )
+
+
+def hand_report() -> MappingReport:
+    """250 kinds of event, most often seen first as find_events gives them (seen 251 down to 2
+    times), and 260 relationships whose supports go 2, 3, ..., 7, 2, 3, ... in the order they
+    were found, so the ones seen most often are spread through it."""
+    events = tuple(hand_kind(n, 251 - n) for n in range(250))
+    relationships = tuple(hand_relationship(n, 2 + n % 6) for n in range(260))
+    return MappingReport(
+        ("RAM",), (), 660, False, (), events, relationships, (), kinds=250, compared=40
+    )
+
+
+def test_t2_the_200_kinds_of_event_seen_most_often_are_written() -> None:
+    """T2 (AC 2): of 250 kinds of event, the 200 seen most often; the limits finding says so
+    with its numbers."""
+    report = hand_report()
+    findings = mapping_module._findings(report, QUICK)
+    events = [f.subject for f in findings if f.subject.startswith("event: ")]
+    assert events == [k.subject for k in report.events[:200]]
+    assert "event: RAM 0x00C7 goes up" in events  # seen 52 times
+    assert "event: RAM 0x00C8 goes up" not in events  # seen 51 times
+    (limits,) = [f for f in findings if f.subject == SEARCH_LIMITS]
+    summary = (
+        "compared the 40 kinds of event seen most often of 250; recorded the 200 kinds of event "
+        "seen most often of 250; recorded the 200 relationships seen most often of 260"
+    )
+    assert limits.evidence[0].summary == summary
+    assert limits.claim.endswith(summary)
+    assert limits.evidence[0].details["event_kinds"] == 250
+    assert limits.evidence[0].details["event_findings"] == 200
+    assert limits.evidence[0].details["relationships"] == 260
+    assert limits.evidence[0].details["relationship_findings"] == 200
+
+
+def test_t2_the_200_relationships_seen_most_often_are_written_in_their_order() -> None:
+    """T2 (AC 2): of 260 relationships, the 200 with the most supporting moments (ties: the
+    subject), in the order they were found."""
+    report = hand_report()
+    findings = mapping_module._findings(report, QUICK)
+    written = [f.subject for f in findings if f.subject.startswith("relationship: ")]
+    # Supports 2 + n % 6: 44 have 2 (n % 6 == 0), 44 have 3, 43 each have 4 to 7. The 172 with
+    # 4 to 7 are all kept, and 28 of the 44 with 3, those first by subject.
+    threes = sorted(r.subject for r in report.relationships if len(r.supports) == 3)
+    kept = {r.subject for r in report.relationships if len(r.supports) >= 4} | set(threes[:28])
+    assert len(kept) == 200
+    assert written == [r.subject for r in report.relationships if r.subject in kept]
+    assert all(len(r.supports) >= 3 for r in report.relationships if r.subject in written)
+
+
+def test_t2_the_limits_of_the_search_are_said_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    """Step 6: one log line, the same as the limits finding's evidence line."""
+    with caplog.at_level(logging.INFO, logger="ai_goblin_gamer.understanding.mapping"):
+        findings = mapping_module._findings(hand_report(), QUICK)
+    (limits,) = [f for f in findings if f.subject == SEARCH_LIMITS]
+    said = [r.getMessage() for r in caplog.records if r.name.endswith("understanding.mapping")]
+    assert said == [limits.evidence[0].summary]
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="ai_goblin_gamer.understanding.mapping"):
+        report = dataclasses.replace(
+            hand_report(), events=(), relationships=(), kinds=10, compared=10
+        )
+        mapping_module._findings(report, QUICK)
+    assert not [r for r in caplog.records if r.name.endswith("understanding.mapping")]

@@ -451,6 +451,29 @@ def test_t6_with_41_kinds_the_one_seen_least_often_is_left_out() -> None:
     assert most_seen(observations) == sorted(k.signature for k in kinds[:40])
 
 
+def test_t6_the_kind_left_out_is_the_one_seen_least_often_not_the_last() -> None:
+    """T6 (AC 6): the kind seen least often is first in the signature's order (RAM 0x0000), so
+    leaving out the last kind in that order, or counting each kind once, would keep it and
+    find its relationship."""
+    recording = build({}, frames=15000)
+    rare = "RAM 0x0000"
+    kinds = [EventKind(((rare, "goes up"),), (occurrence(rare, 4100), occurrence(rare, 9100)))]
+    for n in range(1, 41):  # each seen three times, 100 frames from any other kind
+        subject = f"RAM 0x{n:04X}"
+        at = [base + 100 * n for base in (0, 5000, 10000)]
+        if n == 7:  # this one follows the rare kind twice, and is once seen on its own
+            at = [4105, 9105, 14105]
+        kinds.append(EventKind(((subject, "goes up"),), tuple(occurrence(subject, f) for f in at)))
+    observations: list[Observation] = [(recording, tuple(kinds))]
+    assert [(r.cause, r.effect) for r in old_find_relationships(observations, ())] == [
+        (((rare, "goes up"),), (("RAM 0x0007", "goes up"),))
+    ]
+    assert most_seen(observations) == [k.signature for k in kinds[1:]]
+    search = relationship_search(observations, ())
+    assert (search.kinds, search.compared) == (41, 40)
+    assert search.relationships == ()
+
+
 def test_t6_ties_go_by_the_signature_order() -> None:
     """Of kinds seen equally often, those first in the signature's order are compared."""
     recording = build({}, frames=3000)

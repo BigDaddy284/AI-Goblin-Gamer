@@ -186,7 +186,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-706 | The log says where a button's changes are, by memory area, at the start of play: a measurement before any fix (the user's run: every button changed about 9,700 bytes there, yet six buttons steered, so the first reading, a moment any button ends, is not supported) | 7 | Done | 59beef1 | 2873 passed (check thread, 3.11 and 3.13); CI green; check thread PASS on round 2 (round 1: one test too weak) |
 | T-707 | Several EmuHawks at once: the lab imagines futures on more than one emulator in parallel (user's request) | 7 | Split into T-707a to T-707d | – | – |
 | T-707a | The launcher can start several EmuHawks, each dialling its own port and told the game file's location (the app never opens the file) | 7 | Planned | – | – |
-| T-709 | Version 0.1.0rc8: the build with T-701 to T-706, for the user's next run on the NES game | 7 | Planned | – | – |
+| T-709 | Version 0.1.0rc8: the build with T-701 to T-706, for the user's next run on the NES game | 7 | Done (check pending) | see git log (branch `t-709-rc8`) | 2907 passed here (3.11 and 3.13); CI: see the check thread |
 | T-708 | A model of the game learned from the lab's own play, run on the graphics card, that suggests which moves to try (user's request; optional extra; every counted run still played and proven on the emulator) | 7 | To plan | – | – |
 
 ## Task details
@@ -1887,6 +1887,11 @@ T-707a: the launcher can start several EmuHawks with the game named on their com
 - **Expected changes:** `src/ai_goblin_gamer/__init__.py`, `TASK_TRACKER.md`.
 - **Test plan:** T1. `--version` on both Pythons (AC 1). T2. `git diff --name-only main` (AC 2). T3. The whole suite, ruff, format, mypy on both; the five CI jobs; the artifact's name from the Windows build run (AC 3). The check thread gives the planner the artifact's link with its PASS.
 - **What the user's run should show, for the planner's reading of the log:** the memory panel's numbers (T-701, only the user's PC can show it); the status line and the minute lines saying what the lab is doing (T-702); the rules panel's wording (T-703, T-703b); frames imagined against frames played in the minute lines, and how far the lab gets in the time (T-705; 0.1.0rc7: 48,001 imagined for about 400 played in step 2, never past step 2 in 22 minutes); the line "What the buttons changed at the start of play, by memory area: ..." (T-706), from which T-704 is planned.
+- **Completion report (build thread):** branch `t-709-rc8` from `main` at 76f32db (the plan): one commit, "T-709: version 0.1.0rc8", holding the change and this report.
+  - **What changed:** `src/ai_goblin_gamer/__init__.py`: `__version__` from "0.1.0rc7" to "0.1.0rc8". Nothing else in the code or the tests.
+  - **T1 (AC 1):** with the package reinstalled (`pip install -e . --no-deps`) in a Python 3.11.18 and a Python 3.13.18 environment, `python -m ai_goblin_gamer --version` says `ai-goblin-gamer 0.1.0rc8` and `importlib.metadata.version("ai-goblin-gamer")` says `0.1.0rc8` on both.
+  - **T2 (AC 2):** `git diff --name-only main`: `TASK_TRACKER.md`, `src/ai_goblin_gamer/__init__.py`; the code's diff is the one line.
+  - **T3 (AC 3), here:** the whole suite (`QT_QPA_PLATFORM=offscreen`): 2907 passed, 5 skipped on 3.11 and on 3.13 alike, none failed. The five skips are those of every earlier run here: four Windows-only (`test_launch.py:169`, `test_launcher.py:45, 53, 64`) and one that needs a user whose file permissions are enforced (`test_self_check.py:272`). `ruff check .`: all checks passed; `ruff format --check .`: 256 files already formatted; `mypy`: no issues in 248 source files; each on 3.11 and on 3.13. The five CI jobs and the Windows build's artifact name (`AI-Goblin-Gamer-0.1.0rc8`) and self-check are read on the pushed commit and given to the check thread with the run's link.
 
 ## Session log
 

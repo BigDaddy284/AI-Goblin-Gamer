@@ -356,6 +356,23 @@ def test_t2_an_area_equal_in_size_is_no_view() -> None:
     assert find_views(game) == ()
 
 
+def test_t2_two_areas_equal_in_size_dont_show_each_other() -> None:
+    """Found by the check thread: One and Two are the same bytes, equal in size, and Big shows
+    them with bytes of its own. Neither of the two is a view of the other, so both are areas
+    Big shows and Big is a view. If an area equal in size could show another, One and Two would
+    each be a view of the other, neither could be shown, and Big would not be left out."""
+    game = connected(
+        Shown(
+            {"One": ["a"], "Two": ["a"], "Big": ["a", "own"]},
+            {"a": bytes(range(32)), "own": bytes(8)},
+            {"a": counting(1, 20), "own": counting(1, 8)},
+        )
+    )
+    assert find_views(game) == (
+        View("Big", (("One", (0,)), ("Two", (0,))), changed=28, covered=20),
+    )
+
+
 # --- T3 (AC 3): an area that can't be read ----------------------------------------------------
 
 

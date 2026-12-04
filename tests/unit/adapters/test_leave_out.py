@@ -174,7 +174,7 @@ def test_a_new_connection_starts_whole() -> None:
     assert adapter.read_memory("Bus", 0, 1) == b"\x00"
     adapter.leave_out(["ROM"])
     adapter.disconnect()
-    adapter.connect()  # also without a disconnect in between
+    adapter.connect()  # a second time: whole again
     assert adapter.left_out == ()
     assert adapter.connections == 3
 

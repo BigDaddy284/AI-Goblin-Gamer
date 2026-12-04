@@ -36,8 +36,9 @@ SET = "Set challenge"
 NOTHING = "(nothing)"
 MAX_FRAMES = 10_000_000
 # "No cheats" is a fixed rule, not a choice: a label, never a tick box (T-703, CLAUDE.md §6).
+# "Locked:" in place of a padlock, which the fonts of CI's Windows machines can't draw.
 NO_CHEATS_TEXT = (
-    "\U0001f512 No cheats: always part of every challenge. A run with a cheat on, or anything "
+    "Locked: No cheats: always part of every challenge. A run with a cheat on, or anything "
     "written to the game's memory, can never pass."
 )
 

@@ -110,9 +110,8 @@ def test_what_cant_be_checked_is_disabled_with_the_reason(builder: ChallengeBuil
     assert builder.finish.currentData() is Finish.LEVEL
 
 
-PADLOCK = 0x1F512
 LOCKED = (
-    "\U0001f512 No cheats: always part of every challenge. A run with a cheat on, or anything "
+    "Locked: No cheats: always part of every challenge. A run with a cheat on, or anything "
     "written to the game's memory, can never pass."
 )
 
@@ -135,8 +134,9 @@ def test_no_cheats_is_always_on(builder: ChallengeBuilder) -> None:
     assert label.text() == NO_CHEATS_TEXT == LOCKED
     assert label.wordWrap()
     assert label.isVisible()
-    # The padlock can be drawn here (the label's font, or one Qt falls back to).
-    assert QFontMetrics(label.font()).inFontUcs4(PADLOCK)
+    # Every character can be drawn here (the label's font, or one Qt falls back to).
+    drawn = QFontMetrics(label.font())
+    assert all(drawn.inFontUcs4(ord(c)) for c in label.text())
     # Where the check box was: under the last rule's rows, across both columns.
     form = builder.form.layout()
     assert form is not None

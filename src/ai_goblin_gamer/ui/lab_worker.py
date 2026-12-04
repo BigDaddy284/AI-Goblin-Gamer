@@ -1,23 +1,27 @@
 """The one worker thread the window's lab jobs run on: attempts and replays (A-019).
 
-A job is a function ``work(watch, say)`` that plays on the emulator and returns its result.
+A job is a function ``work(watch, say)`` that plays on the emulator and returns its result; a
+job that takes a third argument is also given ``now``, to say in one line what it is doing right
+now inside a long step (T-702).
 While it runs, the window leaves the emulator alone. The worker tells the window what the job
 sees through a ``LabJob``'s signals, queued to the window's thread: frames (at most every
 ``update_ms`` milliseconds, with the screen when the emulator can capture it, and what the lab
 sees: the values it has named, its speed and the page of memory they are on), lines, then the
 result, "stopped" or the error. Stop is honoured at the job's next real frame.
 
-The log has a line for each minute a job goes on playing (T-633): what the lab last said it
-was doing, the frames played so far and the pace over that minute, so that a long step and a
-stuck one don't look the same.
+The log has a line for each minute a job goes on playing (T-633): the first line of what the
+lab last said it was doing, the frames played so far and the pace over that minute, so that a
+long step and a stuck one don't look the same.
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 import time
 from collections.abc import Callable
+from typing import cast
 
 from PySide6.QtCore import QObject, Signal, Slot
 
@@ -117,9 +121,10 @@ class Watch:
                 self._job.card.emit(card)
 
     def said(self, text: str) -> None:
-        """The lab said what it is doing (the worker passes each line on): the log's line for
-        each minute gone by repeats the last one."""
-        self._said = text
+        """The lab said what it is doing (the worker passes each text on): the log's line for
+        each minute gone by repeats the first line of the last one, so it is one line."""
+        lines = text.splitlines()
+        self._said = lines[0] if len(lines) > 1 else text
 
     def decide(self, text: str) -> None:
         """The lab says a deliberate choice: a decision card (show mode)."""
@@ -198,7 +203,19 @@ class Watch:
         self._told, self._told_at = now, self.watched
 
 
-Work = Callable[[Watch, Say], object]
+Work = Callable[[Watch, Say], object] | Callable[[Watch, Say, Say], object]
+
+
+def _takes_now(work: Work) -> bool:
+    """Whether ``work`` takes a third argument, ``now`` (T-702). A job that doesn't is called
+    as before, with ``watch`` and ``say`` only."""
+    try:
+        parameters = inspect.signature(work).parameters.values()
+    except (TypeError, ValueError):  # no signature to read: called as before
+        return False
+    kinds = [p.kind for p in parameters]
+    positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    return inspect.Parameter.VAR_POSITIONAL in kinds or sum(k in positional for k in kinds) >= 3
 
 
 def _fast(adapter: EmulatorAdapter) -> bool:
@@ -250,6 +267,7 @@ class LabJob(QObject):
     thinking = Signal(object)  # the newest Thought, sent with a screen update when there is one
     strip = Signal(object)  # the newest run Strip, sent with a screen update and at the end
     line = Signal(str)
+    now = Signal(str)  # what the lab is doing right now, in one line (T-702)
     finished = Signal(object)  # what the job returned
     stopped = Signal()
     failed = Signal(str)
@@ -329,6 +347,10 @@ class LabWorker(QObject):
             watch.said(text)
             job.line.emit(text)
 
+        def now(text: str) -> None:  # not logged: the minute line carries it
+            watch.said(text)
+            job.now.emit(text)
+
         LOG.info("The lab starts")
         began = self.clock()
 
@@ -340,7 +362,10 @@ class LabWorker(QObject):
             adapter.patience = PATIENCE_S  # an emulator held up for a while is waited for
             fast = _fast(adapter)  # not held to the game's real-time pace while it works
             try:
-                result = work(watch, say)
+                if _takes_now(work):
+                    result = cast(Callable[[Watch, Say, Say], object], work)(watch, say, now)
+                else:
+                    result = cast(Callable[[Watch, Say], object], work)(watch, say)
             finally:
                 if fast:
                     _normal(adapter)

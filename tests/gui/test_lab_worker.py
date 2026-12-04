@@ -79,6 +79,7 @@ class Heard(QObject):
         self.thoughts: list[Thought] = []
         self.strips: list[Strip] = []
         self.lines: list[str] = []
+        self.nows: list[str] = []  # what the lab said it is doing right now (T-702)
         self.ends: list[str] = []
         self.results: list[object] = []
         self.threads: set[threading.Thread] = set()
@@ -90,6 +91,7 @@ class Heard(QObject):
         job.thinking.connect(self.thinking)
         job.strip.connect(self.strip)
         job.line.connect(self.line)
+        job.now.connect(self.nows.append)
         job.finished.connect(self.finished)
         job.stopped.connect(self.stopped)
         job.failed.connect(self.failed)
@@ -1315,3 +1317,81 @@ def test_findings_come_with_the_game_of_the_notebook_looked_at_last(qapp: QAppli
 
     heard = ended(qapp, worker, game, work)
     assert heard.findings == [(a, GAME), (b, other)]
+
+
+# --- T-702: what the lab is doing right now, inside a long step --------------------------------
+
+
+def test_now_texts_reach_the_signal_in_order_and_the_minute_line(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T7 (AC 6): each ``now`` text reaches ``LabJob.now`` in order, is not logged by itself,
+    and the minute line after it carries it, in one line."""
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    clock = [100.0]
+    worker = LabWorker(clock=lambda: clock[0])
+    game = connected()
+    first = "step 2 of 7: learning what each button does"
+    second = "step 2 of 7: playing to explore, play 1 of 2, frame 30 of 900"
+
+    def work(watch: Watch, say: Say, now: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            say("1. Connect to the emulator: done\n   connected")
+            now(first)
+            game.advance_frames(40)
+            now(second)
+            clock[0] += 60.0
+            game.advance_frames(20)
+        finally:
+            game.watch_frames(None)
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends == ["finished"]
+    assert heard.nows == [first, second]
+    assert heard.lines == ["1. Connect to the emulator: done\n   connected"]  # says unchanged
+    assert lab_log(caplog) == [
+        "The lab starts",
+        "Lab: 1. Connect to the emulator: done\n   connected",
+        f"Still at work after 1 min: {second}. 60 frames played so far, 60 in the last minute "
+        "(1 a second)",
+        "The lab finished after 60 frames in 60.0 s, 1 a second",
+    ]
+
+
+def test_after_a_multi_line_say_the_minute_line_holds_only_its_first_line(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T8 (AC 6): a step's text said whole is shown whole, but the minute line is one line."""
+    step = "1. Connect to the emulator: done\n   connected: TEST game\n   buttons: A, B"
+    logged, heard = minute_job(qapp, caplog, [step, 30, 60.0, 30])
+    assert heard.lines == [step]
+    minute = [line for line in logged if line.startswith("Still at work")]
+    assert minute == [
+        "Still at work after 1 min: 1. Connect to the emulator: done. 60 frames played so far, "
+        "60 in the last minute (1 a second)"
+    ]
+    assert "\n" not in minute[0]
+    assert heard.nows == []  # a say is not a now
+
+
+def test_a_job_that_takes_no_now_is_run_as_before(qapp: QApplication) -> None:
+    """AC 6: a job with only ``watch`` and ``say`` keeps working unchanged."""
+    worker = LabWorker()
+    game = connected()
+    got: list[tuple[object, ...]] = []
+
+    def work(*given: object) -> str:  # takes whatever it is given: three, now
+        got.append(given)
+        return "done"
+
+    def two(watch: Watch, say: Say) -> str:
+        return work(watch, say)
+
+    heard = ended(qapp, worker, game, two)
+    assert heard.results == ["done"]
+    assert [len(g) for g in got] == [2]
+    heard = ended(qapp, worker, game, work)
+    assert heard.results == ["done"]
+    assert [len(g) for g in got] == [2, 3]
+    assert callable(got[1][2])

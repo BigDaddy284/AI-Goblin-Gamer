@@ -234,6 +234,7 @@ class Script:
         look: Callable[[Notebook], object],
         decide: Callable[[str], object],
         known: Notebook | None = None,
+        now: Callable[[str], object] | None = None,
     ) -> Demonstration:
         self.known.append(known)
         book = Notebook(self.game)

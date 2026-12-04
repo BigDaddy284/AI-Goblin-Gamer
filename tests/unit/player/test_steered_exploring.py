@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -403,3 +404,51 @@ def test_each_exploring_play_starts_with_nothing_to_carry_on(
     kinds.clear()
     explore_inputs(game, notebook, 2 * move, explorer=explorer)
     assert kinds == ["full", "carry"]
+
+
+# --- T-702: an exploring play says how far along it is ----------------------------------------
+
+
+@pytest.mark.parametrize("frames", [1, 45])
+def test_progress_is_told_each_frame_and_changes_nothing(frames: int) -> None:
+    """T5 (AC 4): the same inputs with and without ``progress``, told (1..frames, frames)."""
+    game, notebook = prepared()
+    quiet = explore_inputs(game, notebook, frames)
+    game, notebook = prepared()
+    told: list[tuple[int, int, int]] = []  # done, frames, and the frames played by then
+
+    def progress(done: int, total: int) -> None:
+        told.append((done, total, len(game.played)))
+
+    start = len(game.played)
+    steps = explore_inputs(game, notebook, frames, progress=progress)
+    assert steps == quiet
+    assert [(d, t) for d, t, _ in told] == [(n, frames) for n in range(1, frames + 1)]
+    # after each real frame: thinking ahead plays frames too, so at least that many by then
+    assert all(played - start >= done for done, _, played in told)
+    assert all(a[2] < b[2] for a, b in itertools.pairwise(told))
+
+
+def test_progress_on_the_practice_game_changes_nothing() -> None:
+    """T5 (AC 4), on the practice game: the inputs are the same with and without it."""
+    plays = []
+    for progress in (None, lambda _done, _frames: None):
+        adapter = PracticeAdapter(13)
+        adapter.connect()
+        adapter.power_on()
+        reach_play(adapter)
+        notebook = Notebook(adapter.game_id())
+        for effect in learn_controls(adapter, frames=20):
+            notebook.record(effect.to_finding())
+        plays.append(explore_inputs(adapter, notebook, 90, progress=progress))
+    assert plays[0] == plays[1]
+
+
+@pytest.mark.parametrize("progress", [3, "often", True])
+def test_progress_that_isnt_callable_is_refused(progress: object) -> None:
+    """T5 (AC 4)."""
+    game, notebook = prepared()
+    before = len(game.played)
+    with pytest.raises(InvalidValueError, match="progress must be a function"):
+        explore_inputs(game, notebook, 10, progress=progress)  # type: ignore[arg-type]
+    assert len(game.played) == before  # refused before anything was played

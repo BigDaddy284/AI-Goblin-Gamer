@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from by_hand import ByHand, Clock
 from PySide6.QtCore import QObject, QPoint, Slot
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
@@ -22,6 +23,7 @@ from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.demonstration import (
     CHEATS_OFF,
     LEARN_WITH_CHEATS,
+    NOW_CONNECTING,
     PLAY_CLEAN,
     SCOUT_WITH_CHEATS,
     SHOW_REFUSAL,
@@ -45,6 +47,7 @@ from ai_goblin_gamer.ui.lab_view import (
     RECORDING,
     STEP_COLOURS,
     STOPPED_TEXT,
+    STOPPING_TEXT,
     TICKED,
     VIDEO_SAVED,
     WORKING_TEXT,
@@ -54,7 +57,7 @@ from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
 from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, VIDEOS, MainWindow
 from ai_goblin_gamer.ui.run_strip import StageState, Strip
 from ai_goblin_gamer.ui.run_strip_view import NO_RUN
-from ai_goblin_gamer.ui.session_view import RuleLine, summary
+from ai_goblin_gamer.ui.session_view import RuleLine, step_label, stopped_label, summary
 from ai_goblin_gamer.ui.show_recorder import ShowRecorder, video_name
 from ai_goblin_gamer.ui.vision import Vision, readouts
 from ai_goblin_gamer.understanding import ESCAPES, Finding, Notebook
@@ -720,3 +723,76 @@ def test_invalid_input_refused(qapp: QApplication) -> None:
     assert view.status_label.text() == ""
     with pytest.raises(InvalidValueError):
         MainWindow(store_folder="notebooks")  # type: ignore[arg-type]
+
+
+# --- T-702: the status label says what the lab is doing right now -----------------------------
+
+DOING = ("step 2 of 7: learning what each button does", "step 2 of 7: testing limits with cheats")
+
+
+@pytest.mark.parametrize("ending", ["finished", "stopped", "failed"])
+def test_the_status_label_shows_what_the_lab_is_doing_until_the_job_ends(
+    qapp: QApplication, ending: str
+) -> None:
+    """T9 (AC 7): the newest ``now`` text while the job runs; its usual text once it ended."""
+    worker = ByHand()
+    view = LabView(worker, clock=Clock())
+    game = PracticeAdapter(3)
+    game.connect()
+    view.set_ready(game)
+    assert view.start()
+    job = view.running
+    assert job is not None
+    assert view.status_label.text() == WORKING_TEXT
+    job.line.emit(f"1. {TITLES[0]}: done")
+    for text in DOING:
+        job.now.emit(text)
+        assert view.status_label.text() == text  # the newest
+    assert view.step_label.text() == step_label(1)  # the step label is unchanged by it
+    done = DemoStep(1, TITLES[0], StepOutcome.DONE, ())
+    stuck = DemoStep(2, TITLES[1], StepOutcome.NOT_DONE, ("lives: not found",))
+    result = Demonstration((done, stuck))
+    if ending == "finished":
+        worker.end()
+        job.finished.emit(result)
+        assert view.status_label.text() == summary(result)
+    elif ending == "stopped":
+        view.stop()  # Stop pressed while the job runs: it says it is stopping, as before
+        assert view.status_label.text() == STOPPING_TEXT
+        job.now.emit(DOING[0])  # what was under way as it stopped changes nothing
+        assert view.status_label.text() == STOPPING_TEXT
+        worker.end()
+        job.stopped.emit()
+        assert view.status_label.text() == STOPPED_TEXT
+        assert view.step_label.text() == stopped_label(1)
+    else:
+        worker.end()
+        job.failed.emit("GoblinError: the link was lost")
+        assert view.status_label.text() == "The lab couldn't go on: GoblinError: the link was lost"
+    job.now.emit(DOING[1])  # one that comes after the end is not shown
+    assert view.status_label.text() != DOING[1]
+
+
+def test_the_demonstration_tells_the_status_label_what_it_is_doing(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T9 (AC 7), on the real worker: the demonstration's own texts reach the status label."""
+    view = LabView(LabWorker(), settings=SHORT)
+    game = PracticeAdapter(13)
+    game.connect()
+    view.set_ready(game)
+    shown: list[tuple[str, str]] = []  # each text heard, and the status label just after
+    heard = view._on_now
+
+    def on_now(text: str) -> None:
+        heard(text)
+        shown.append((text, view.status_label.text()))
+
+    monkeypatch.setattr(view, "_on_now", on_now)  # connected to the job when it starts
+    assert view.start()
+    wait_until(qapp, lambda: not view.busy, LONG)
+    assert view.result is not None
+    assert shown[0][0] == NOW_CONNECTING
+    assert len(shown) > len(TITLES)
+    assert all(text == status for text, status in shown)
+    assert view.status_label.text() == summary(view.result)

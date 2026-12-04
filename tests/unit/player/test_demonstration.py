@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import itertools
 import logging
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 import pytest
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.challenges import Outcome
+from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import (
     Button,
     Capabilities,
@@ -551,3 +554,278 @@ def test_step_2_imagines_at_most_a_quarter_of_the_frames_it_did(seed: int) -> No
     assert "the referee gave the same verdict (passed)" in result.steps[6].text()
     step_2 = at_each_step[1] - at_each_step[0]
     assert 0 < step_2 <= MAIN_STEP_2_IMAGINED / 4, step_2
+
+
+# --- T-702: the lab says what it is doing inside a long step ----------------------------------
+
+# Small enough to be quick, big enough for every step to be done on the practice game (seed 13).
+# 605 frames of exploring: told at every 30th frame and at the last, which is not a 30th.
+WHOLE = DemoSettings(
+    explore_frames=605, limit_frames=20, reach_frames=1500, attempt_frames=1500, tries=1
+)
+
+
+def exploring(play: int, frames: int, told: Sequence[int]) -> list[str]:
+    """What one exploring play says: as it starts, then at each frame in ``told``."""
+    head = f"step 2 of 7: playing to explore, play {play} of 2"
+    return [head, *(f"{head}, frame {n} of {frames}" for n in told)]
+
+
+EVERY_NOW = [
+    "step 1 of 7: connecting to the emulator",
+    "step 2 of 7: finding the way into play",
+    "step 2 of 7: learning what each button does",
+    "step 2 of 7: learning what buttons do together",
+    *exploring(1, 605, [*range(30, 601, 30), 605]),
+    *exploring(2, 605, [*range(30, 601, 30), 605]),
+    "step 2 of 7: naming lives, health, position and progress",
+    "step 2 of 7: testing limits with cheats",
+    "step 2 of 7: measuring what running out costs",
+    "step 2 of 7: measuring what gets out of a hit",
+    "step 3 of 7: scouting further with a cheat",
+    "step 3 of 7: checking again without cheats",
+    "step 4 of 7: turning every cheat off and checking",
+    "step 5 of 7: playing the challenge",
+    "step 6 of 7: replaying the run with the cheat on",
+    "step 7 of 7: replaying the run to prove it",
+]
+
+
+def test_every_now_text_of_a_whole_demonstration() -> None:
+    """T1 (AC 1): the whole list, in order, on a demonstration where every step is done."""
+    texts: list[str] = []
+    result = demonstrate(PracticeAdapter(13), settings=WHOLE, now=texts.append)
+    assert result.complete, result.report()
+    assert texts == EVERY_NOW
+    assert all("\n" not in text for text in texts)  # each one line
+
+
+class Connecting(PracticeAdapter):
+    """The practice game, telling the test when it is connected."""
+
+    def __init__(self, seed: int, heard: list[str]) -> None:
+        super().__init__(seed)
+        self.heard = heard
+
+    def _do_connect(self) -> Capabilities:
+        self.heard.append("work: connect")
+        return super()._do_connect()
+
+
+# The work each text names: the next thing that happens after it is said (step 7 only reads the
+# proof its run already holds, so the next thing after it is step 7 being said).
+NAMED_WORK = {
+    "step 1 of 7: connecting to the emulator": "work: connect",
+    "step 2 of 7: finding the way into play": "work: reach_play",
+    "step 2 of 7: learning what each button does": "work: learn_controls",
+    "step 2 of 7: learning what buttons do together": "work: learn_together",
+    "step 2 of 7: playing to explore, play 1 of 2": "work: explore_inputs",
+    "step 2 of 7: playing to explore, play 2 of 2": "work: explore_inputs",
+    "step 2 of 7: naming lives, health, position and progress": "work: map_game",
+    "step 2 of 7: testing limits with cheats": "work: check_limits",
+    "step 2 of 7: measuring what running out costs": "work: find_running_out_costs",
+    "step 2 of 7: measuring what gets out of a hit": "work: measure_escapes",
+    "step 3 of 7: scouting further with a cheat": "work: reach_further",
+    "step 3 of 7: checking again without cheats": "work: recheck_further",
+    "step 4 of 7: turning every cheat off and checking": "work: all_off",
+    "step 5 of 7: playing the challenge": "work: attempt",
+    "step 6 of 7: replaying the run with the cheat on": "work: replay_with_cheat",
+    "step 7 of 7: replaying the run to prove it": "say: 7",
+}
+
+
+def test_each_text_is_said_just_before_its_work_and_before_its_step_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T2 (AC 1): ``now`` and ``say`` in one list, with the work each text names."""
+    heard: list[str] = []
+
+    def marked(name: str, work: Callable[..., object]) -> Callable[..., object]:
+        def run(*args: object, **kwargs: object) -> object:
+            heard.append(f"work: {name}")
+            done = work(*args, **kwargs)
+            heard.append(f"done: {name}")
+            return done
+
+        return run
+
+    for name in (
+        "reach_play",
+        "learn_controls",
+        "learn_together",
+        "explore_inputs",
+        "map_game",
+        "check_limits",
+        "find_running_out_costs",
+        "measure_escapes",
+        "reach_further",
+        "recheck_further",
+        "attempt",
+        "replay_with_cheat",
+    ):
+        monkeypatch.setattr(demonstration, name, marked(name, getattr(demonstration, name)))
+    monkeypatch.setattr(CheatEngine, "all_off", marked("all_off", CheatEngine.all_off))
+    result = demonstrate(
+        Connecting(13, heard),
+        settings=WHOLE,
+        now=lambda text: heard.append(f"now: {text}"),
+        say=lambda text: heard.append(f"say: {text[0]}"),
+    )
+    assert result.complete, result.report()
+    nows = [e.removeprefix("now: ") for e in heard if e.startswith("now: ")]
+    assert nows == EVERY_NOW
+    says = [i for i, e in enumerate(heard) if e.startswith("say: ")]
+    assert [heard[i] for i in says] == [f"say: {n}" for n in range(1, 8)]
+    # Every text of step N comes after step N - 1 was said and before step N is: so each
+    # step's first text comes before its say.
+    for number, (begin, end) in enumerate(itertools.pairwise([-1, *says]), start=1):
+        within = [e for e in heard[begin + 1 : end] if e.startswith("now: ")]
+        assert within, number
+        assert all(e.startswith(f"now: step {number} of 7: ") for e in within), number
+    # Each text is said just before the work it names: the next thing that happens.
+    for i, event in enumerate(heard):
+        text = event.removeprefix("now: ")
+        if text in NAMED_WORK:
+            assert heard[i + 1] == NAMED_WORK[text], (text, heard[i + 1])
+    # The progress of an exploring play is told while it plays, never outside it.
+    playing = False
+    for event in heard:
+        if event == "work: explore_inputs":
+            playing = True
+        elif event == "done: explore_inputs":
+            playing = False
+        elif event.startswith("now: ") and ", frame " in event:
+            assert playing, event
+
+
+SMALL_EXPLORING = [*exploring(1, 60, [30, 60]), *exploring(2, 60, [30, 60])]
+
+
+def test_a_run_that_stops_early_says_only_the_work_it_started() -> None:
+    """T3 (AC 2): the still game: step 2 is not done, and nothing after it is said."""
+    texts: list[str] = []
+    result = demonstrate(Still(), settings=SMALL, now=texts.append)
+    assert [s.outcome for s in result.steps][:2] == [StepOutcome.DONE, StepOutcome.NOT_DONE]
+    assert texts == [
+        "step 1 of 7: connecting to the emulator",
+        "step 2 of 7: finding the way into play",
+        "step 2 of 7: learning what each button does",
+        *SMALL_EXPLORING,
+        "step 2 of 7: naming lives, health, position and progress",
+        "step 2 of 7: testing limits with cheats",
+        "step 2 of 7: measuring what running out costs",
+        "step 2 of 7: measuring what gets out of a hit",
+    ]
+
+
+def test_a_run_stopped_by_an_error_says_only_the_work_it_started() -> None:
+    """T3 (AC 2): an error before the way into play is looked for: only connecting was said."""
+
+    class Broken(Still):
+        def _do_power_on(self) -> None:
+            raise InvalidValueError("the reset button is stuck")
+
+    texts: list[str] = []
+    result = demonstrate(Broken(), settings=SMALL, now=texts.append)
+    assert result.steps[1].outcome is StepOutcome.NOT_DONE
+    assert texts == ["step 1 of 7: connecting to the emulator"]
+    texts.clear()
+    demonstrate(Still(frozenset(Capability) - {Capability.SAVE_STATES}), now=texts.append)
+    assert texts == ["step 1 of 7: connecting to the emulator"]  # step 1 not done
+
+
+def test_one_button_gets_no_together_text() -> None:
+    """T4 (AC 3): the one-button game says nothing about buttons held together."""
+    texts: list[str] = []
+    demonstrate(Still(), settings=SMALL, now=texts.append)
+    assert "step 2 of 7: learning what each button does" in texts
+    assert not [t for t in texts if "together" in t]
+
+
+@pytest.mark.parametrize("now", [3, "loudly", True])
+def test_now_that_isnt_callable_is_refused(now: object) -> None:
+    """T6 (AC 5)."""
+    game = Still()
+    with pytest.raises(InvalidValueError) as refused:
+        demonstrate(game, now=now)  # type: ignore[arg-type]
+    assert str(refused.value) == "now must be a function that takes a line of text"
+    assert not game.is_connected  # refused before anything was done
+
+
+class Counted(PracticeAdapter):
+    """The practice game, counting every request made of it and every frame played."""
+
+    def __init__(self, seed: int) -> None:
+        super().__init__(seed)
+        self.requests: Counter[str] = Counter()
+        self.played = 0
+
+    def _count(self, name: str) -> None:
+        self.requests[name] += 1
+
+    def _do_connect(self) -> Capabilities:
+        self._count("connect")
+        return super()._do_connect()
+
+    def _do_game_id(self) -> GameId:
+        self._count("game_id")
+        return super()._do_game_id()
+
+    def _do_current_frame(self) -> Frame:
+        self._count("current_frame")
+        return super()._do_current_frame()
+
+    def _do_advance_frames(self, count: int) -> None:
+        self._count("advance_frames")
+        self.played += count
+        super()._do_advance_frames(count)
+
+    def _do_set_speed(self, percent: int) -> None:
+        self._count("set_speed")
+        super()._do_set_speed(percent)
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        self._count("read_memory")
+        return super()._do_read_memory(region, address, length)
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        self._count("write_memory")
+        super()._do_write_memory(region, address, data)
+
+    def _do_screen(self) -> ScreenImage:
+        self._count("screen")
+        return super()._do_screen()
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        self._count("set_buttons")
+        super()._do_set_buttons(pressed)
+
+    def _do_save_state(self) -> StateHandle:
+        self._count("save_state")
+        return super()._do_save_state()
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        self._count("load_state")
+        super()._do_load_state(handle)
+
+    def _do_release_state(self, handle: StateHandle) -> None:
+        self._count("release_state")
+        super()._do_release_state(handle)
+
+    def _do_power_on(self) -> None:
+        self._count("power_on")
+        super()._do_power_on()
+
+
+def test_saying_what_it_is_doing_costs_nothing() -> None:
+    """T10 (AC 8): the same requests and frames with and without ``now``."""
+    quiet, told = Counted(13), Counted(13)
+    plain = demonstrate(quiet, settings=WHOLE)
+    texts: list[str] = []
+    said = demonstrate(told, settings=WHOLE, now=texts.append)
+    assert texts == EVERY_NOW
+    assert said.complete
+    assert [s.outcome for s in said.steps] == [s.outcome for s in plain.steps]
+    assert told.requests == quiet.requests
+    assert sum(told.requests.values()) > 0
+    assert told.played == quiet.played > 0

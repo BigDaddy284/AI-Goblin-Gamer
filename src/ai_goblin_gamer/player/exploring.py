@@ -9,6 +9,7 @@ it wants to see. Only the inputs are kept; mapping replays them as fixed steps.
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from dataclasses import replace
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
@@ -46,16 +47,20 @@ def explore_inputs(
     *,
     settings: PlayerSettings | None = None,
     explorer: PlayerAI | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> list[list[Button]]:
     """Play ``frames`` frames toward unseen memory values; return the inputs, game put back.
 
     Pass the ``explorer`` from ``explorer_for`` to carry on from an earlier call: what it has
-    seen then still counts as seen.
+    seen then still counts as seen. ``progress`` is told ``(done, frames)`` after each real
+    frame played, ``done`` counting from 1 (T-702); it changes nothing about the play.
     """
     if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
         raise InvalidValueError("frames must be a whole number of at least 1")
     if not isinstance(notebook, Notebook):
         raise InvalidValueError("explore_inputs needs the lab's Notebook")
+    if progress is not None and not callable(progress):
+        raise InvalidValueError("progress must be a function that takes frames done and frames")
     if explorer is None:
         player = explorer_for(adapter, notebook, settings=settings)
     elif not isinstance(explorer, PlayerAI) or explorer.adapter is not adapter:
@@ -76,7 +81,7 @@ def explore_inputs(
     steps: list[list[Button]] = []
     try:
         held: frozenset[Button] = frozenset()
-        for _ in range(frames):
+        for done in range(1, frames + 1):
             memory = {
                 r: adapter.read_memory(r, 0, adapter.capabilities.region(r).size) for r in regions
             }
@@ -86,6 +91,8 @@ def explore_inputs(
             adapter.set_buttons(held)
             adapter.advance_frames(1)
             steps.append(sorted(held, key=lambda b: b.name))
+            if progress is not None:
+                progress(done, frames)
         adapter.set_buttons([])
     finally:
         with contextlib.suppress(GoblinError):

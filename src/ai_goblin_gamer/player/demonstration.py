@@ -2,7 +2,8 @@
 
 Every step of §10 in order, on whatever game the adapter is connected to, with a plain-words
 line for each. A step that can't be done says why, and the steps that needed it say they were
-skipped and why; nothing is claimed that wasn't shown.
+skipped and why; nothing is claimed that wasn't shown. Inside a step, a one-line text says what
+the lab is doing right now, just before it starts (T-702).
 """
 
 from __future__ import annotations
@@ -117,6 +118,35 @@ TITLES = (
 )
 
 
+def _doing(step: int, what: str) -> str:
+    return f"step {step} of {len(TITLES)}: {what}"
+
+
+# What the lab is doing right now, each said just before the work it names starts (T-702).
+NOW_CONNECTING = _doing(1, "connecting to the emulator")
+NOW_WAY_IN = _doing(2, "finding the way into play")
+NOW_CONTROLS = _doing(2, "learning what each button does")
+NOW_TOGETHER = _doing(2, "learning what buttons do together")
+NOW_NAMING = _doing(2, "naming lives, health, position and progress")
+NOW_LIMITS = _doing(2, "testing limits with cheats")
+NOW_RUNNING_OUT = _doing(2, "measuring what running out costs")
+NOW_ESCAPES = _doing(2, "measuring what gets out of a hit")
+NOW_SCOUTING = _doing(3, "scouting further with a cheat")
+NOW_RECHECKING = _doing(3, "checking again without cheats")
+NOW_CHEATS_OFF = _doing(4, "turning every cheat off and checking")
+NOW_CHALLENGE = _doing(5, "playing the challenge")
+NOW_CHEATED_REPLAY = _doing(6, "replaying the run with the cheat on")
+NOW_PROOF = _doing(7, "replaying the run to prove it")
+EXPLORE_PLAYS = 2  # the steered mapping plays of step 2
+EXPLORE_TOLD_EVERY = 30  # an exploring play says how far along it is every this many frames
+
+
+def now_exploring(play: int, done: int | None = None, frames: int | None = None) -> str:
+    """The text for an exploring play: as it starts, or ``done`` of its ``frames`` in."""
+    text = _doing(2, f"playing to explore, play {play} of {EXPLORE_PLAYS}")
+    return text if done is None else f"{text}, frame {done} of {frames}"
+
+
 def _role_line(notebook: Notebook, subject: str, label: str) -> str:
     finding = notebook.get(subject)
     if finding is None:
@@ -153,9 +183,11 @@ class _Run:
         look: Callable[[Notebook], object],
         decide: Callable[[str], object],
         known: Notebook | None = None,
+        now: Callable[[str], None] | None = None,
     ) -> None:
         self.adapter, self.settings, self.say, self.look = adapter, settings, say, look
         self.decide = decide
+        self.now: Callable[[str], None] = now or (lambda _: None)  # what it is doing right now
         self.known = known  # what is kept for the game from earlier sessions, if anything
         self.steps: list[DemoStep] = []
         self.notebook: Notebook | None = None
@@ -187,27 +219,31 @@ def demonstrate(
     look: Callable[[Notebook], object] | None = None,
     decide: Callable[[str], object] | None = None,
     known: Notebook | None = None,
+    now: Callable[[str], None] | None = None,
 ) -> Demonstration:
     """Run DESIGN.md §10 steps 1 to 7 in order on the connected game, saying each step.
 
     ``look`` is told the lab's notebook as it stands after each step (on this thread), and
     ``decide`` each deliberate choice just before it is carried out. ``known`` is what is kept
     for the game from earlier sessions: the way into play it records is followed and checked
-    in place of a new search (only read here, never changed).
+    in place of a new search (only read here, never changed). ``now`` is told, in one line,
+    what the lab is doing right now, just before it starts (T-702).
     """
     plan = DemoSettings() if settings is None else settings
     if not isinstance(plan, DemoSettings):
         raise InvalidValueError(f"expected DemoSettings, got {plan!r}")
-    if say is not None and not callable(say):
-        raise InvalidValueError("say must be a function that takes a line of text")
-    if look is not None and not callable(look):
-        raise InvalidValueError("look must be a function that takes a notebook")
-    if decide is not None and not callable(decide):
-        raise InvalidValueError("decide must be a function that takes a line of text")
+    for name, told, takes in (
+        ("say", say, "a line of text"),
+        ("look", look, "a notebook"),
+        ("decide", decide, "a line of text"),
+        ("now", now, "a line of text"),
+    ):
+        if told is not None and not callable(told):
+            raise InvalidValueError(f"{name} must be a function that takes {takes}")
     if known is not None and not isinstance(known, Notebook):
         raise InvalidValueError(f"known must be a Notebook or None, got {known!r}")
     quiet = lambda _: None  # noqa: E731
-    state = _Run(adapter, plan, say or quiet, look or quiet, decide or quiet, known)
+    state = _Run(adapter, plan, say or quiet, look or quiet, decide or quiet, known, now)
     try:
         for step in (_connect, _map, _reach, _cheats_off, _challenge, _verdicts, _replay):
             done = len(state.steps)
@@ -232,6 +268,7 @@ def demonstrate(
 
 def _connect(state: _Run) -> bool:
     adapter = state.adapter
+    state.now(NOW_CONNECTING)
     try:
         if not adapter.is_connected:
             adapter.connect()
@@ -295,6 +332,7 @@ def _learn_together(state: _Run) -> str:
     caps = adapter.capabilities
     if len(caps.buttons) < 2:
         return "buttons held together: the pad has fewer than two buttons, so there is none"
+    state.now(NOW_TOGETHER)
     # The memory the lab thinks ahead with, as think_ahead chooses it. No writes: a clean start.
     watched = [r.name for r in caps.regions if r.writable] or [r.name for r in caps.regions]
     together = learn_together(adapter, watched)
@@ -308,12 +346,15 @@ def _map(state: _Run) -> bool:
     assert book is not None
     assert engine is not None
     adapter.power_on()
+    state.now(NOW_WAY_IN)
     found, followed = _way_in(state)
     state.start = adapter.save_state()  # only the lab's own buttons on the way: a clean start
+    state.now(NOW_CONTROLS)
     for effect in learn_controls(adapter, frames=20):
         book.record(effect.to_finding())
     held = _learn_together(state)
-    state.plays = [explore_inputs(adapter, book, plan.explore_frames) for _ in range(2)]
+    state.plays = [_explore(state, play) for play in range(1, EXPLORE_PLAYS + 1)]
+    state.now(NOW_NAMING)
     map_game(
         adapter,
         book,
@@ -321,8 +362,11 @@ def _map(state: _Run) -> bool:
         inputs=state.plays,
     )
     state.decide(LEARN_WITH_CHEATS)
+    state.now(NOW_LIMITS)
     check_limits(adapter, engine, book, frames=plan.limit_frames)
+    state.now(NOW_RUNNING_OUT)
     find_running_out_costs(adapter, engine, book, state.plays[0])
+    state.now(NOW_ESCAPES)
     escapes = measure_escapes(adapter, book, state.start, state.plays)  # no cheats: none on
     if followed:
         way_in = (
@@ -354,11 +398,26 @@ def _map(state: _Run) -> bool:
     return state.add(StepOutcome.DONE if named else StepOutcome.NOT_DONE, *lines)
 
 
+def _explore(state: _Run, play: int) -> list[list[Button]]:
+    """One steered mapping play, saying as it goes how far along it is."""
+
+    def progress(done: int, frames: int) -> None:
+        if done % EXPLORE_TOLD_EVERY == 0 or done == frames:
+            state.now(now_exploring(play, done, frames))
+
+    assert state.notebook is not None
+    state.now(now_exploring(play))
+    return explore_inputs(
+        state.adapter, state.notebook, state.settings.explore_frames, progress=progress
+    )
+
+
 def _reach(state: _Run) -> bool:
     adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
     assert book is not None
     assert engine is not None
     state.decide(SCOUT_WITH_CHEATS)
+    state.now(NOW_SCOUTING)
     reach = reach_further(adapter, engine, book, frames=plan.reach_frames)
     state.cheat = reach.cheat  # made and tested, whether or not it reached anywhere new
     lines = [f"{reach.outcome.value}"]
@@ -369,6 +428,7 @@ def _reach(state: _Run) -> bool:
     if reach.outcome is not ReachOutcome.REACHED_NEW:
         return state.add(StepOutcome.NOT_DONE, *lines)
     rejudge_end_of_level(book, reach.recordings, with_cheats=True)
+    state.now(NOW_RECHECKING)
     recheck_further(adapter, book, frames=plan.reach_frames)
     lines.append("what that showed, checked again with a long play and no cheats:")
     lines.append(_role_line(book, END_OF_LEVEL, "progress"))
@@ -379,6 +439,7 @@ def _cheats_off(state: _Run) -> bool:
     engine = state.engine
     assert engine is not None
     state.decide(CHEATS_OFF)
+    state.now(NOW_CHEATS_OFF)
     proof = engine.all_off()
     try:
         engine.verify_off(proof)
@@ -395,6 +456,7 @@ def _challenge(state: _Run) -> bool:
     assert book is not None
     assert engine is not None
     state.decide(PLAY_CLEAN)
+    state.now(NOW_CHALLENGE)
     report = attempt(
         adapter,
         engine,
@@ -421,6 +483,7 @@ def _verdicts(state: _Run) -> bool:
     assert run is not None
     assert cheat is not None
     state.decide(SHOW_REFUSAL)
+    state.now(NOW_CHEATED_REPLAY)
     state.cheated = replay_with_cheat(adapter, engine, book, run, cheat)
     verdict = state.cheated.verdict
     lines = [
@@ -432,6 +495,7 @@ def _verdicts(state: _Run) -> bool:
 
 
 def _replay(state: _Run) -> bool:
+    state.now(NOW_PROOF)
     run = state.run
     assert run is not None
     proof = run.proof

@@ -143,6 +143,7 @@ class LabView(QWidget):
         self.vision: Vision | None = None  # what the lab sees now (AI vision)
         self.busy = False  # this view's demonstration is running
         self.running: LabJob | None = None
+        self.stopping = False  # Stop was pressed and the job hasn't ended yet
         self._reason = "connect to the emulator first"
         self.videos_folder: Path | None = None  # where show-mode videos are kept, if anywhere
         self.recorder: ShowRecorder | None = None  # the video being recorded, while it is
@@ -386,6 +387,7 @@ class LabView(QWidget):
         running.vision.connect(self._on_vision)
         running.frame.connect(self._on_frame)
         running.line.connect(self._on_step)
+        running.now.connect(self._on_now)
         running.rules.connect(self._on_rules)
         running.charts.connect(self._on_charts)
         running.thinking.connect(self._on_thinking)
@@ -405,6 +407,7 @@ class LabView(QWidget):
             return False
         self.end_video()  # one still going on through the last run's end card
         self.busy = True
+        self.stopping = False
         self.result = None
         self.frames = 0
         self.vision = None
@@ -434,7 +437,7 @@ class LabView(QWidget):
         self._start_recording(adapter)
         known = self._known()
 
-        def work(watch: Watch, say: Say) -> Demonstration:
+        def work(watch: Watch, say: Say, now: Say) -> Demonstration:
             def look(notebook: Notebook) -> None:  # after each step, on the worker thread
                 watch.look(notebook)
                 running.rules.emit(rule_lines(CHALLENGE, notebook))
@@ -451,6 +454,7 @@ class LabView(QWidget):
                         look=look,
                         decide=watch.decide,
                         known=known,
+                        now=now,
                     )
             finally:
                 adapter.watch_frames(None)
@@ -475,6 +479,7 @@ class LabView(QWidget):
             return
         self.worker.stop()
         self.stop_button.setEnabled(False)
+        self.stopping = True  # from here on it says it is stopping, as before
         self.status_label.setText(STOPPING_TEXT)
 
     @Slot(int, int, object)
@@ -524,6 +529,12 @@ class LabView(QWidget):
         done = self.steps.count()
         if done < len(TITLES):
             self.step_label.setText(step_label(done))
+
+    @Slot(str)
+    def _on_now(self, text: str) -> None:
+        """What the lab is doing right now, while it works (T-702)."""
+        if self.busy and not self.stopping:
+            self.status_label.setText(text)
 
     @Slot(object)
     def _on_rules(self, lines: object) -> None:
@@ -587,6 +598,7 @@ class LabView(QWidget):
         self.tick()  # the clock stands still from here
         self.running = None
         self.busy = False
+        self.stopping = False
         self.status_label.setText(status)
         self.stop_button.setEnabled(False)
         self._update_start()

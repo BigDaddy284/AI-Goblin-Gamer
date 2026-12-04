@@ -66,6 +66,9 @@ NEW_VALUE_WEIGHT = 1.0
 PROGRESS_DELAY = 1.0  # taken off per frame the progress waits: progress now beats progress later
 WAY_WEIGHT = 2.0  # each point of a particular way's measure, at each of its moments
 REVISIT_SHARE = 0.5  # at most what seen situations add together: less than one new one
+# A move is carried on only while holding it again, ``depth`` moves on, scores at least this
+# share of the last full search's best (T-705).
+CARRY_SHARE = 0.5
 
 _GUARDED = {
     RuleKind.NO_DAMAGE: (Role.HEALTH, Guard.NEVER_DOWN),
@@ -81,12 +84,15 @@ class PlayerSettings:
     beam: int = 3  # futures kept at each level
     pairs: bool = True  # also try every pair of buttons together
     revisits: bool = False  # when nothing in reach is new, head for the least-visited way
+    carry_on: bool = True  # hold the chosen move again while that still goes well (T-705)
+    carry_most: int = 8  # the most moves carried in a row before a full search
 
     def __post_init__(self) -> None:
         for value, name in (
             (self.move_frames, "move_frames"),
             (self.depth, "depth"),
             (self.beam, "beam"),
+            (self.carry_most, "carry_most"),
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise InvalidValueError(f"{name} must be a whole number of at least 1")
@@ -94,6 +100,8 @@ class PlayerSettings:
             raise InvalidValueError("pairs must be True or False")
         if not isinstance(self.revisits, bool):
             raise InvalidValueError("revisits must be True or False")
+        if not isinstance(self.carry_on, bool):
+            raise InvalidValueError("carry_on must be True or False")
 
     def deeper(self) -> PlayerSettings:
         """More thought for the next attempt."""
@@ -455,7 +463,15 @@ def _value(record: FrameRecord, watched: Watched) -> int | None:
 
 
 class PlayerAI:
-    """A counted-run player: thinks ahead at the start of every move, then plays it."""
+    """A counted-run player: thinks ahead at the start of every move, then plays it.
+
+    After a full search has chosen a move, it carries that move on (T-705) while holding it
+    again still goes well: it imagines that one line over the same horizon (``depth`` moves),
+    with the same guards, from the very state it plays from, and holds the move without a full
+    search when the line breaks nothing and scores at least ``CARRY_SHARE`` of the full
+    search's best (which must be above 0). At most ``carry_most`` moves are carried in a row,
+    and a play rule's move is never carried. Otherwise it runs the full search.
+    """
 
     def __init__(
         self,
@@ -490,12 +506,20 @@ class PlayerAI:
         self.queue: list[frozenset[Button]] = []
         self.idle = 0  # frames in a row with nothing pressed in a bonus stage, so far
         self._last: FrameRecord | None = None
-        self.thoughts = 0
+        self.thoughts = 0  # full searches made
+        self.carried = 0  # moves carried since the last full search
+        self.carries = 0  # all moves carried so far
+        self._last_choice: Option | None = None  # the last full search's move, to carry on
+        self._last_best: float | None = None  # the last full search's best score
         self.stopped: str | None = None
 
     def __call__(self, record: FrameRecord) -> Iterable[Button] | None:
         self._see(record)
         if not self.queue:
+            carried = self._carry()
+            if carried is not None:
+                self.queue = list(carried.steps)
+                return self.queue.pop(0)
             options = self.options + self._rule_moves(record)
             plan = think_ahead(
                 self.adapter,
@@ -505,11 +529,34 @@ class PlayerAI:
                 beam=self.settings.beam,
             )
             self.thoughts += 1
+            self.carried = 0
+            self._last_best = plan.score
+            # A play rule's move is never carried on: only the player's own moves are.
+            self._last_choice = plan.choice if plan.choice in self.options else None
             if plan.choice is None:
                 self.stopped = f"no safe move: {plan.reason}"
                 return None
             self.queue = list(plan.choice.steps)
         return self.queue.pop(0)
+
+    def _carry(self) -> Option | None:
+        """The last full search's move, if holding it again ``depth`` moves on still goes well:
+        imagined over the same horizon, with the same guards, from this very state."""
+        last, best = self._last_choice, self._last_best
+        if (
+            not self.settings.carry_on
+            or last is None
+            or best is None
+            or best <= 0
+            or self.carried >= self.settings.carry_most
+        ):
+            return None
+        line = think_ahead(self.adapter, (last,), self._evaluate, depth=self.settings.depth, beam=1)
+        if line.choice is None or line.score is None or line.score < CARRY_SHARE * best:
+            return None
+        self.carried += 1
+        self.carries += 1
+        return line.choice
 
     def _see(self, record: FrameRecord) -> None:
         self.seen.update(self._situation(record))

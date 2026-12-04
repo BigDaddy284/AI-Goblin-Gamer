@@ -19,7 +19,7 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
-from ai_goblin_gamer.player import PlayerAI, demonstration, moves
+from ai_goblin_gamer.player import PlayerAI, demonstration, imagining, moves
 from ai_goblin_gamer.player.demonstration import (
     CHEATS_OFF,
     LEARN_WITH_CHEATS,
@@ -514,3 +514,40 @@ def test_the_player_made_after_step_2_thinks_ahead_with_what_was_learned() -> No
     assert [n for n in learned if n.count("+") > 1] == [
         "hold " + "+".join(b.name for b in buttons if b.name in names) for names in found.adding(3)
     ]
+
+
+# --- T-705: thinking ahead costs far fewer frames ----------------------------------------------
+
+
+class Imagining(PracticeAdapter):
+    """The practice game, counting the frames played while the lab imagines futures."""
+
+    imagined = 0
+
+    def _do_advance_frames(self, count: int) -> None:
+        if imagining():
+            self.imagined += count
+        super()._do_advance_frames(count)
+
+
+# Measured on main at 52fa479, before any change of T-705: demonstrate(game, say=...) with
+# default settings on the practice game (seeds 13 and 99 alike), the frames played while
+# imagining() (counted in the adapter's frame advance, as Imagining does) between step 1 being
+# said and step 2 being said. All seven steps were done and the challenge proven on both.
+MAIN_STEP_2_IMAGINED = 72_320
+
+
+@pytest.mark.parametrize("seed", [13, 99])
+def test_step_2_imagines_at_most_a_quarter_of_the_frames_it_did(seed: int) -> None:
+    """T10 (AC 7): with default settings, every step done and the challenge passed and
+    proven as before; the frames imagined in step 2 at most a quarter of main's."""
+    game = Imagining(seed)
+    at_each_step: list[int] = []
+    result = demonstrate(game, say=lambda _: at_each_step.append(game.imagined))
+    assert result.complete, result.report()
+    assert result.run is not None
+    assert result.run.passed
+    assert result.run.proven
+    assert "the referee gave the same verdict (passed)" in result.steps[6].text()
+    step_2 = at_each_step[1] - at_each_step[0]
+    assert 0 < step_2 <= MAIN_STEP_2_IMAGINED / 4, step_2

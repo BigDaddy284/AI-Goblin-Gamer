@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
 
+import ai_goblin_gamer.player.player as player_module
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
     Button,
@@ -17,7 +19,14 @@ from ai_goblin_gamer.core import (
     MemoryRegion,
 )
 from ai_goblin_gamer.observation.recording import FrameRecord
-from ai_goblin_gamer.player import PlayerSettings, explore_inputs, explorer_for
+from ai_goblin_gamer.player import (
+    Evaluate,
+    Option,
+    Plan,
+    PlayerSettings,
+    explore_inputs,
+    explorer_for,
+)
 from ai_goblin_gamer.understanding import (
     Candidate,
     CandidateKind,
@@ -347,3 +356,50 @@ def test_progress_values_become_stages() -> None:
     )
     stages = explorer_for(game, notebook).aims.stages
     assert [(w.subject, w.address) for w in stages] == [("RAM 0x0003", NOISE)]
+
+
+# --- cheaper thinking ahead (T-705) -------------------------------------------------------------
+
+
+def test_an_explorer_looks_one_move_ahead_unless_told_otherwise() -> None:
+    """T7 (AC 4): with no settings, one move ahead; a caller's own settings as given."""
+    game, notebook = prepared()
+    assert explorer_for(game, notebook).settings.depth == 1
+    assert explorer_for(game, notebook).settings == PlayerSettings(depth=1)
+    deep = PlayerSettings(depth=3)
+    assert explorer_for(game, notebook, settings=deep).settings.depth == 3
+    assert explorer_for(game, notebook, settings=deep).settings is deep
+    assert explorer_for(game, notebook, settings=PlayerSettings()).settings.depth == 2
+
+
+def test_each_exploring_play_starts_with_nothing_to_carry_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T8 (AC 5): two plays with one explorer: the second starts with a full search, though
+    the first ended carrying a move it could still carry on."""
+    kinds: list[str] = []
+
+    def scripted(
+        adapter: EmulatorAdapter,
+        options: Sequence[Option],
+        evaluate: Evaluate,
+        *,
+        depth: int = 2,
+        beam: int = 3,
+    ) -> Plan:
+        carrying = len(options) == 1
+        kinds.append("carry" if carrying else "full")
+        chosen = options[0] if carrying else options[2]
+        return Plan(chosen, 10.0, (chosen.name,), len(options), "scripted")
+
+    game, notebook = prepared()
+    explorer = explorer_for(game, notebook)
+    monkeypatch.setattr(player_module, "think_ahead", scripted)
+    move = explorer.settings.move_frames
+    explore_inputs(game, notebook, 3 * move, explorer=explorer)
+    assert kinds == ["full", "carry", "carry"]
+    # It could have carried on: only the fresh start stands in the way.
+    assert explorer.carried == 2 < explorer.settings.carry_most
+    kinds.clear()
+    explore_inputs(game, notebook, 2 * move, explorer=explorer)
+    assert kinds == ["full", "carry"]

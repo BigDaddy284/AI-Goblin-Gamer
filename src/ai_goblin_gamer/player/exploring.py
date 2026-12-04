@@ -26,9 +26,15 @@ _EXPLORING = Challenge("exploring", Finish.LEVEL, (Rule(RuleKind.NO_DAMAGE),))
 def explorer_for(
     adapter: EmulatorAdapter, notebook: Notebook, *, settings: PlayerSettings | None = None
 ) -> PlayerAI:
-    """A player that only explores: no guards, nothing to keep, novelty and progress."""
+    """A player that only explores: no guards, nothing to keep, novelty and progress.
+
+    With no settings it looks one move ahead (T-705): it guards nothing, so looking further
+    only costs frames. A caller's own settings are used as given.
+    """
     if not isinstance(notebook, Notebook):
         raise InvalidValueError("explore_inputs needs the lab's Notebook")
+    if settings is None:
+        settings = PlayerSettings(depth=1)
     aims = replace(aims_for(_EXPLORING, notebook), guards=(), keep=())
     return PlayerAI(adapter, notebook, _EXPLORING, settings=settings, aims=aims)
 
@@ -57,6 +63,9 @@ def explore_inputs(
     else:
         player = explorer
     player.queue.clear()  # a fresh start: nothing half-played from before
+    player._last_choice = None  # and nothing to carry on from the play before (T-705)
+    player._last_best = None
+    player.carried = 0
     aims = player.aims
     regions = sorted(
         {region for region, _ in aims.explore}

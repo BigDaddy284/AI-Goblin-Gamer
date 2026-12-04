@@ -103,6 +103,12 @@ def look_for_ending(
         )
     place, highest = known
     subject = str(place.get("value_subject", f"{place['region']} 0x{place['address']:04X}"))
+    if place["region"] not in {r.name for r in caps.regions}:  # left out (T-704): not read
+        return EndingLook(
+            EndingOutcome.CANT_TELL,
+            f"{subject}'s memory ({place['region']}) isn't among the memory the lab watches, "
+            "so it can't tell how far the game has got",
+        )
     now = _read(adapter, place)
     if now < highest:
         return EndingLook(

@@ -174,6 +174,7 @@ class EmulatorAdapter(ABC):
         self._watcher: FrameWatcher | None = None
         self._state_loads = 0
         self._patience = 0.0
+        self._left_out: tuple[str, ...] = ()
 
     # --- connection -----------------------------------------------------------------------
 
@@ -204,6 +205,7 @@ class EmulatorAdapter(ABC):
             self._call(self._do_disconnect)
             raise AdapterError(f"emulator reported invalid capabilities: {caps!r}")
         self._capabilities = caps
+        self._left_out = ()  # a new connection starts with every region again
         # Whatever happened before this connection is unknown, and states from an earlier
         # connection can't be vouched for.
         self._history = History(from_power_on=False)
@@ -217,6 +219,7 @@ class EmulatorAdapter(ABC):
         if self._capabilities is None:
             return
         self._capabilities = None
+        self._left_out = ()
         self._call(self._do_disconnect)
 
     @property
@@ -224,6 +227,39 @@ class EmulatorAdapter(ABC):
         if self._capabilities is None:
             raise NotConnectedError("not connected to an emulator")
         return self._capabilities
+
+    def leave_out(self, names: Iterable[str]) -> None:
+        """Leave these memory regions out of everything the lab watches (T-704).
+
+        From then on the connected adapter's ``capabilities`` have no region of these names (the
+        same supported set and buttons, the remaining regions in order), and reading or writing
+        one is refused as any unknown region is. Unknown names, or leaving out every region,
+        are refused and nothing changes. A new connection starts with every region again.
+        """
+        caps = self.capabilities
+        if isinstance(names, str) or not isinstance(names, Iterable):
+            raise InvalidValueError(f"expected region names, got {names!r}")
+        given = tuple(names)
+        known = {r.name for r in caps.regions}
+        for name in given:
+            if not isinstance(name, str) or name not in known:
+                raise InvalidValueError(
+                    f"no memory region named {name!r} to leave out; the emulator reports "
+                    f"{sorted(known)}"
+                )
+        listed = tuple(dict.fromkeys(given))
+        remaining = tuple(r for r in caps.regions if r.name not in listed)
+        if not remaining:
+            raise InvalidValueError("every memory region can't be left out")
+        if not listed:
+            return
+        self._capabilities = Capabilities(caps.supported, remaining, caps.buttons)
+        self._left_out = (*self._left_out, *listed)
+
+    @property
+    def left_out(self) -> tuple[str, ...]:
+        """The regions left out on this connection, in the order they were left out."""
+        return self._left_out
 
     def _require(self, capability: Capability) -> Capabilities:
         caps = self.capabilities

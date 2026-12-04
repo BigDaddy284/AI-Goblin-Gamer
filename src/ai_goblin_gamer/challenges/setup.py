@@ -173,4 +173,13 @@ def set_up(adapter: EmulatorAdapter, notebook: Notebook, challenge: Challenge) -
     plan = _plan(notebook, challenge, rules)
     if isinstance(plan, str):
         return SetUp(None, plan)
+    watched = {r.name for r in caps.regions}
+    for pick in plan[1]:  # a setting in memory left out (T-704) can't be checked: not read
+        region = pick.place.get("region")
+        if region not in watched:
+            return SetUp(
+                None,
+                f"{pick.rule.describe()}: its memory ({region}) isn't among the memory the lab "
+                "watches",
+            )
     return _reach(adapter, *plan)

@@ -24,6 +24,7 @@ from ai_goblin_gamer.cheats import (
     find_running_out_costs,
 )
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.observation.views import find_views
 from ai_goblin_gamer.player.exploring import explore_inputs
 from ai_goblin_gamer.player.player import AttemptSettings, attempt
 from ai_goblin_gamer.player.reaching import ReachOutcome, reach_further, recheck_further
@@ -46,6 +47,7 @@ from ai_goblin_gamer.understanding import (
     reach_play,
     rejudge_end_of_level,
     retrace_play,
+    views_finding,
 )
 
 LOG = logging.getLogger(__name__)
@@ -127,6 +129,7 @@ def _doing(step: int, what: str) -> str:
 # What the lab is doing right now, each said just before the work it names starts (T-702).
 NOW_CONNECTING = _doing(1, "connecting to the emulator")
 NOW_WAY_IN = _doing(2, "finding the way into play")
+NOW_VIEWS = _doing(2, "finding memory areas that show others")
 NOW_CONTROLS = _doing(2, "learning what each button does")
 NOW_TOGETHER = _doing(2, "learning what buttons do together")
 NOW_NAMING = _doing(2, "naming lives, health, position and progress")
@@ -141,6 +144,9 @@ NOW_CHEATED_REPLAY = _doing(6, "replaying the run with the cheat on")
 NOW_PROOF = _doing(7, "replaying the run to prove it")
 EXPLORE_PLAYS = 2  # the steered mapping plays of step 2
 EXPLORE_TOLD_EVERY = 30  # an exploring play says how far along it is every this many frames
+VIEW_MOMENTS = 8  # the moments find_views reads every memory area at (T-704)
+VIEW_FRAMES = 10  # the frames between them
+ALL_VIEWS = "memory areas that show others: every memory area would be left out, so none is"
 
 
 def now_exploring(play: int, done: int | None = None, frames: int | None = None) -> str:
@@ -343,6 +349,24 @@ def _learn_together(state: _Run) -> str:
     return f"buttons held together: {together.claim()}"
 
 
+def _leave_out_views(state: _Run) -> str:
+    """Find the memory areas that only show other areas' bytes and leave them out of everything
+    the lab watches from here on (T-704): step 2's line on it."""
+    adapter, book = state.adapter, state.notebook
+    assert book is not None
+    state.now(NOW_VIEWS)
+    views = find_views(adapter, moments=VIEW_MOMENTS, frames=VIEW_FRAMES)
+    names = [v.region for v in views]
+    if len(set(names)) >= len(adapter.capabilities.regions):  # can't happen by the rule
+        LOG.warning("Memory areas that show others: %s", ALL_VIEWS)
+        return ALL_VIEWS
+    if names:
+        adapter.leave_out(names)
+    finding = book.record(views_finding(views, moments=VIEW_MOMENTS, frames=VIEW_FRAMES))
+    LOG.info("Memory areas that show others: %s", finding.claim)
+    return finding.claim
+
+
 def by_region_line(effects: Iterable[ControlEffect]) -> str:
     """The log's line on where the buttons' changes lie at the start of play (T-706)."""
     areas = "; ".join(
@@ -361,6 +385,7 @@ def _map(state: _Run) -> bool:
     state.now(NOW_WAY_IN)
     found, followed = _way_in(state)
     state.start = adapter.save_state()  # only the lab's own buttons on the way: a clean start
+    views = _leave_out_views(state)  # before anything is learned: each byte watched once
     state.now(NOW_CONTROLS)
     effects = learn_controls(adapter, frames=20)
     for effect in effects:
@@ -400,6 +425,7 @@ def _map(state: _Run) -> bool:
         )
     lines = [
         way_in,
+        views,
         held,
         _role_line(book, Role.LIVES.subject, "lives"),
         _role_line(book, Role.HEALTH.subject, "health"),

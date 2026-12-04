@@ -105,6 +105,7 @@ from ai_goblin_gamer.understanding.starting import (
     retrace_play,
 )
 from ai_goblin_gamer.understanding.together import TOGETHER, Held, Together, learn_together
+from ai_goblin_gamer.understanding.views import NO_VIEWS, VIEWS, view_claim, views_finding
 
 __all__ = [
     "END_OF_GAME",
@@ -113,12 +114,14 @@ __all__ = [
     "HITS",
     "HIT_KIND",
     "MEASURED",
+    "NO_VIEWS",
     "PLAY_START",
     "SETTING",
     "SETTINGS",
     "STAGE",
     "STAGES",
     "TOGETHER",
+    "VIEWS",
     "ActionResult",
     "Candidate",
     "CandidateKind",
@@ -198,6 +201,8 @@ __all__ = [
     "tap_steps",
     "value_places",
     "value_series",
+    "view_claim",
+    "views_finding",
     "watch_role",
     "watched_at",
 ]

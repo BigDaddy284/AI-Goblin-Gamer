@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import logging
+import re
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 
 import pytest
+from scroller_game import Scroller
 
-from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
-from ai_goblin_gamer.challenges import Outcome
-from ai_goblin_gamer.cheats import CheatEngine
+from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle, WriteRecord
+from ai_goblin_gamer.challenges import (
+    Challenge,
+    Finish,
+    Outcome,
+    Rule,
+    RuleKind,
+    prove_counted_run,
+    set_up,
+)
+from ai_goblin_gamer.cheats import CheatEngine, infinite_lives
 from ai_goblin_gamer.core import (
     Button,
     Capabilities,
@@ -23,32 +34,44 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
+from ai_goblin_gamer.observation.views import find_views
 from ai_goblin_gamer.player import PlayerAI, demonstration, imagining, moves
 from ai_goblin_gamer.player.demonstration import (
+    CHALLENGE,
     CHEATS_OFF,
     LEARN_WITH_CHEATS,
     PLAY_CLEAN,
     SCOUT_WITH_CHEATS,
     SHOW_REFUSAL,
     TITLES,
+    Demonstration,
     DemoSettings,
     StepOutcome,
     demonstrate,
 )
+from ai_goblin_gamer.player.player import AttemptSettings, attempt
 from ai_goblin_gamer.understanding import (
+    END_OF_GAME,
+    END_OF_LEVEL,
     ESCAPES,
     PLAY_START,
+    SETTING,
     TOGETHER,
+    VIEWS,
     Confidence,
     ControlEffect,
+    EndingOutcome,
     Evidence,
+    EvidenceKind,
     Finding,
     Notebook,
     PlayStart,
     Press,
     Together,
     learn_together,
+    look_for_ending,
     reach_play,
+    value_places,
 )
 from practice_adapter import PracticeAdapter
 
@@ -190,8 +213,10 @@ def test_nothing_to_name_stops_at_mapping_and_skips_the_rest() -> None:
         "power-on; mapped from frame 0 all the same"
     ) in result.steps[1].text()
     assert "to reach play" not in result.steps[1].text()
-    # T-630b: one button can't be held together with another, and the step says so.
-    assert result.steps[1].text().splitlines()[2].strip() == (
+    # T-630b: one button can't be held together with another, and the step says so (the
+    # fourth line since T-704 put the line on memory areas that show others third; was [2]).
+    assert result.steps[1].text().splitlines()[2].strip() == "no memory area shows another's bytes"
+    assert result.steps[1].text().splitlines()[3].strip() == (
         "buttons held together: the pad has fewer than two buttons, so there is none"
     )
     assert all("step 2 wasn't done" in s.text() for s in result.steps[2:])
@@ -500,8 +525,9 @@ def test_step_2_learns_what_buttons_do_together_from_the_clean_start(
     pad = [b.name for b in caps.buttons]
     tried = {frozenset(h.buttons) for h in found.held}
     assert tried == {frozenset(c) for size in (1, 2, 3) for c in itertools.combinations(pad, size)}
-    assert said[1].splitlines()[2].strip() == f"buttons held together: {found.claim()}"
-    assert said[1].splitlines()[2].strip().startswith("buttons held together: held for 20 ")
+    # the fourth line since T-704 put the line on memory areas that show others third (was [2])
+    assert said[1].splitlines()[3].strip() == f"buttons held together: {found.claim()}"
+    assert said[1].splitlines()[3].strip().startswith("buttons held together: held for 20 ")
 
 
 def test_the_player_made_after_step_2_thinks_ahead_with_what_was_learned() -> None:
@@ -577,6 +603,7 @@ def exploring(play: int, frames: int, told: Sequence[int]) -> list[str]:
 EVERY_NOW = [
     "step 1 of 7: connecting to the emulator",
     "step 2 of 7: finding the way into play",
+    "step 2 of 7: finding memory areas that show others",  # T-704
     "step 2 of 7: learning what each button does",
     "step 2 of 7: learning what buttons do together",
     *exploring(1, 605, [*range(30, 601, 30), 605]),
@@ -620,6 +647,7 @@ class Connecting(PracticeAdapter):
 NAMED_WORK = {
     "step 1 of 7: connecting to the emulator": "work: connect",
     "step 2 of 7: finding the way into play": "work: reach_play",
+    "step 2 of 7: finding memory areas that show others": "work: find_views",  # T-704
     "step 2 of 7: learning what each button does": "work: learn_controls",
     "step 2 of 7: learning what buttons do together": "work: learn_together",
     "step 2 of 7: playing to explore, play 1 of 2": "work: explore_inputs",
@@ -654,6 +682,7 @@ def test_each_text_is_said_just_before_its_work_and_before_its_step_is_said(
 
     for name in (
         "reach_play",
+        "find_views",  # T-704
         "learn_controls",
         "learn_together",
         "explore_inputs",
@@ -712,6 +741,7 @@ def test_a_run_that_stops_early_says_only_the_work_it_started() -> None:
     assert texts == [
         "step 1 of 7: connecting to the emulator",
         "step 2 of 7: finding the way into play",
+        "step 2 of 7: finding memory areas that show others",  # T-704
         "step 2 of 7: learning what each button does",
         *SMALL_EXPLORING,
         "step 2 of 7: naming lives, health, position and progress",
@@ -982,16 +1012,475 @@ def digest(lines: Sequence[str]) -> str:
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
+# T-704 adds to every demonstration what finding the memory areas that show others costs: on
+# a game where none does, one save, eight reads of its one area at eight moments, seven
+# stretches of ten frames each with a button held, the buttons let go, one load and one release.
+VIEWS_REQUESTS = {
+    "advance_frames": 7,
+    "current_frame": 7,  # one after each advance
+    "load_state": 1,
+    "read_memory": 8,
+    "release_state": 1,
+    "save_state": 1,
+    "set_buttons": 8,
+}
+VIEWS_PLAYED = 70
+NO_VIEWS_LINE = "   no memory area shows another's bytes"
+
+
+def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
+    """The step texts without T-704's line in step 2, and the findings (subject, a tab, claim)
+    without T-704's finding: what the demonstration said and recorded before T-704."""
+    assert demo.notebook is not None
+    texts = [s.text() for s in demo.steps]
+    lines = texts[1].split("\n")
+    assert lines[2] == NO_VIEWS_LINE  # after the way-in line
+    texts[1] = "\n".join(lines[:2] + lines[3:])
+    findings = [f"{f.subject}\t{f.claim}" for f in demo.notebook if f.subject != VIEWS]
+    return texts, findings
+
+
 def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
-    """T5 (AC 5): the log line changes nothing the demonstration says, records or asks for."""
+    """T5 (AC 5): the log line changes nothing the demonstration says, records or asks for.
+
+    Updated on purpose by T-704 (T8): the step texts and findings are compared without its
+    line and its finding, still with main's digests; the frames played were 17746 and are
+    17746 + 70; the requests were MAIN_REQUESTS and are MAIN_REQUESTS + VIEWS_REQUESTS.
+    """
     game = Counted(13)
     demo = demonstrate(game, settings=SMALL)
     assert demo.notebook is not None
-    findings = [f"{f.subject}\t{f.claim}" for f in demo.notebook]
+    texts, findings = without_views(demo)
     assert [s.number for s in demo.steps] == list(range(1, 8))
-    assert digest([s.text() for s in demo.steps]) == MAIN_STEPS
+    assert digest(texts) == MAIN_STEPS
     assert len(findings) == MAIN_FINDING_COUNT
     assert digest(findings) == MAIN_FINDINGS
     assert not any(BY_REGION.strip() in f for f in findings)  # a log line, never a finding
-    assert game.played == MAIN_PLAYED
-    assert dict(game.requests) == MAIN_REQUESTS
+    assert game.played == MAIN_PLAYED + VIEWS_PLAYED
+    assert dict(game.requests) == dict(Counter(MAIN_REQUESTS) + Counter(VIEWS_REQUESTS))
+
+
+# --- T-704 T8 (AC 8): nothing is left out on the practice game and the scripted side-scroller ----
+
+# Measured on main at 9c88aa6, before T-704 changed anything, in the same way as MAIN_STEPS:
+# the step texts (with the save states' ids, which hold the emulator object's id and so differ
+# from run to run, written as "practice-X-") and the findings as SHA-256 digests, the frames
+# played, and for the practice game the requests. On Python 3.11 the frames a whole
+# demonstration plays after step 3 depend on the run's hash seed, on main as here (152,999 or
+# 152,359 frames with PYTHONHASHSEED 0 to 5; its steps and findings are the same every time;
+# 3.13 plays 152,999 each time), so for it the frames and requests are compared with the same
+# demonstration in the same run without T-704's work, not with main's numbers.
+MAIN_ON = {
+    "practice game, seed 99": (
+        "a170ffbcc4cc83c580845e1e0b8b1859e3e8bb774bb7c2d2e36682887bf5c577",
+        53,
+        "86204859f6e70ffdf8a17c6db6cc2a9b0d6b8457d65587b19d85282ed479d25d",
+        17746,
+    ),
+    "practice game, seed 13, every step": (
+        "b27b2ecf6311abd11e2292750ca38ef5ca7b77b27d44afc292c3fc101780ce8f",
+        139,
+        "dc47cfc3790270ae70002d95fe63a84d82fc4d2a9fd09be8811db40a11122ea7",
+        152999,
+    ),
+    "scripted side-scroller": (
+        "36cf5d787b28f0581820e1da2ea55c7ce2d94ab1568ab6c5585b6205f482dc32",
+        24,
+        "9ca163716fc7303d538723ee72de0bc6c654b94c19e24260d3c938b8d3a13130",
+        7778,
+    ),
+}
+MAIN_REQUESTS_WHOLE = {
+    "advance_frames": 152999,
+    "connect": 1,
+    "current_frame": 494679,
+    "game_id": 9381,
+    "load_state": 9498,
+    "power_on": 1,
+    "read_memory": 161655,
+    "release_state": 2803,
+    "save_state": 2810,
+    "screen": 1460,
+    "set_buttons": 153062,
+    "write_memory": 35912,
+}
+
+
+def same_ids(text: str) -> str:
+    return re.sub(r"practice-[0-9a-f]+-", "practice-X-", text)
+
+
+@pytest.mark.parametrize("which", list(MAIN_ON))
+def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> None:
+    """T8 (AC 8): apart from the new ``now`` text, step line and finding, as measured on main."""
+    steps, count, findings_digest, played = MAIN_ON[which]
+    game: EmulatorAdapter
+    if which == "scripted side-scroller":
+        game, settings = Scroller(), SMALL
+    elif which == "practice game, seed 99":
+        game, settings = Counted(99), SMALL
+    else:
+        game, settings = Counted(13), WHOLE
+    game.connect()
+    frames: list[int] = []
+    game.watch_frames(lambda _frame, count: frames.append(count))
+    texts: list[str] = []
+    demo = demonstrate(game, settings=settings, now=texts.append)
+    assert game.left_out == ()
+    assert [r.name for r in game.capabilities.regions] == ["RAM"]
+    assert texts[1:3] == [
+        "step 2 of 7: finding the way into play",
+        "step 2 of 7: finding memory areas that show others",
+    ]
+    assert demo.notebook is not None
+    views = demo.notebook.get(VIEWS)
+    assert views is not None
+    assert views.claim == "no memory area shows another's bytes"
+    assert views.confidence is Confidence.CONFIRMED
+    said, findings = without_views(demo)
+    assert digest([same_ids(t) for t in said]) == steps
+    assert len(findings) == count
+    assert digest(findings) == findings_digest
+    if settings is SMALL:
+        assert sum(frames) == played + VIEWS_PLAYED
+        if isinstance(game, Counted):
+            assert dict(game.requests) == dict(Counter(MAIN_REQUESTS) + Counter(VIEWS_REQUESTS))
+        return
+    assert demo.complete
+    assert isinstance(game, Counted)
+    assert sum(frames) in (played + VIEWS_PLAYED, 152359 + VIEWS_PLAYED)
+    # without T-704's work, in this same run: the frames and requests it adds and nothing else
+    plain = Counted(13)
+    plain.connect()
+    plain_frames: list[int] = []
+    plain.watch_frames(lambda _frame, count: plain_frames.append(count))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(demonstration, "_leave_out_views", lambda _state: NO_VIEWS_LINE.strip())
+        before = demonstrate(plain, settings=WHOLE)
+    assert [same_ids(s.text()) for s in before.steps] == [same_ids(s.text()) for s in demo.steps]
+    assert sum(frames) == sum(plain_frames) + VIEWS_PLAYED
+    assert dict(game.requests) == dict(plain.requests + Counter(VIEWS_REQUESTS))
+    if sum(plain_frames) == played:  # as on main with this hash seed: main's requests too
+        assert dict(plain.requests) == MAIN_REQUESTS_WHOLE
+
+
+# --- T-704 T9 (AC 9): a notebook kept from before names places in an area now left out ---------
+
+# The practice game seen through a scripted emulator with two more areas (defined here, no game
+# facts): Echo, 24 bytes of which 20 count up every frame a button is held; and Bus, 8 bytes of
+# its own that count up every frame, then the practice game's memory, then Echo twice. Echo is
+# what proves Bus a view (the practice game's memory changes too little in the moments to prove
+# anything by itself), so Bus is left out, and with it every place a notebook names in it.
+BUS_HEAD, ECHO = 8, 24
+
+
+class Bus(PracticeAdapter):
+    def __init__(self, seed: int) -> None:
+        super().__init__(seed)
+        self.echo = bytearray(ECHO)
+        self.saved: dict[str, bytes] = {}
+        self.asked: Counter[str] = Counter()  # reads and writes the lab asked for, by area
+        self.ram_size = 0
+
+    def read_memory(self, region: str, address: int, length: int) -> bytes:
+        self.asked[region] += 1
+        return super().read_memory(region, address, length)
+
+    def write_memory(
+        self, region: str, address: int, data: bytes | bytearray, *, source: str
+    ) -> WriteRecord:
+        self.asked[region] += 1
+        return super().write_memory(region, address, data, source=source)
+
+    def _do_connect(self) -> Capabilities:
+        caps = super()._do_connect()
+        (ram,) = caps.regions
+        self.ram_size = ram.size
+        regions = (
+            ram,
+            MemoryRegion("Echo", ECHO, True),
+            MemoryRegion("Bus", BUS_HEAD + ram.size + 2 * ECHO, True),
+        )
+        return Capabilities(caps.supported, regions, caps.buttons)
+
+    def _do_advance_frames(self, count: int) -> None:
+        for _ in range(count):
+            super()._do_advance_frames(1)
+            if self._held:
+                for i in range(20):
+                    self.echo[i] = (self.echo[i] + i + 1) % 256
+
+    def _bus(self) -> bytes:
+        frame = super()._do_current_frame().number
+        head = bytes((frame * (i + 3)) % 256 for i in range(BUS_HEAD))
+        ram = super()._do_read_memory("RAM", 0, self.ram_size)
+        return head + ram + bytes(self.echo) * 2
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        if region == "Bus":
+            return self._bus()[address : address + length]
+        if region == "Echo":
+            return bytes(self.echo[address : address + length])
+        return super()._do_read_memory(region, address, length)
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        if region == "Echo":
+            self.echo[address : address + len(data)] = data
+        elif region == "Bus":
+            for i, value in enumerate(data):
+                at = address + i - BUS_HEAD
+                if 0 <= at < self.ram_size:
+                    super()._do_write_memory("RAM", at, bytes([value]))
+                elif at >= self.ram_size:
+                    self.echo[(at - self.ram_size) % ECHO] = value
+        else:
+            super()._do_write_memory(region, address, data)
+
+    def _do_save_state(self) -> StateHandle:
+        handle = super()._do_save_state()
+        self.saved[handle.id] = bytes(self.echo)
+        return handle
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        super()._do_load_state(handle)
+        self.echo[:] = self.saved[handle.id]
+
+    def _do_power_on(self) -> None:
+        super()._do_power_on()
+        self.echo[:] = bytes(ECHO)
+
+
+BUS_CLAIM = (
+    "Bus shows Echo (2 times): left out, so each byte is watched once; 22 changing bytes of it "
+    "are in no other area and are no longer watched"
+)
+
+
+def on_bus(text: str) -> str:
+    """Text naming places in the practice game's memory, naming the same bytes in Bus."""
+    return re.sub(
+        r"\bRAM 0x([0-9A-Fa-f]+)", lambda m: f"Bus 0x{int(m.group(1), 16) + BUS_HEAD:04X}", text
+    )
+
+
+def moved(value: object) -> object:
+    """Evidence details with every place in the practice game's memory moved to Bus."""
+    if isinstance(value, str):
+        return on_bus(value)
+    if isinstance(value, Mapping):
+        details = {str(k): moved(v) for k, v in value.items()}
+        if details.get("region") == "RAM" and isinstance(details.get("address"), int):
+            details["region"] = "Bus"
+            details["address"] = int(details["address"]) + BUS_HEAD  # type: ignore[call-overload]
+        return details
+    if isinstance(value, list | tuple):
+        if len(value) == 2 and value[0] == "RAM" and isinstance(value[1], int):
+            return ["Bus", value[1] + BUS_HEAD]
+        return [moved(v) for v in value]
+    return value
+
+
+def moved_finding(finding: Finding) -> Finding:
+    evidence = tuple(
+        replace(e, summary=on_bus(e.summary), details=moved(e.details))  # type: ignore[arg-type]
+        for e in finding.evidence
+    )
+    return replace(
+        finding, subject=on_bus(finding.subject), claim=on_bus(finding.claim), evidence=evidence
+    )
+
+
+@functools.cache
+def learned() -> Notebook:
+    """What the lab learns of the practice game (seed 13) in a whole demonstration."""
+    demo = demonstrate(PracticeAdapter(13), settings=WHOLE)
+    assert demo.complete
+    assert demo.notebook is not None
+    return demo.notebook
+
+
+KINDS: dict[str, Callable[[Notebook, Finding], bool]] = {
+    "role": lambda _book, f: f.subject.startswith("role: "),
+    "value": lambda book, f: f.subject in value_places(book),
+    "input copy": lambda _book, f: (
+        f.subject.startswith(("input copy: ", "button ")) or f.subject == TOGETHER
+    ),
+    "end of level": lambda _book, f: (
+        f.subject in (END_OF_LEVEL, END_OF_GAME) or f.subject.startswith("progress: ")
+    ),
+    "everything": lambda _book, _f: True,
+}
+
+
+def kept(kind: str) -> Notebook:
+    """The notebook kept from before, with the findings of one kind naming places in Bus."""
+    book = learned()
+    chosen = [f for f in book if KINDS[kind](book, f)]
+    assert chosen
+    copy = Notebook(book.game)
+    for finding in book:
+        copy.record(moved_finding(finding) if finding in chosen else finding)
+    now = [copy.get(on_bus(f.subject)) for f in chosen]
+    assert all(f is not None and not names(f, "RAM") for f in now)  # none names RAM any more
+    assert any(f is not None and names(f, "Bus") for f in now)
+    return copy
+
+
+def names(finding: Finding, region: str) -> bool:
+    """Whether the finding names a place in ``region``, in its words or its details."""
+
+    def within(value: object) -> bool:
+        if isinstance(value, str):
+            return f"{region} 0x" in value
+        if isinstance(value, Mapping):
+            return value.get("region") == region or any(within(v) for v in value.values())
+        if isinstance(value, list | tuple):
+            return (len(value) == 2 and value[0] == region) or any(within(v) for v in value)
+        return False
+
+    texts = [finding.subject, finding.claim, *(e.summary for e in finding.evidence)]
+    return any(within(t) for t in texts) or any(within(e.details) for e in finding.evidence)
+
+
+def test_t9_with_a_kept_notebook_about_bus_the_lab_starts_maps_and_plays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T9 (AC 9): the whole demonstration, given the notebook kept from before."""
+    game = Bus(13)
+    when_left: list[int] = []
+    leave = Bus.leave_out
+
+    def leaving(adapter: Bus, names: Iterable[str]) -> None:
+        when_left.append(adapter.asked["Bus"])
+        leave(adapter, names)
+
+    monkeypatch.setattr(Bus, "leave_out", leaving)
+    demo = demonstrate(game, settings=WHOLE, known=kept("everything"))
+    assert demo.complete, demo.report()
+    assert game.left_out == ("Bus",)
+    assert demo.steps[1].lines[1] == BUS_CLAIM
+    assert "followed the way into play kept from before" in demo.steps[1].lines[0]
+    (before,) = when_left
+    assert game.asked["Bus"] == before  # nothing in Bus asked for once it was left out
+
+
+def left_out_bus(game: Bus) -> StateHandle:
+    """As the lab does: from power-on to play, that moment kept as the clean start, then Bus
+    found to be a view and left out. The start is given back."""
+    game.connect()
+    game.power_on()
+    reach_play(game)
+    start = game.save_state()
+    views = find_views(game)
+    assert [v.region for v in views] == ["Bus"]
+    game.leave_out(v.region for v in views)
+    game.asked.clear()
+    return start
+
+
+@pytest.mark.parametrize("kind", ["role", "value", "input copy", "end of level"])
+def test_t9_a_kept_finding_in_a_left_out_area_is_not_read_when_the_lab_plays(kind: str) -> None:
+    """T9 (AC 9): one test for each kind: the challenge played and its pass proved (or not)
+    with the kept notebook, without an error, and nothing in Bus asked for."""
+    game = Bus(13)
+    start = left_out_bus(game)
+    book = kept(kind)
+    engine = CheatEngine(game)
+    played = AttemptSettings(tries=1, max_frames=WHOLE.attempt_frames)
+    report = attempt(game, engine, book, CHALLENGE, settings=played, start=start)
+    (run,) = report.runs
+    proved = prove_counted_run(game, engine, book, run)
+    assert proved.proof is not None
+    assert proved.proof.holds
+    assert game.asked["Bus"] == 0
+    assert game.asked["RAM"] > 0
+    (line,) = report.lines
+    if kind == "role":  # said where the referee says such things
+        assert run.verdict.outcome is Outcome.CANT_BE_JUDGED
+        assert run.verdict.reason == "lives's memory (Bus) wasn't recorded"
+        assert line.endswith("can't be judged: lives's memory (Bus) wasn't recorded")
+    elif kind == "end of level":
+        assert "the progress value's memory (Bus) wasn't recorded" in line
+        assert run.verdict.outcome is Outcome.CANT_BE_JUDGED
+        look = look_for_ending(game, book, frames=30)
+        assert look.outcome is EndingOutcome.CANT_TELL
+        assert re.fullmatch(
+            r"Bus 0x[0-9A-F]{4}'s memory \(Bus\) isn't among the memory the lab watches, so it "
+            r"can't tell how far the game has got",
+            look.reason,
+        ), look.reason
+        game_over = Challenge("finish the game", Finish.GAME, (Rule(RuleKind.NO_CHEATS),))
+        ended = attempt(game, engine, book, game_over, settings=played, start=start)
+        (over,) = ended.runs
+        assert over.verdict.outcome is not Outcome.PASSED
+    else:  # the roles and the end of a level are still in the practice game's memory: the
+        # run is judged; whether this one play reaches the end is not what is tested here
+        assert run.verdict.outcome in (Outcome.PASSED, Outcome.FAILED)
+    assert game.asked["Bus"] == 0
+
+
+def test_t9_a_cheat_made_from_kept_findings_in_a_left_out_area_is_refused() -> None:
+    """T9 (AC 9): the cheats' places: refused when switched on (the Cheats tab says why)."""
+    game = Bus(13)
+    left_out_bus(game)
+    cheat = infinite_lives(kept("everything"))
+    assert cheat is not None
+    assert cheat.region == "Bus"
+    engine = CheatEngine(game)
+    with pytest.raises(InvalidValueError, match="no memory region named 'Bus'"):
+        engine.switch_on(cheat)
+    assert engine.active == ()
+    assert game.frame_hooks == ()
+    assert game.write_log.is_clean
+    assert game.asked["Bus"] == 0
+
+
+def test_t9_a_kept_setting_in_a_left_out_area_is_not_read() -> None:
+    """T9 (AC 9): a game setup rule whose setting is in Bus: said, not read, no error."""
+    game = Bus(13)
+    start = left_out_bus(game)
+    book = kept("everything")
+    subject = f"{SETTING}Bus 0x0010"
+    details = {
+        "kind": "setting",
+        "region": "Bus",
+        "address": 0x10,
+        "size": 1,
+        "order": None,
+        "screen": 0,
+        "button": "Right",
+        "plain": 0,
+        "values": (0, 1),
+    }
+    evidence = (
+        Evidence(
+            EvidenceKind.EXPERIMENT,
+            "played twice",
+            trials=2,
+            details={"kind": "setting unchosen", "region": "Bus", "address": 0x10, "value": 0},
+        ),
+        Evidence(
+            EvidenceKind.EXPERIMENT,
+            "Right tapped once",
+            trials=1,
+            details={**details, "taps": 1, "value": 1},
+        ),
+    )
+    book.record(Finding(subject, "set on the opening screens", Confidence.HIGH, evidence))
+    challenge = Challenge(
+        "at setting 1",
+        Finish.LEVEL,
+        (Rule(RuleKind.NO_CHEATS), Rule(RuleKind.SETTING, setting=subject, value=1)),
+    )
+    made = set_up(game, book, challenge)  # reaching the start at the chosen setting
+    assert not made.done
+    assert made.reason == (
+        f"{Rule(RuleKind.SETTING, setting=subject, value=1).describe()}: its memory (Bus) "
+        "isn't among the memory the lab watches"
+    )
+    played = AttemptSettings(tries=1, max_frames=WHOLE.attempt_frames)
+    report = attempt(game, CheatEngine(game), book, challenge, settings=played, start=start)
+    (run,) = report.runs
+    assert run.verdict.outcome is Outcome.CANT_BE_JUDGED
+    assert "Bus 0x0010's memory (Bus) wasn't recorded" in run.verdict.reason
+    assert game.asked["Bus"] == 0

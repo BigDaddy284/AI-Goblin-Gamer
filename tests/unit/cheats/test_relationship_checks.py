@@ -38,6 +38,7 @@ from ai_goblin_gamer.core import (
 )
 from ai_goblin_gamer.observation.recording import Recorder
 from ai_goblin_gamer.understanding import (
+    MANY,
     Confidence,
     Evidence,
     EvidenceKind,
@@ -450,3 +451,29 @@ def test_practice_game_checks_keep_every_rule() -> None:
     assert adapter.current_frame() == frame
     assert adapter.history == before
     assert all(w.source.startswith("cheat:") for w in adapter.write_log.records)
+
+
+def test_t4_a_big_change_is_not_watched_for_and_no_memory_is_read() -> None:
+    """T-711 T4 (AC 4): an effect that is a big change ("many values change at once") is never
+    looked up as a place: the check can't tell, and nothing is played, read or written."""
+    game, engine, notebook, c = prepared()
+    _replace_effect(notebook, [[MANY, "change at once"]])
+    reads: list[str] = []
+    real = game._do_read_memory
+
+    def counted(region: str, address: int, length: int) -> bytes:
+        reads.append(region)
+        return real(region, address, length)
+
+    game._do_read_memory = counted  # type: ignore[method-assign]
+    writes, frame = len(game.write_log), game.frame
+    result = check(game, engine, notebook, c)
+    assert result.outcome is CheckOutcome.CANT_TELL
+    assert result.reason == (
+        "the event is many values changing at once, not the same ones each time, so it can't "
+        "be watched for"
+    )
+    assert reads == []
+    assert len(game.write_log) == writes
+    assert game.frame == frame
+    assert notebook.get(RELATION) == result.finding  # nothing recorded

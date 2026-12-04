@@ -16,6 +16,7 @@ from ai_goblin_gamer.core import (
 )
 from ai_goblin_gamer.observation.recording import Recorder
 from ai_goblin_gamer.understanding import (
+    BIG_CHANGE,
     Candidate,
     CandidateKind,
     Confidence,
@@ -337,3 +338,25 @@ def test_a_steady_countdown_is_never_health() -> None:
     found = roles(notebook(link(HEALTH, LIVES), link(LIVES, LEVEL), clock))
     assert found[Role.LIVES].claim.startswith(f"{LIVES} is lives")
     assert not found[Role.HEALTH].claim.startswith(HEALTH)
+
+
+def big_change_link(source: str) -> Finding:
+    supports = tuple(Support((Frame(10 * (k + 1)),), "seen", value=0) for k in range(2))
+    return Relationship(
+        RelationKind.AT_LIMIT, BIG_CHANGE, None, source, "lowest", 0, supports
+    ).to_finding()
+
+
+def test_t4_a_big_change_is_never_a_value_that_goes_down() -> None:
+    """T-711 T4 (AC 4): "many values change at once when X is at its lowest" names nothing:
+    the big change is not a value, so it is neither what runs out nor what it costs; the
+    roles from the other links are as without it."""
+    alone = roles(notebook(big_change_link(HEALTH)))
+    assert all(f.confidence is Confidence.UNKNOWN for f in alone.values())
+    book = notebook(link(HEALTH, LIVES), link(LIVES, LEVEL), big_change_link(HEALTH))
+    with_it = roles(book)
+    without = roles(notebook(link(HEALTH, LIVES), link(LIVES, LEVEL)))
+    assert {r: (f.claim, f.confidence) for r, f in with_it.items()} == {
+        r: (f.claim, f.confidence) for r, f in without.items()
+    }
+    assert record_roles(book)  # recorded without an error

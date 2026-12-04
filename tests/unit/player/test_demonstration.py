@@ -40,6 +40,7 @@ from ai_goblin_gamer.player.demonstration import (
     CHALLENGE,
     CHEATS_OFF,
     LEARN_WITH_CHEATS,
+    NOW_NAMING,
     PLAY_CLEAN,
     SCOUT_WITH_CHEATS,
     SHOW_REFUSAL,
@@ -70,6 +71,7 @@ from ai_goblin_gamer.understanding import (
     Together,
     learn_together,
     look_for_ending,
+    map_game,
     reach_play,
     value_places,
 )
@@ -600,6 +602,25 @@ def exploring(play: int, frames: int, told: Sequence[int]) -> list[str]:
     return [head, *(f"{head}, frame {n} of {frames}" for n in told)]
 
 
+def naming(written: int) -> list[str]:
+    """What naming lives, health, position and progress says: as it starts, then each stage of
+    the mapping (T-711), ``written`` being how many findings it writes."""
+    head = "step 2 of 7: naming lives, health, position and progress"
+    stages = [
+        "probing memory",
+        "exploring, play 1 of 2",
+        "exploring, play 2 of 2",
+        "looking for values that change",
+        "looking for events",
+        "looking for relationships",
+        "looking for progress",
+        "trying each button",
+        f"writing {written} findings",
+        "naming lives, health and position",
+    ]
+    return [head, *(f"{head}: {stage}" for stage in stages)]
+
+
 EVERY_NOW = [
     "step 1 of 7: connecting to the emulator",
     "step 2 of 7: finding the way into play",
@@ -608,7 +629,7 @@ EVERY_NOW = [
     "step 2 of 7: learning what buttons do together",
     *exploring(1, 605, [*range(30, 601, 30), 605]),
     *exploring(2, 605, [*range(30, 601, 30), 605]),
-    "step 2 of 7: naming lives, health, position and progress",
+    *naming(102),  # T-711; measured: the practice game, seed 13
     "step 2 of 7: testing limits with cheats",
     "step 2 of 7: measuring what running out costs",
     "step 2 of 7: measuring what gets out of a hit",
@@ -744,7 +765,7 @@ def test_a_run_that_stops_early_says_only_the_work_it_started() -> None:
         "step 2 of 7: finding memory areas that show others",  # T-704
         "step 2 of 7: learning what each button does",
         *SMALL_EXPLORING,
-        "step 2 of 7: naming lives, health, position and progress",
+        *naming(7),  # T-711; measured: the still game
         "step 2 of 7: testing limits with cheats",
         "step 2 of 7: measuring what running out costs",
         "step 2 of 7: measuring what gets out of a hit",
@@ -848,6 +869,35 @@ class Counted(PracticeAdapter):
     def _do_power_on(self) -> None:
         self._count("power_on")
         super()._do_power_on()
+
+
+def test_t8_naming_says_each_stage_of_the_mapping_while_it_maps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-711 T8 (AC 8): the ``now`` texts of step 2's naming carry the mapping's stage, each
+    said while map_game is at work, in the order map_game tells them."""
+    heard: list[str] = []
+    real = map_game
+
+    def marked(*args: object, **kwargs: object) -> object:
+        heard.append("work: map_game")
+        done = real(*args, **kwargs)  # type: ignore[arg-type]
+        heard.append("done: map_game")
+        return done
+
+    monkeypatch.setattr(demonstration, "map_game", marked)
+    result = demonstrate(
+        PracticeAdapter(13), settings=WHOLE, now=lambda text: heard.append(f"now: {text}")
+    )
+    assert result.complete, result.report()
+    begin, end = heard.index("work: map_game"), heard.index("done: map_game")
+    assert heard[begin - 1] == f"now: {NOW_NAMING}"
+    assert [e.removeprefix("now: ") for e in heard[begin + 1 : end]] == naming(102)[1:]
+    assert all(e.startswith(f"now: {NOW_NAMING}: ") for e in heard[begin + 1 : end])
+    assert not [e for e in heard[end:] if e.startswith(f"now: {NOW_NAMING}")]
+    assert demonstration.now_naming("looking for events") == (
+        "step 2 of 7: naming lives, health, position and progress: looking for events"
+    )
 
 
 def test_saying_what_it_is_doing_costs_nothing() -> None:

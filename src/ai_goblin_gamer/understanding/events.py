@@ -3,6 +3,9 @@
 Nothing here knows what an event means. It notices rare changes in candidate values and
 scene cuts on screen, groups changes that happen together into occurrences, and groups
 occurrences that look the same (the same values moving the same way) into kinds of event.
+A moment at which more than ``MOST_TOGETHER`` different values change is a big change: all
+big changes are one kind, "many values change at once", so neither the kinds nor what is
+written about them grow with how many values moved (T-711).
 """
 
 from __future__ import annotations
@@ -24,6 +27,10 @@ SCREEN = "the screen"
 DEFAULT_WINDOW = 2
 DEFAULT_RARE = 0.1
 DEFAULT_SCREEN_CUT = 0.5
+MOST_TOGETHER = 24  # more different values than this changing in one occurrence: a big change
+MANY = "many values"  # a big change's part: not a memory value, never a place (as the screen)
+AT_ONCE = "change at once"
+BIG_CHANGE: tuple[tuple[str, str], ...] = ((MANY, AT_ONCE),)
 
 
 def value_series(
@@ -77,8 +84,52 @@ class Occurrence:
         return tuple(sorted({c.frame for c in self.changes}, key=lambda f: f.number))
 
     @property
+    def values(self) -> int:
+        """How many different memory values changed (the screen is not a value)."""
+        return len({c.subject for c in self.changes if c.subject != SCREEN})
+
+    @property
+    def big(self) -> bool:
+        return self.values > MOST_TOGETHER
+
+    @property
     def signature(self) -> tuple[tuple[str, str], ...]:
+        if self.big:
+            return BIG_CHANGE
         return tuple(sorted({(c.subject, c.direction) for c in self.changes}))
+
+    def evidence(self) -> Evidence:
+        """What was seen at this occurrence: for a big change, the count and the first
+        ``MOST_TOGETHER`` changes only."""
+        changes = self.changes[:MOST_TOGETHER] if self.big else self.changes
+        summary = (
+            f"{self.values} values changed at once"
+            if self.big
+            else ", ".join(
+                f"{c.subject} {c.before} to {c.after}" if c.subject != SCREEN else f"{SCREEN} cut"
+                for c in self.changes
+            )
+        )
+        details: dict[str, object] = {
+            "changes": [
+                {
+                    "subject": c.subject,
+                    "frame": c.frame.number,
+                    "before": c.before,
+                    "after": c.after,
+                }
+                for c in changes
+            ]
+        }
+        if self.big:
+            details["values"] = self.values
+            details["count"] = len(self.changes)
+        return Evidence(
+            EvidenceKind.RECORDING,
+            f"at frame {self.frames[0].number}: {summary}",
+            frames=self.frames,
+            details=details,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,31 +151,7 @@ class EventKind:
         return f"{together}{moment}, seen {times} time{'s' if times != 1 else ''}"
 
     def to_finding(self) -> Finding:
-        evidence = tuple(
-            Evidence(
-                EvidenceKind.RECORDING,
-                f"at frame {o.frames[0].number}: "
-                + ", ".join(
-                    f"{c.subject} {c.before} to {c.after}"
-                    if c.subject != SCREEN
-                    else f"{SCREEN} cut"
-                    for c in o.changes
-                ),
-                frames=o.frames,
-                details={
-                    "changes": [
-                        {
-                            "subject": c.subject,
-                            "frame": c.frame.number,
-                            "before": c.before,
-                            "after": c.after,
-                        }
-                        for c in o.changes
-                    ]
-                },
-            )
-            for o in self.occurrences
-        )
+        evidence = tuple(o.evidence() for o in self.occurrences)
         confidence = Confidence.HIGH if len(evidence) >= 2 else Confidence.MEDIUM
         return Finding(self.subject, self.claim(), confidence, evidence)
 

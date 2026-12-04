@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from ai_goblin_gamer.core import Frame, GameId, InvalidValueError
+from ai_goblin_gamer.ui.map_model import game_map
 from ai_goblin_gamer.ui.wording import (
     OTHER,
     VALUES,
@@ -18,16 +19,23 @@ from ai_goblin_gamer.ui.wording import (
     marks,
 )
 from ai_goblin_gamer.understanding import (
+    BIG_CHANGE,
     END_OF_GAME,
     END_OF_LEVEL,
+    Change,
     Confidence,
+    EventKind,
     Evidence,
     EvidenceKind,
     Finding,
     Judgement,
     Notebook,
+    Occurrence,
+    RelationKind,
+    Relationship,
     Verdict,
 )
+from ai_goblin_gamer.understanding.relationships import Support
 
 GAME = GameId("TEST", "crc32", "06010000")
 
@@ -330,3 +338,30 @@ def test_a_value_named_by_its_own_claim_is_this_value() -> None:
         "this value is health, so this value is lives"
     )
     assert wording.plain("RAM 0x01D7 is low") == "health is low"
+
+
+def test_t4_a_big_change_has_no_place_and_reads_plainly() -> None:
+    """T-711 T4 (AC 4): the interface's words for a big change and for a relationship with
+    one: kinds Events and Links, no place, "many values" never taken for a place or named."""
+    changes = tuple(Change(f"RAM 0x{n:04X}", Frame(40), 0, 1) for n in range(30))
+    event = EventKind(BIG_CHANGE, (Occurrence(changes), Occurrence(changes))).to_finding()
+    supports = tuple(Support((Frame(f),), f"seen at {f}", value=0) for f in (40, 90))
+    link = Relationship(
+        RelationKind.AT_LIMIT, BIG_CHANGE, None, "RAM 0x0001", "lowest", 0, supports
+    ).to_finding()
+    notebook = book(candidate(1), event, link)
+    wording = Wording(notebook)
+    assert kind_of(event) == "Events"
+    assert kind_of(link) == "Links"
+    assert wording.own_place(event) is None
+    assert wording.own_place(link) is None
+    assert wording.says(event) == "many values change at once, seen 2 times"
+    assert wording.says(link) == (
+        "many values change at once only when value 1 is at its lowest value (0), "
+        "every time (2 times)"
+    )
+    assert wording.evidence_line(event.evidence[0]).endswith("30 values changed at once")
+    assert all("many values" not in name for name in wording.names)
+    assert details_lines(event)
+    groups = game_map(notebook)
+    assert all(e.subject not in (event.subject, link.subject) for g in groups for e in g.entries)

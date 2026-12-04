@@ -2,11 +2,17 @@
 
 Found from recordings and kept only when they hold every time, in every recording given.
 They stay at most "high": changing a value on purpose to see what follows needs cheats (E-4).
+
+The search is bounded (T-711): only the ``MOST_KINDS`` kinds of event seen most often are
+compared, each recording's occurrences are indexed by kind once, and each candidate's series is
+built once for each recording. Where no bound is reached it finds what it always found, in the
+same order.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -22,6 +28,7 @@ from ai_goblin_gamer.understanding.findings import Confidence, Evidence, Evidenc
 DEFAULT_WITHIN = 60
 MIN_TIMES = 2
 MAX_SHARE_AT_LIMIT = 0.25
+MOST_KINDS = 40  # only the kinds of event seen most often are compared, as cause and effect
 
 Signature = tuple[tuple[str, str], ...]
 Observation = tuple[Recording, Sequence[EventKind]]
@@ -106,16 +113,44 @@ def _start(occurrence: Occurrence) -> int:
     return occurrence.frames[0].number
 
 
+@dataclass(frozen=True, slots=True)
+class _Seen:
+    """One recording, its occurrences indexed by kind once, and its candidates' series."""
+
+    recording: Recording
+    by_kind: Mapping[Signature, Sequence[Occurrence]]
+    series: dict[tuple[str, int, int, str | None], npt.NDArray[np.int64]]
+
+    def occurrences(self, signature: Signature) -> Sequence[Occurrence]:
+        return self.by_kind.get(signature, ())
+
+    def series_of(self, candidate: Candidate) -> npt.NDArray[np.int64]:
+        """The candidate's series in this recording, built once (by where the value is)."""
+        place = (candidate.region, candidate.address, candidate.size, candidate.order)
+        found = self.series.get(place)
+        if found is None:
+            found = self.series[place] = candidate_series(self.recording, candidate)
+        return found
+
+
+def _seen(observation: Observation) -> _Seen:
+    recording, kinds = observation
+    by_kind: dict[Signature, list[Occurrence]] = {}
+    for kind in kinds:  # in the kinds' order, as a walk over them would meet them
+        by_kind.setdefault(kind.signature, []).extend(kind.occurrences)
+    return _Seen(recording, by_kind, {})
+
+
 def _follows(
-    observations: Sequence[Observation], cause: Signature, effect: Signature, within: int
+    observations: Sequence[_Seen], cause: Signature, effect: Signature, within: int
 ) -> Relationship | None:
     supports: list[Support] = []
     effects_total = 0
     effects_after_cause = 0
-    for recording, kinds in observations:
-        last_frame = recording.records[-1].frame.number
-        causes = [o for k in kinds if k.signature == cause for o in k.occurrences]
-        effects = [o for k in kinds if k.signature == effect for o in k.occurrences]
+    for seen in observations:
+        last_frame = seen.recording.records[-1].frame.number
+        causes = seen.occurrences(cause)
+        effects = seen.occurrences(effect)
         effects_total += len(effects)
         for e in effects:
             if any(0 < _start(e) - c.frames[-1].number <= within for c in causes):
@@ -155,22 +190,19 @@ def _limit_of(series: npt.NDArray[np.int64], value: int) -> str | None:
 
 
 def _at_limit(
-    observations: Sequence[Observation], effect: Signature, candidate: Candidate
+    observations: Sequence[_Seen], effect: Signature, candidate: Candidate
 ) -> Relationship | None:
     series_all = []
     before_values: list[tuple[Occurrence, int]] = []
-    for recording, kinds in observations:
-        series = candidate_series(recording, candidate)
+    for seen in observations:
+        series = seen.series_of(candidate)
         series_all.append(series)
-        first_frame = recording.records[0].frame.number
-        for kind in kinds:
-            if kind.signature != effect:
-                continue
-            for occurrence in kind.occurrences:
-                index = _start(occurrence) - first_frame - 1
-                if index < 0:
-                    return None  # can't see the value before it
-                before_values.append((occurrence, int(series[index])))
+        first_frame = seen.recording.records[0].frame.number
+        for occurrence in seen.occurrences(effect):
+            index = _start(occurrence) - first_frame - 1
+            if index < 0:
+                return None  # can't see the value before it
+            before_values.append((occurrence, int(series[index])))
     if len(before_values) < MIN_TIMES:
         return None
     values = {v for _, v in before_values}
@@ -208,13 +240,35 @@ def _checked_observations(observations: Iterable[Observation]) -> tuple[Observat
     return chosen
 
 
-def find_relationships(
+@dataclass(frozen=True, slots=True)
+class RelationshipSearch:
+    """What a search found, and how far it looked: ``kinds`` kinds of event were seen over
+    all the recordings and the ``compared`` seen most often were compared."""
+
+    relationships: tuple[Relationship, ...]
+    kinds: int
+    compared: int
+
+
+def most_seen(observations: Iterable[Observation], most: int = MOST_KINDS) -> list[Signature]:
+    """The ``most`` kinds of event seen most often over all the recordings (ties: the
+    signature's order), in the signature's order."""
+    times: Counter[Signature] = Counter()
+    for _, kinds in observations:
+        for kind in kinds:
+            times[kind.signature] += len(kind.occurrences)
+    chosen = sorted(times, key=lambda s: (-times[s], s))[:most]
+    return sorted(chosen)
+
+
+def relationship_search(
     observations: Iterable[Observation],
     candidates: Iterable[Candidate],
     *,
     within: int = DEFAULT_WITHIN,
-) -> tuple[Relationship, ...]:
-    """Relationships that hold in every one of the given recordings."""
+) -> RelationshipSearch:
+    """Relationships that hold in every one of the given recordings, among the kinds of event
+    seen most often (``MOST_KINDS``)."""
     if isinstance(within, bool) or not isinstance(within, int) or within < 1:
         raise InvalidValueError(f"within must be a positive number of frames, got {within!r}")
     chosen = _checked_observations(observations)
@@ -222,19 +276,31 @@ def find_relationships(
     for candidate in values:
         if not isinstance(candidate, Candidate):
             raise InvalidValueError(f"expected a Candidate, got {candidate!r}")
-    signatures = sorted({k.signature for _, kinds in chosen for k in kinds})
+    every = {k.signature for _, kinds in chosen for k in kinds}
+    signatures = most_seen(chosen)
+    seen = [_seen(o) for o in chosen]
     found: list[Relationship] = []
     for cause in signatures:
         for effect in signatures:
             if cause != effect:
-                relation = _follows(chosen, cause, effect, within)
+                relation = _follows(seen, cause, effect, within)
                 if relation is not None:
                     found.append(relation)
     for effect in signatures:
         for candidate in values:
             if candidate.kind is CandidateKind.COUNTER and candidate.details.get("interval"):
                 continue  # clocks are at every value sooner or later
-            relation = _at_limit(chosen, effect, candidate)
+            relation = _at_limit(seen, effect, candidate)
             if relation is not None:
                 found.append(relation)
-    return tuple(found)
+    return RelationshipSearch(tuple(found), len(every), len(signatures))
+
+
+def find_relationships(
+    observations: Iterable[Observation],
+    candidates: Iterable[Candidate],
+    *,
+    within: int = DEFAULT_WITHIN,
+) -> tuple[Relationship, ...]:
+    """Relationships that hold in every one of the given recordings (``relationship_search``'s)."""
+    return relationship_search(observations, candidates, within=within).relationships

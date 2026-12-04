@@ -9,6 +9,9 @@ from ai_goblin_gamer.adapters import ScreenImage
 from ai_goblin_gamer.core import Frame, GameId, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord, Recorder, Recording
 from ai_goblin_gamer.understanding import (
+    BIG_CHANGE,
+    MANY,
+    MOST_TOGETHER,
     Candidate,
     CandidateKind,
     Confidence,
@@ -202,3 +205,105 @@ def test_practice_game_black_box() -> None:
         assert len(finding.evidence) == len(kind.occurrences)
     frames = np.array([o.frames[0].number for k in kinds for o in k.occurrences])
     assert len(frames) == len(set(frames.tolist()))  # every occurrence is its own moment
+
+
+# --- T-711: a big change is one kind --------------------------------------------------------
+
+
+def together(addresses: range, at: tuple[int, ...]) -> dict[int, Callable[[int], int]]:
+    """Columns that each go up by one at every frame of ``at`` (irregular moments, so no
+    column looks like a clock)."""
+    return {a: (lambda i: sum(1 for f in at if f <= i)) for a in addresses}
+
+
+def wide(columns: dict[int, Callable[[int], int]], size: int = 64) -> Recording:
+    recording = Recording(GAME, ("RAM",))
+    for i in range(FRAMES + 1):
+        ram = bytearray(size)
+        for address, value in columns.items():
+            ram[address] = value(i) & 0xFF
+        recording._append(FrameRecord(Frame(i), frozenset(), {"RAM": bytes(ram)}))
+    return recording
+
+
+def test_t3_twenty_five_values_at_once_are_a_big_change() -> None:
+    """T3 (AC 3): 25 values changing in one window give the kind "many values change at once",
+    and its finding's evidence holds the counts and the first 24 changes only."""
+    assert MOST_TOGETHER == 24
+    recording = wide(together(range(25), (40, 170)))
+    (kind,) = find_events(recording, find_candidates(recording, "RAM"))
+    assert kind.signature == BIG_CHANGE == ((MANY, "change at once"),)
+    assert kind.subject == "event: many values change at once"
+    assert kind.claim() == "many values change at once, seen 2 times"
+    finding = kind.to_finding()
+    assert finding.confidence is Confidence.HIGH
+    first = finding.evidence[0]
+    assert first.summary == "at frame 40: 25 values changed at once"
+    assert first.frames == (Frame(40),)
+    assert first.details["values"] == 25
+    assert first.details["count"] == 25
+    changes = first.details["changes"]
+    assert len(changes) == 24  # the first 24 only
+    assert changes[0] == {"subject": "RAM 0x0000", "frame": 40, "before": 0, "after": 1}
+    assert changes[-1]["subject"] == "RAM 0x0017"
+    assert finding.evidence[1].summary == "at frame 170: 25 values changed at once"
+
+
+def test_t3_twenty_four_values_at_once_are_an_ordinary_kind() -> None:
+    """T3 (AC 3): 24 values give the ordinary kind, with its 24 parts."""
+    recording = wide(together(range(24), (40, 170)))
+    (kind,) = find_events(recording, find_candidates(recording, "RAM"))
+    assert kind.signature == tuple((f"RAM 0x{a:04X}", "goes up") for a in range(24))
+    assert len(kind.signature) == 24
+    assert kind.subject.startswith("event: RAM 0x0000 goes up, RAM 0x0001 goes up, ")
+    evidence = kind.to_finding().evidence[0]
+    assert evidence.summary.startswith("at frame 40: RAM 0x0000 0 to 1, RAM 0x0001 0 to 1, ")
+    assert len(evidence.details["changes"]) == 24
+    assert "values" not in evidence.details
+    assert "count" not in evidence.details
+
+
+def test_t3_two_big_changes_of_different_values_are_one_kind_seen_twice() -> None:
+    """T3 (AC 3): different values, and a different number of them, are the same big change."""
+    columns = together(range(30), (40,))  # 30 values at 40
+    columns |= together(range(32, 60), (170,))  # 28 others at 170
+    recording = wide(columns)
+    (kind,) = find_events(recording, find_candidates(recording, "RAM"))
+    assert kind.signature == BIG_CHANGE
+    assert len(kind.occurrences) == 2
+    assert kind.claim() == "many values change at once, seen 2 times"
+    first, second = kind.to_finding().evidence
+    assert first.summary == "at frame 40: 30 values changed at once"
+    assert (first.details["values"], first.details["count"]) == (30, 30)
+    assert second.summary == "at frame 170: 28 values changed at once"
+    assert (second.details["values"], second.details["count"]) == (28, 28)
+    assert {c["subject"] for c in second.details["changes"]} == {
+        f"RAM 0x{a:04X}" for a in range(32, 56)
+    }
+
+
+def test_t3_the_screen_is_not_one_of_the_values() -> None:
+    """24 values and a scene cut are 24 values: the ordinary kind, the cut a part of it."""
+    columns = together(range(24), (100,))
+    recording = Recording(GAME, ("RAM",))
+    for i in range(FRAMES + 1):
+        ram = bytearray(64)
+        for address, value in columns.items():
+            ram[address] = value(i) & 0xFF
+        shot = DARK if i < 100 else LIGHT
+        recording._append(FrameRecord(Frame(i), frozenset(), {"RAM": bytes(ram)}, shot))
+    (kind,) = find_events(recording, find_candidates(recording, "RAM"))
+    assert len(kind.signature) == 25
+    assert ("the screen", "cuts") in kind.signature
+    assert kind.occurrences[0].values == 24
+
+
+def test_t3_a_value_changing_twice_counts_once() -> None:
+    """Different values are counted, not changes: 24 values, one of them twice, is ordinary."""
+    columns = together(range(23), (100,))
+    columns[23] = lambda i: sum(1 for f in (100, 101) if f <= i)
+    recording = wide(columns)
+    (kind,) = find_events(recording, find_candidates(recording, "RAM"))
+    assert kind.signature != BIG_CHANGE
+    assert len(kind.occurrences[0].changes) == 25
+    assert kind.occurrences[0].values == 24

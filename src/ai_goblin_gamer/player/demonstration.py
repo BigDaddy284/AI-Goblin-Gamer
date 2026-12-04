@@ -149,6 +149,11 @@ VIEW_FRAMES = 10  # the frames between them
 ALL_VIEWS = "memory areas that show others: every memory area would be left out, so none is"
 
 
+def now_naming(stage: str) -> str:
+    """The text for a stage of naming lives, health, position and progress (T-711)."""
+    return f"{NOW_NAMING}: {stage}"
+
+
 def now_exploring(play: int, done: int | None = None, frames: int | None = None) -> str:
     """The text for an exploring play: as it starts, or ``done`` of its ``frames`` in."""
     text = _doing(2, f"playing to explore, play {play} of {EXPLORE_PLAYS}")
@@ -399,6 +404,7 @@ def _map(state: _Run) -> bool:
         book,
         MappingSettings(play_frames=plan.explore_frames, plays=2),
         inputs=state.plays,
+        progress=lambda stage: state.now(now_naming(stage)),
     )
     state.decide(LEARN_WITH_CHEATS)
     state.now(NOW_LIMITS)

@@ -17,6 +17,9 @@ from ai_goblin_gamer.understanding.escapes import (
     measure_escapes,
 )
 from ai_goblin_gamer.understanding.events import (
+    BIG_CHANGE,
+    MANY,
+    MOST_TOGETHER,
     Change,
     EventKind,
     Occurrence,
@@ -47,6 +50,9 @@ from ai_goblin_gamer.understanding.finish import (
 )
 from ai_goblin_gamer.understanding.hits import HIT_KIND, HITS, find_hit_kinds
 from ai_goblin_gamer.understanding.mapping import (
+    MOST_EVENT_FINDINGS,
+    MOST_RELATIONSHIP_FINDINGS,
+    SEARCH_LIMITS,
     MappingReport,
     MappingSettings,
     lab_inputs,
@@ -84,9 +90,12 @@ from ai_goblin_gamer.understanding.play_rules import (
     make_rule,
 )
 from ai_goblin_gamer.understanding.relationships import (
+    MOST_KINDS,
     RelationKind,
     Relationship,
+    RelationshipSearch,
     find_relationships,
+    relationship_search,
 )
 from ai_goblin_gamer.understanding.roles import Role, name_values, record_roles, role_place
 from ai_goblin_gamer.understanding.settings import (
@@ -108,14 +117,21 @@ from ai_goblin_gamer.understanding.together import TOGETHER, Held, Together, lea
 from ai_goblin_gamer.understanding.views import NO_VIEWS, VIEWS, view_claim, views_finding
 
 __all__ = [
+    "BIG_CHANGE",
     "END_OF_GAME",
     "END_OF_LEVEL",
     "ESCAPES",
     "HITS",
     "HIT_KIND",
+    "MANY",
     "MEASURED",
+    "MOST_EVENT_FINDINGS",
+    "MOST_KINDS",
+    "MOST_RELATIONSHIP_FINDINGS",
+    "MOST_TOGETHER",
     "NO_VIEWS",
     "PLAY_START",
+    "SEARCH_LIMITS",
     "SETTING",
     "SETTINGS",
     "STAGE",
@@ -154,6 +170,7 @@ __all__ = [
     "Rejudged",
     "RelationKind",
     "Relationship",
+    "RelationshipSearch",
     "Rise",
     "Role",
     "RuleBook",
@@ -195,6 +212,7 @@ __all__ = [
     "reach_play",
     "record_roles",
     "rejudge_end_of_level",
+    "relationship_search",
     "retrace_play",
     "role_place",
     "run_lab_test",

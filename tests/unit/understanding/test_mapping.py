@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 from pathlib import Path
 
 import pytest
+from scroller_game import START, Scroller
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
@@ -19,7 +21,12 @@ from ai_goblin_gamer.core import (
 )
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
+    MOST_EVENT_FINDINGS,
+    MOST_KINDS,
+    MOST_RELATIONSHIP_FINDINGS,
+    SEARCH_LIMITS,
     Confidence,
+    MappingReport,
     MappingSettings,
     Notebook,
     lab_inputs,
@@ -231,3 +238,124 @@ def test_failure_restores_and_reraises() -> None:
     with pytest.raises(AdapterError, match="went quiet"):
         map_game(game, Notebook(game.game_id()), QUICK)
     assert game.frame == 7
+
+
+# --- T-711: what the mapping says it is doing, and what it records ----------------------------
+
+STAGES = [
+    "probing memory",
+    "exploring, play 1 of 2",
+    "exploring, play 2 of 2",
+    "looking for values that change",
+    "looking for events",
+    "looking for relationships",
+    "looking for progress",
+    "trying each button",
+    "writing 67 findings",  # measured: the practice game, seed 11, QUICK
+    "naming lives, health and position",
+]
+
+
+def test_t7_progress_says_every_stage_in_order(practice: PracticeAdapter) -> None:
+    """T7 (AC 7): every text in order on the practice game, each before its stage's work."""
+    heard: list[str] = []
+    real_advance = practice._do_advance_frames
+
+    def advance(count: int) -> None:
+        if not heard or heard[-1] != "frames":
+            heard.append("frames")
+        real_advance(count)
+
+    practice._do_advance_frames = advance  # type: ignore[method-assign]
+    notebook = Notebook(practice.game_id())
+    report = map_game(practice, notebook, QUICK, progress=heard.append)
+    said = [h for h in heard if h != "frames"]
+    assert said == STAGES
+    written = [s for s in report.recorded if not s.startswith("role: ")]
+    assert len(written) == 67
+    # The play's stages are followed by frames; the calculation's by none until the buttons.
+    for stage in ("probing memory", "exploring, play 1 of 2", "trying each button"):
+        assert heard[heard.index(stage) + 1] == "frames", stage
+    calculating = heard[
+        heard.index("looking for values that change") : heard.index("trying each button")
+    ]
+    assert "frames" not in calculating
+
+
+def test_t7_progress_that_isnt_callable_is_refused(practice: PracticeAdapter) -> None:
+    """T7 (AC 7): refused before anything is asked of the emulator."""
+    frame = practice.current_frame()
+    for bad in ("probing", 3, ["a"]):
+        with pytest.raises(InvalidValueError, match="progress must be callable"):
+            map_game(practice, Notebook(practice.game_id()), QUICK, progress=bad)  # type: ignore[arg-type]
+    assert practice.current_frame() == frame
+
+
+@pytest.mark.parametrize("stage", ["probing memory", "looking for events", "trying each button"])
+def test_t7_a_progress_that_raises_stops_the_mapping_with_the_game_put_back(
+    practice: PracticeAdapter, stage: str
+) -> None:
+    """T7 (AC 7): the error reaches the caller, nothing is written to the notebook and the game
+    is back at the moment it started from."""
+    practice.advance_frames(5)
+    frame = practice.current_frame()
+    memory = {
+        r.name: practice.read_memory(r.name, 0, r.size) for r in practice.capabilities.regions
+    }
+
+    def tell(text: str) -> None:
+        if text == stage:
+            raise RuntimeError(f"stopped at {text}")
+
+    notebook = Notebook(practice.game_id())
+    with pytest.raises(RuntimeError, match=f"stopped at {stage}"):
+        map_game(practice, notebook, QUICK, progress=tell)
+    assert len(notebook) == 0
+    assert practice.current_frame() == frame
+    assert {
+        r.name: practice.read_memory(r.name, 0, r.size) for r in practice.capabilities.regions
+    } == memory
+    assert practice.write_log.is_clean
+
+
+# What map_game records, measured on main (0fb4486) before T-711, the same on Python 3.11 and
+# 3.13 with PYTHONHASHSEED 0, 1 and 2: a digest of every finding's subject, claim and
+# confidence, in the notebook's order, and how many there are.
+MAIN_RECORDED = {
+    "practice game, seed 11, QUICK": ("8ec94a6d0581c2c2", 71),
+    "practice game, seed 14, QUICK": ("80a8c212aa5ce1b5", 71),
+    "practice game, seed 13, default settings": ("c9e7f3eed271da2f", 82),
+    "scripted side-scroller, default settings": ("67e5219558748c0f", 19),
+}
+
+
+def recorded_digest(notebook: Notebook) -> tuple[str, int]:
+    text = "\n".join(f"{f.subject}\t{f.claim}\t{f.confidence.value}" for f in notebook)
+    return hashlib.sha256(text.encode()).hexdigest()[:16], len(notebook)
+
+
+def mapped(case: str) -> tuple[MappingReport, Notebook]:
+    game: EmulatorAdapter
+    if case.startswith("scripted side-scroller"):
+        game = Scroller()
+        game.connect()
+        game.set_buttons([START])
+        game.advance_frames(2)
+        game.set_buttons([])
+    else:
+        game = PracticeAdapter(int(case.split("seed ")[1].split(",", maxsplit=1)[0]))
+        game.connect()
+    settings = QUICK if case.endswith("QUICK") else MappingSettings()
+    notebook = Notebook(game.game_id())
+    return map_game(game, notebook, settings), notebook
+
+
+@pytest.mark.parametrize("case", list(MAIN_RECORDED))
+def test_t9_everything_recorded_is_as_on_main(case: str) -> None:
+    """T9 (AC 9): the same subjects, claims and confidences as main, and no limits finding."""
+    report, notebook = mapped(case)
+    assert recorded_digest(notebook) == MAIN_RECORDED[case]
+    assert notebook.get(SEARCH_LIMITS) is None
+    assert report.compared == report.kinds < MOST_KINDS
+    assert len(report.events) <= MOST_EVENT_FINDINGS
+    assert len(report.relationships) <= MOST_RELATIONSHIP_FINDINGS

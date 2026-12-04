@@ -36,6 +36,7 @@ from ai_goblin_gamer.understanding import (
 from ai_goblin_gamer.understanding.events import (
     DEFAULT_SCREEN_CUT,
     DEFAULT_WINDOW,
+    MANY,
     SCREEN,
     value_series,
 )
@@ -241,19 +242,9 @@ def check_relationship(
         return RelationshipCheck(finding, CheckOutcome.CANT_TELL, parsed)
     # X itself is written by the cheat, so its own change can't be told apart from the write.
     parts = [p for p in parsed.effect if p[0] != parsed.value_subject]
-    if not parts:
-        return RelationshipCheck(
-            finding,
-            CheckOutcome.CANT_TELL,
-            f"the event is only {parsed.value_subject} changing, which the cheat itself writes",
-        )
-    unknown = sorted({who for who, _ in parts if who != SCREEN and who not in places})
-    if unknown:
-        return RelationshipCheck(
-            finding,
-            CheckOutcome.CANT_TELL,
-            f"the notebook doesn't say where {', '.join(unknown)} is, so the event can't be seen",
-        )
+    unseen = _unwatchable(parsed, parts, places)
+    if unseen is not None:
+        return RelationshipCheck(finding, CheckOutcome.CANT_TELL, unseen)
     screen = any(who == SCREEN for who, _ in parts)
     regions = sorted({str(places[w]["region"]) for w, _ in parts if w != SCREEN} | {cheat.region})
     experiment = Experiment(adapter, regions, screen=screen, keep=False)
@@ -267,6 +258,23 @@ def check_relationship(
     engine.all_off()
     experiment.close()
     return _decide(notebook, finding, parsed, parts, places, experiment, without, with_)
+
+
+def _unwatchable(
+    relation: _Relation, parts: Sequence[Part], places: Mapping[str, Place]
+) -> str | None:
+    """Why the effect's ``parts`` can't be watched for, or None if they can."""
+    if not parts:
+        return f"the event is only {relation.value_subject} changing, which the cheat itself writes"
+    if any(who == MANY for who, _ in parts):  # not a value, never a place (T-711)
+        return (
+            "the event is many values changing at once, not the same ones each time, so it "
+            "can't be watched for"
+        )
+    unknown = sorted({who for who, _ in parts if who != SCREEN and who not in places})
+    if unknown:
+        return f"the notebook doesn't say where {', '.join(unknown)} is, so the event can't be seen"
+    return None
 
 
 def _decide(

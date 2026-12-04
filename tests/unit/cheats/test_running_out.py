@@ -29,6 +29,7 @@ from ai_goblin_gamer.core import (
 from ai_goblin_gamer.observation.recording import Recorder
 from ai_goblin_gamer.player import explore_inputs
 from ai_goblin_gamer.understanding import (
+    BIG_CHANGE,
     Candidate,
     CandidateKind,
     Confidence,
@@ -360,3 +361,32 @@ def test_experiments_let_go_of_their_save_states() -> None:
     assert game.states == {}
     map_game(game, Notebook(GAME), MappingSettings(play_frames=40, plays=2))
     assert game.states == {}
+
+
+def test_t4_a_big_change_at_a_limit_is_neither_contradicted_nor_read() -> None:
+    """T-711 T4 (AC 4): a watched "many values change at once when health is at 3": holding
+    health there costs nothing, but the big change is not a value that goes down, so it is not
+    looked up, not read, and not contradicted; every read is as without it."""
+    supports = tuple(Support((Frame(10 * (k + 1)),), "seen", value=3) for k in range(2))
+    watched = Relationship(
+        RelationKind.AT_LIMIT, BIG_CHANGE, None, NAMES[HEALTH], "lowest", 3, supports
+    ).to_finding()
+
+    def reads_of(book: Notebook) -> list[tuple[str, int, int]]:
+        game = connected()
+        reads: list[tuple[str, int, int]] = []
+        real = game._do_read_memory
+
+        def counted(region: str, address: int, length: int) -> bytes:
+            reads.append((region, address, length))
+            return real(region, address, length)
+
+        game._do_read_memory = counted  # type: ignore[method-assign]
+        find_running_out_costs(game, CheatEngine(game), book, PLAY)
+        return reads
+
+    book = notebook(watched)
+    assert reads_of(book) == reads_of(notebook())
+    after = book.get(watched.subject)
+    assert after == watched
+    assert not after.contradicted

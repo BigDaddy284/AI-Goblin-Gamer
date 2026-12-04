@@ -9,17 +9,21 @@ from ai_goblin_gamer.cheats import CheatKind, CheatStatus, propose_cheats
 from ai_goblin_gamer.core import Frame, GameId, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord, Recording
 from ai_goblin_gamer.understanding import (
+    BIG_CHANGE,
     Confidence,
     Evidence,
     EvidenceKind,
     Finding,
     MappingSettings,
     Notebook,
+    RelationKind,
+    Relationship,
     find_candidates,
     find_events,
     find_relationships,
     map_game,
 )
+from ai_goblin_gamer.understanding.relationships import Support
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "00000000")
@@ -170,3 +174,27 @@ def test_practice_mapping_gives_valid_proposals() -> None:
         region.check_range(cheat.address, len(cheat.data))
         assert notebook.get(cheat.finding) is not None
     assert adapter.write_log.is_clean
+
+
+def test_t4_a_big_change_gives_only_the_cheats_of_real_values() -> None:
+    """T-711 T4 (AC 4): a relationship whose effect or cause is a big change. "Many values" is
+    never taken for a place: the "at its limit" one still gives its set-once cheat for the
+    value at its limit (a real place), the "follows" one gives none, and nothing fails."""
+    recording = build({2: health})
+    values = [c.to_finding() for c in find_candidates(recording, "RAM")]
+    supports = tuple(Support((Frame(f),), f"seen at {f}", value=0, delay=5) for f in (150, 310))
+    at_limit = Relationship(
+        RelationKind.AT_LIMIT, BIG_CHANGE, None, "RAM 0x0002", "lowest", 0, supports
+    ).to_finding()
+    follows = Relationship(
+        RelationKind.FOLLOWS, (("RAM 0x0002", "goes down"),), BIG_CHANGE, None, None, None, supports
+    ).to_finding()
+    caused = Relationship(
+        RelationKind.FOLLOWS, BIG_CHANGE, (("RAM 0x0002", "goes down"),), None, None, None, supports
+    ).to_finding()
+    plain = {c.id for c in propose_cheats(values)}
+    cheats = {c.id: c for c in propose_cheats([*values, at_limit, follows, caused])}
+    assert set(cheats) - plain == {"set-ram-2-0"}
+    assert cheats["set-ram-2-0"].finding == at_limit.subject
+    assert at_limit.subject == "relationship: many values change at once when RAM 0x0002 is at 0"
+    assert propose_cheats([at_limit, follows, caused]) == ()  # no place for "many values"

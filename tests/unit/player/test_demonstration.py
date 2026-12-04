@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import logging
 from collections import Counter
@@ -39,10 +40,12 @@ from ai_goblin_gamer.understanding import (
     PLAY_START,
     TOGETHER,
     Confidence,
+    ControlEffect,
     Evidence,
     Finding,
     Notebook,
     PlayStart,
+    Press,
     Together,
     learn_together,
     reach_play,
@@ -829,3 +832,166 @@ def test_saying_what_it_is_doing_costs_nothing() -> None:
     assert told.requests == quiet.requests
     assert sum(told.requests.values()) > 0
     assert told.played == quiet.played > 0
+
+
+# --- T-706: the log says where the buttons' changes lie at the start of play ------------------
+
+BY_REGION = "What the buttons changed at the start of play, by memory area: "
+
+
+def pairs(listed: object) -> list[tuple[str, int]]:
+    """(area, address) pairs as a finding's evidence keeps them."""
+    assert isinstance(listed, (list, tuple))
+    return [(str(region), int(address)) for region, address in listed]
+
+
+def line_from_findings(game: PracticeAdapter, book: Notebook) -> str:
+    """The T-706 line, worked out here from the control findings' own evidence, not by the lab:
+    buttons in the order the lab tries them (as the pad lists them), each tapped then held."""
+    presses = [p.value for p in Press]
+    order = [b.name for b in game.capabilities.buttons]
+    controls = sorted(
+        (
+            e
+            for f in book
+            if f.subject.startswith("button ")
+            for e in f.evidence
+            if {"button", "press", "touched", "set_aside"} <= e.details.keys()
+        ),
+        key=lambda e: (
+            order.index(str(e.details["button"])),
+            presses.index(str(e.details["press"])),
+        ),
+    )
+    assert len(controls) == len(order) * len(presses)  # each button tapped and held, no more
+    touched: dict[str, set[tuple[str, int]]] = {}
+    areas: list[str] = []
+    for e in controls:
+        if e.supports:  # repeatable
+            seen = pairs(e.details["touched"])
+            touched.setdefault(str(e.details["button"]), set()).update(seen)
+            areas.extend(dict.fromkeys(r for r, _ in seen if r not in areas))
+    shared = set.intersection(*touched.values()) if len(touched) >= 2 else set()
+    aside = [r for r, _ in pairs(controls[0].details["set_aside"])]
+    parts = [
+        f"{area}: {sum(r == area for r, _ in shared)} shared by every button, "
+        f"{aside.count(area)} set aside, own: "
+        + ", ".join(
+            f"{button} {sum(r == area for r, _ in addresses - shared)}"
+            for button, addresses in touched.items()
+        )
+        for area in areas
+    ]
+    return BY_REGION + ("; ".join(parts) or "nothing")
+
+
+@pytest.mark.parametrize("seed", [13, 99])
+def test_t4_step_2_logs_where_the_buttons_changes_lie(
+    seed: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T4 (AC 4): exactly one such line, in step 2, equal to the line built from the findings."""
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    game = PracticeAdapter(seed)
+    said: list[str] = []
+    books: list[Notebook] = []
+    logged_by_step: list[list[str]] = []
+
+    def lines() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage().startswith(BY_REGION)]
+
+    def look(book: Notebook) -> None:
+        books.append(book)
+        logged_by_step.append(lines())
+        if len(said) == 2:
+            raise EnoughError
+
+    with pytest.raises(EnoughError):
+        demonstrate(game, settings=SMALL, say=said.append, look=look)
+    assert said[1].startswith("2. ")
+    assert logged_by_step[0] == []  # not in step 1
+    (line,) = logged_by_step[1]  # exactly one, in step 2
+    (record,) = [r for r in caplog.records if r.getMessage() == line]
+    assert record.levelno == logging.INFO
+    assert record.name == "ai_goblin_gamer.player.demonstration"
+    expected = line_from_findings(game, books[-1])
+    assert line == expected
+    assert not line.endswith(": nothing")  # the practice game's buttons do change memory
+    assert " shared by every button, " in line
+
+
+def test_t4_no_area_touched_says_nothing() -> None:
+    """T4 (AC 4): the line's form when no button's repeatable effect touched any memory."""
+    assert demonstration.by_region_line(()) == f"{BY_REGION}nothing"
+
+
+def test_t4_the_lines_form_area_by_area() -> None:
+    """T4 (AC 4): one area after another, separated by "; ", in the plan's form."""
+    start = Frame(100)
+
+    def made(button: str, touched: tuple[tuple[str, int], ...]) -> ControlEffect:
+        return ControlEffect(
+            Button(button),
+            Press.TAP,
+            start,
+            "s",
+            20,
+            2,
+            True,
+            (),
+            touched,
+            0.0,
+            0,
+            (("WRAM", 9),),
+        )
+
+    effects = (
+        made("P1 A", (("WRAM", 0),)),
+        made("P1 Left", (("OAM", 3), ("WRAM", 0), ("WRAM", 1))),
+    )
+    assert demonstration.by_region_line(effects) == (
+        f"{BY_REGION}WRAM: 1 shared by every button, 1 set aside, own: P1 A 0, P1 Left 1; "
+        "OAM: 0 shared by every button, 0 set aside, own: P1 A 0, P1 Left 1"
+    )
+
+
+# Measured on main at b023869, before T-706 changed anything: a whole demonstration of the
+# practice game (seed 13) with SMALL settings, which stops after step 3 with step 2 done. The
+# step texts and the findings (subject, a tab, claim; in the notebook's order) are kept as
+# SHA-256 digests of their lines joined with newlines; frames and requests as counted.
+MAIN_STEPS = "cf3b0d70ca6f00aaf2ae682b594c57cb0b6ff6943bdb053c27c9e8b6654ed164"
+MAIN_FINDINGS = "886ed3ac444d522b7977d37d92a5816c4e258ed337f71cbed3aae5ec7b2c0d38"
+MAIN_FINDING_COUNT = 53
+MAIN_PLAYED = 17746
+MAIN_REQUESTS = {
+    "advance_frames": 17746,
+    "connect": 1,
+    "current_frame": 54377,
+    "game_id": 764,
+    "load_state": 846,
+    "power_on": 1,
+    "read_memory": 16969,
+    "release_state": 146,
+    "save_state": 151,
+    "screen": 444,
+    "set_buttons": 17788,
+    "write_memory": 3851,
+}
+
+
+def digest(lines: Sequence[str]) -> str:
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
+    """T5 (AC 5): the log line changes nothing the demonstration says, records or asks for."""
+    game = Counted(13)
+    demo = demonstrate(game, settings=SMALL)
+    assert demo.notebook is not None
+    findings = [f"{f.subject}\t{f.claim}" for f in demo.notebook]
+    assert [s.number for s in demo.steps] == list(range(1, 8))
+    assert digest([s.text() for s in demo.steps]) == MAIN_STEPS
+    assert len(findings) == MAIN_FINDING_COUNT
+    assert digest(findings) == MAIN_FINDINGS
+    assert not any(BY_REGION.strip() in f for f in findings)  # a log line, never a finding
+    assert game.played == MAIN_PLAYED
+    assert dict(game.requests) == MAIN_REQUESTS

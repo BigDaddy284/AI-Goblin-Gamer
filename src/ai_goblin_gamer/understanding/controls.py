@@ -255,6 +255,46 @@ def input_copies(effects: Iterable[ControlEffect]) -> tuple[tuple[str, int], ...
     return tuple(sorted(set.intersection(*touched.values())))
 
 
+@dataclass(frozen=True, slots=True)
+class RegionChanges:
+    """Where the buttons' changes lie in one memory area (T-706): a measurement, not a finding."""
+
+    region: str
+    shared: int  # addresses of this area that every button changed (``input_copies``)
+    own: tuple[tuple[str, int], ...]  # (button, addresses only it changed of this area, not shared)
+    set_aside: int  # addresses of this area that changed on their own (first effect's set_aside)
+
+
+def changes_by_region(effects: Iterable[ControlEffect]) -> tuple[RegionChanges, ...]:
+    """How many of the buttons' changes lie in each memory area, and how many every button shares.
+
+    Only repeatable effects count, as in ``input_copies``. Buttons and areas are in the order first
+    seen; an area no button's repeatable effect touched is left out.
+    """
+    chosen = tuple(effects)
+    shared = set(input_copies(chosen))  # refuses anything that isn't a ControlEffect
+    touched: dict[str, set[tuple[str, int]]] = {}
+    regions: dict[str, None] = {}
+    for effect in chosen:
+        if effect.repeatable:
+            touched.setdefault(effect.button.name, set()).update(effect.touched)
+            for region, _ in effect.touched:
+                regions.setdefault(region)
+    set_aside = chosen[0].set_aside if chosen else ()
+    return tuple(
+        RegionChanges(
+            region,
+            sum(1 for r, _ in shared if r == region),
+            tuple(
+                (button, sum(1 for key in addresses - shared if key[0] == region))
+                for button, addresses in touched.items()
+            ),
+            sum(1 for r, _ in set_aside if r == region),
+        )
+        for region in regions
+    )
+
+
 def input_copy_findings(effects: Iterable[ControlEffect]) -> tuple[Finding, ...]:
     """One finding per input copy, resting on the control experiments that showed it."""
     chosen = tuple(effects)

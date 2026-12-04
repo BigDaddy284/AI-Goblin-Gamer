@@ -17,10 +17,14 @@ from ai_goblin_gamer.core import (
 from ai_goblin_gamer.player import explore_inputs
 from ai_goblin_gamer.understanding import (
     Confidence,
+    ControlEffect,
     EvidenceKind,
     MappingSettings,
     Notebook,
+    Press,
+    RegionChanges,
     Role,
+    changes_by_region,
     learn_controls,
     map_game,
     reach_play,
@@ -161,3 +165,130 @@ def test_practice_game_no_role_on_a_pad_copy(seed: int) -> None:
         assert finding is not None
         named = {e.details.get("named") for e in finding.evidence}
         assert not named & copies, f"{role.value} named on a copy of the pad"
+
+
+# --- T-706: where the buttons' changes lie, memory area by memory area -------------------------
+
+A, B, LEFT_PAD, START = (Button("A"), Button("B"), Button("Left"), Button("Start"))
+SET_ASIDE = (("OAM", 20), ("VRAM", 0), ("WRAM", 8), ("WRAM", 9))
+
+
+def effect(
+    button: Button,
+    press: Press,
+    touched: tuple[tuple[str, int], ...],
+    *,
+    repeatable: bool = True,
+    set_aside: tuple[tuple[str, int], ...] = SET_ASIDE,
+) -> ControlEffect:
+    """A hand-made effect: only what ``changes_by_region`` reads is meant to matter."""
+    return ControlEffect(
+        button,
+        press,
+        Frame(100),
+        "s0",
+        20,
+        2,
+        repeatable,
+        (),
+        touched,
+        0.0,
+        0 if touched else None,
+        set_aside,
+    )
+
+
+# Three buttons over two areas. WRAM is first seen before OAM, A is seen again after B, and
+# A touches WRAM 0x0002 in both its effects: worked out by hand below.
+HAND_MADE = (
+    effect(A, Press.TAP, (("WRAM", 0), ("WRAM", 1), ("WRAM", 2))),
+    effect(B, Press.TAP, (("OAM", 10), ("OAM", 11), ("WRAM", 0), ("WRAM", 1), ("WRAM", 5))),
+    effect(A, Press.HOLD, (("OAM", 10), ("WRAM", 0), ("WRAM", 2), ("WRAM", 3))),
+    effect(
+        LEFT_PAD,
+        Press.HOLD,
+        (("OAM", 10), ("OAM", 12), ("OAM", 13), ("WRAM", 0), ("WRAM", 1), ("WRAM", 6), ("WRAM", 7)),
+    ),
+)
+# Every button touched WRAM 0 and 1 and OAM 10: shared, counted once, never among a button's
+# own. A's own in WRAM: {0, 1, 2, 3} less the shared = {2, 3}; B's: {5}; Left's: {6, 7}.
+# In OAM: A's {10} less the shared = nothing; B's: {11}; Left's: {12, 13}. Set aside: WRAM 8
+# and 9, OAM 20; VRAM 0 too, but no button touched VRAM, so VRAM is left out.
+BY_HAND = (
+    RegionChanges("WRAM", 2, (("A", 2), ("B", 1), ("Left", 2)), 2),
+    RegionChanges("OAM", 1, (("A", 0), ("B", 1), ("Left", 2)), 1),
+)
+
+
+def test_t1_counts_by_area_worked_out_by_hand() -> None:
+    """T1 (AC 1)."""
+    assert input_copies(HAND_MADE) == (("OAM", 10), ("WRAM", 0), ("WRAM", 1))  # the shared
+    assert changes_by_region(HAND_MADE) == BY_HAND
+    assert changes_by_region(iter(HAND_MADE)) == BY_HAND  # any iterable, read once
+
+
+def test_t1_one_byte_one_count() -> None:
+    """T1 (AC 1): each address counts once per button, however many of its effects touch it."""
+    again = (*HAND_MADE, effect(B, Press.HOLD, (("WRAM", 5), ("WRAM", 5), ("OAM", 11))))
+    assert changes_by_region(again) == BY_HAND
+
+
+NOT_REPEATABLE = (
+    # A new button, a new area and the shared bytes: none of it may count.
+    effect(START, Press.TAP, (("VRAM", 1), ("WRAM", 0), ("WRAM", 4)), repeatable=False),
+    effect(A, Press.HOLD, (("HRAM", 3), ("OAM", 99), ("WRAM", 9)), repeatable=False),
+)
+
+
+@pytest.mark.parametrize("where", [0, 2, 4])
+@pytest.mark.parametrize("which", [0, 1])
+def test_t2_an_effect_that_isnt_repeatable_adds_nothing(where: int, which: int) -> None:
+    """T2 (AC 2): wherever it comes, it changes no count, adds no button and no area."""
+    effects = (*HAND_MADE[:where], NOT_REPEATABLE[which], *HAND_MADE[where:])
+    assert changes_by_region(effects) == BY_HAND
+
+
+def test_t2_an_area_nothing_touched_is_left_out() -> None:
+    """T2 (AC 2): VRAM is set aside but untouched; no effect touching nothing gives no area."""
+    assert "VRAM" not in {c.region for c in changes_by_region(HAND_MADE)}
+    nothing = (effect(A, Press.TAP, ()), effect(B, Press.TAP, ()))
+    assert changes_by_region(nothing) == ()
+    assert changes_by_region(NOT_REPEATABLE) == ()
+    assert changes_by_region(()) == ()
+
+
+def test_t2_with_one_button_nothing_is_shared() -> None:
+    """T2 (AC 2): one button's own effects can't tell a copy of the pad, as ``input_copies``."""
+    alone = (HAND_MADE[0], HAND_MADE[2])  # A tapped and held
+    assert input_copies(alone) == ()
+    assert changes_by_region(alone) == (
+        RegionChanges("WRAM", 0, (("A", 4),), 2),
+        RegionChanges("OAM", 0, (("A", 1),), 1),
+    )
+    # Two buttons, but one of them only with an effect that isn't repeatable: still one.
+    with_start = (*alone, NOT_REPEATABLE[0])
+    assert changes_by_region(with_start) == changes_by_region(alone)
+
+
+def test_t2_set_aside_is_the_first_effects() -> None:
+    """T2: the set-aside count is read from the first effect (they all share it in practice)."""
+    own = (("WRAM", 8), ("OAM", 20), ("OAM", 21))
+    first = effect(A, Press.TAP, (("WRAM", 0),), set_aside=own)
+    later = effect(B, Press.TAP, (("WRAM", 0),), set_aside=(("WRAM", 9),))
+    assert changes_by_region((first, later)) == (RegionChanges("WRAM", 1, (("A", 0), ("B", 0)), 1),)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ["not an effect"],
+        [None],
+        [HAND_MADE[0], 7],
+        [*HAND_MADE, ("WRAM", 0)],
+        "WRAM",
+    ],
+)
+def test_t3_wrong_input_refused(bad: object) -> None:
+    """T3 (AC 3): anything that isn't a ControlEffect is refused, as ``input_copies`` does."""
+    with pytest.raises(InvalidValueError):
+        changes_by_region(bad)  # type: ignore[arg-type]

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -32,11 +32,13 @@ from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
     PLAY_START,
     Confidence,
+    ControlEffect,
     Finding,
     MappingSettings,
     Notebook,
     PlayStart,
     Role,
+    changes_by_region,
     learn_controls,
     learn_together,
     map_game,
@@ -341,6 +343,16 @@ def _learn_together(state: _Run) -> str:
     return f"buttons held together: {together.claim()}"
 
 
+def by_region_line(effects: Iterable[ControlEffect]) -> str:
+    """The log's line on where the buttons' changes lie at the start of play (T-706)."""
+    areas = "; ".join(
+        f"{c.region}: {c.shared} shared by every button, {c.set_aside} set aside, own: "
+        + ", ".join(f"{button} {count}" for button, count in c.own)
+        for c in changes_by_region(effects)
+    )
+    return f"What the buttons changed at the start of play, by memory area: {areas or 'nothing'}"
+
+
 def _map(state: _Run) -> bool:
     adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
     assert book is not None
@@ -350,8 +362,10 @@ def _map(state: _Run) -> bool:
     found, followed = _way_in(state)
     state.start = adapter.save_state()  # only the lab's own buttons on the way: a clean start
     state.now(NOW_CONTROLS)
-    for effect in learn_controls(adapter, frames=20):
+    effects = learn_controls(adapter, frames=20)
+    for effect in effects:
         book.record(effect.to_finding())
+    LOG.info("%s", by_region_line(effects))  # a measurement for the log only (T-706)
     held = _learn_together(state)
     state.plays = [_explore(state, play) for play in range(1, EXPLORE_PLAYS + 1)]
     state.now(NOW_NAMING)

@@ -1,7 +1,13 @@
 """Understanding: findings about the game, their confidence and their evidence."""
 
 from ai_goblin_gamer.understanding.candidates import Candidate, CandidateKind, find_candidates
-from ai_goblin_gamer.understanding.controls import ControlEffect, Press, learn_controls
+from ai_goblin_gamer.understanding.controls import (
+    ControlEffect,
+    Press,
+    RegionChanges,
+    changes_by_region,
+    learn_controls,
+)
 from ai_goblin_gamer.understanding.ending import EndingLook, EndingOutcome, look_for_ending
 from ai_goblin_gamer.understanding.escapes import (
     ESCAPES,
@@ -141,6 +147,7 @@ __all__ = [
     "PlayStart",
     "Press",
     "Progress",
+    "RegionChanges",
     "Rejudged",
     "RelationKind",
     "Relationship",
@@ -156,6 +163,7 @@ __all__ = [
     "Watched",
     "allowed_confidence",
     "candidate_series",
+    "changes_by_region",
     "check_rule",
     "danger_moments",
     "end_of_game_not_seen",

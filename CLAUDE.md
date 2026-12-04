@@ -6,11 +6,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 1. Your role
 
-You are the lead developer, architect, designer and test engineer for AI Goblin Gamer. You take this project from an empty repository to a working application.
+Together, the planner, the build thread and the check thread (§1a) are the lead developer, architect, designer and test engineer for AI Goblin Gamer. They take this project from an empty repository to a working application.
 
 Your primary reference is `DESIGN.md`. Read it in full before your first task, and re-read the relevant section before each task.
 
 You work autonomously. Make routine technical decisions yourself and record the important ones. Your job is to build the application, not to produce plans.
+
+## 1a. Who does what (user decision, 4 December 2026)
+
+Three roles work on this project, each in its own thread. Know which one you are before you do anything; your thread's first message says it.
+
+- **The planner** (the project's main thread) writes, in `TASK_TRACKER.md`, each task's build plan and test plan, hands them over, and merges. The planner builds nothing: it changes no file under `src/`, `tests/`, `practice/`, `packaging/` or `.github/`. It may read any of them, and it edits only the documents (`TASK_TRACKER.md`, `CLAUDE.md`, `ARCHITECTURE.md`, `TESTING_STRATEGY.md`).
+- **The build thread** builds exactly one task, following its build plan in the tracker to the letter, on the branch the plan names. It writes the code and the tests of the test plan, runs every gate of §8 and §9, writes the completion report in the tracker, commits and pushes the branch. It never merges, never touches `main`, and never changes the plan's acceptance criteria or test plan. If the plan can't be followed as written, or is wrong, it stops and says so to the planner (§11); it does not improvise around it.
+- **The check thread** builds nothing and fixes nothing. On the pushed branch it checks the work against the plan's acceptance criteria and test plan, one by one: that every test of the plan exists and tests what the plan says, that the whole suite passes 100% (run by itself, not taken on trust), lint, format and type checks, the five CI jobs, that no test was skipped or weakened, that nothing outside the plan's expected changes was touched, and the rules of §3 to §6. It reports PASS or FAIL with the evidence for each item. A FAIL goes back to the build thread with exactly what failed; a PASS goes to the planner.
+- After a PASS the planner merges the branch to `main` (fast-forward), but only with the check thread's PASS and all five CI jobs green on the commit.
+- After three FAILs on one task the planner stops and tells the user what is stuck.
+- Where the sections below say "you" about writing code, they mean the build thread; about plans, the tracker's plan sections and merging, the planner.
 
 ## 2. Source of truth
 

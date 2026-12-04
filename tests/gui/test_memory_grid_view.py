@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle, QStyleOption, QWidget
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
+from PySide6.QtWidgets import (
+    QApplication,
+    QProxyStyle,
+    QStyle,
+    QStyleFactory,
+    QStyleOption,
+    QStyleOptionViewItem,
+    QTableWidget,
+    QWidget,
+)
 from qt_wait import wait_until
 
 from ai_goblin_gamer.core import Capability, InvalidValueError
 from ai_goblin_gamer.ui.lab_view import LabView
-from ai_goblin_gamer.ui.memory_grid import Grid, GridPage, Named
+from ai_goblin_gamer.ui.main_window import MainWindow
+from ai_goblin_gamer.ui.memory_grid import ROW_BYTES, Grid, GridPage, Named
 from ai_goblin_gamer.ui.memory_grid_view import (
     CANT_READ_PAGE,
     CHANGED_BACK,
@@ -264,3 +276,146 @@ def test_the_width_is_worked_out_when_the_cells_are_made_not_on_every_look(
     assert len(asked) == 1
     assert view.cell_text(0) == "00"  # and the cell used for measuring shows its own number
     assert not view.is_marked_changed(0)
+
+
+# --- T-701: the numbers show on the user's PC, in the real window, at any size ----------------
+
+WRAM = GridPage("WRAM", 0x0000, 256)  # the page of the user's screenshot of 0.1.0rc7
+
+
+def dark_palette() -> QPalette:
+    """A dark palette like the user's Windows: light text on dark cells."""
+    palette = QPalette()
+    for role, colour in (
+        (QPalette.ColorRole.Window, "#202020"),
+        (QPalette.ColorRole.WindowText, "#ffffff"),
+        (QPalette.ColorRole.Base, "#1c1c1c"),
+        (QPalette.ColorRole.AlternateBase, "#2b2b2b"),
+        (QPalette.ColorRole.Text, "#ffffff"),
+        (QPalette.ColorRole.Button, "#2d2d2d"),
+        (QPalette.ColorRole.ButtonText, "#ffffff"),
+        (QPalette.ColorRole.Highlight, "#0078d4"),
+    ):
+        palette.setColor(role, QColor(colour))
+    return palette
+
+
+@pytest.fixture
+def looks(qapp: QApplication) -> Iterator[QApplication]:
+    """The application's style, palette and font are put back as they were after the test."""
+    style, palette, font = qapp.style().name(), QPalette(qapp.palette()), QFont(qapp.font())
+    yield qapp
+    qapp.setFont(font)
+    qapp.setPalette(palette)
+    qapp.setStyle(style)
+    settle(qapp)
+
+
+def settle(qapp: QApplication) -> None:
+    for _ in range(3):
+        qapp.processEvents()
+
+
+def needs(table: QTableWidget, row: int, column: int) -> int:
+    """The width the table's own delegate says the cell needs for its text in bold."""
+    item = table.item(row, column)
+    assert item is not None
+    option = QStyleOptionViewItem()
+    table.initViewItemOption(option)
+    bold = QFont(item.font())
+    bold.setBold(True)
+    option.font = bold
+    option.fontMetrics = QFontMetrics(bold)
+    return table.itemDelegate().sizeHint(option, table.model().index(row, column)).width()
+
+
+def squeezed(view: MemoryGridView) -> list[tuple[int, int, int]]:
+    """Every cell narrower than its number needs in bold: (offset, width, needed)."""
+    table = view.table
+    out = []
+    for offset in range(256):
+        row, column = divmod(offset, ROW_BYTES)
+        have = table.visualRect(table.model().index(row, column)).width()
+        need = needs(table, row, column)
+        if have < need:
+            out.append((offset, have, need))
+    return out
+
+
+def cut_labels(view: MemoryGridView) -> list[tuple[str, int, int]]:
+    """Every row label wider than the row header shows: (label, width, needed)."""
+    down = view.table.verticalHeader()
+    out = []
+    for row, label in enumerate(view.row_labels()):
+        need = down.sectionSizeFromContents(row).width()
+        if down.width() < need:
+            out.append((label, down.width(), need))
+    return out
+
+
+def open_window(qapp: QApplication) -> MainWindow:
+    """The real main window, shown, with a page of 256 bytes that all just changed (bold)."""
+    window = MainWindow()
+    window.show()
+    settle(qapp)
+    window.lab_view._on_vision(Vision((), None, Grid(WRAM, DATA, (), frozenset(range(256)))))
+    settle(qapp)
+    assert window.lab_view.memory.showing_grid
+    return window
+
+
+def test_every_cell_fits_its_number_in_the_window_under_every_style_dark(
+    looks: QApplication,
+) -> None:
+    """T1 (AC 1): each style Qt offers here, a dark palette, the real window."""
+    failed: dict[str, object] = {}
+    styles = QStyleFactory.keys()
+    assert styles
+    for key in styles:
+        looks.setStyle(key)
+        looks.setPalette(dark_palette())
+        window = open_window(looks)
+        view = window.lab_view.memory
+        if short := squeezed(view):
+            failed[key] = short[:3]
+        if cut := cut_labels(view):
+            failed[f"{key} rows"] = cut[:3]
+        window.close()
+    assert failed == {}
+
+
+def test_the_numbers_are_never_replaced_by_dots(qapp: QApplication) -> None:
+    """T2 (AC 1)."""
+    assert MemoryGridView().table.textElideMode() == Qt.TextElideMode.ElideNone
+
+
+def test_t701_diagnostic_render_on_this_machine(looks: QApplication) -> None:
+    """TEMPORARY (T-701 step 2, reproduction commit only): what each style draws here."""
+    lines = []
+    styles = QStyleFactory.keys()
+    for key in styles:
+        looks.setStyle(key)
+        looks.setPalette(dark_palette())
+        window = open_window(looks)
+        table = window.lab_view.memory.table
+        table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        table.viewport().update()
+        settle(looks)
+        elided = table.viewport().grab().toImage()
+        table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        table.viewport().update()
+        settle(looks)
+        whole = table.viewport().grab().toImage()
+        item = table.item(0, 0)
+        assert item is not None
+        down = table.verticalHeader()
+        font = item.font()
+        rect = table.visualRect(table.model().index(0, 0)).width()
+        lines.append(
+            f"{key}: font={font.family()} {font.pointSizeF()} bold={font.bold()}"
+            f" col={table.columnWidth(0)} rect={rect} need={needs(table, 0, 0)}"
+            f" rows={down.width()}/{down.sectionSizeFromContents(15).width()}"
+            f" hfont={down.font().family()} dots={elided != whole} dpr={table.devicePixelRatioF()}"
+        )
+        window.close()
+    pytest.xfail(" | ".join(lines))

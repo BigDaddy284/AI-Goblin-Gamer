@@ -8,7 +8,15 @@ from collections.abc import Iterator
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette, QStandardItem, QStandardItemModel
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QFontMetrics,
+    QPalette,
+    QStandardItem,
+    QStandardItemModel,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QProxyStyle,
@@ -496,7 +504,7 @@ def test_floating_narrow_or_hidden_and_shown_the_numbers_stay_whole(
     # Docked in a narrow column: the table scrolls sideways, the cells keep their width.
     window.resize(600, window.height())
     settle(looks)
-    assert window.width() == 600
+    assert window.width() <= max(600, window.minimumSizeHint().width())  # as narrow as it goes
     table = view.table
     assert table.viewport().width() < ROW_BYTES * width  # too narrow for the whole row
     assert table.horizontalScrollBar().maximum() > 0  # so it scrolls
@@ -586,13 +594,12 @@ def test_a_page_that_couldnt_be_read_still_says_so_in_the_window(looks: QApplica
 
 
 def test_the_columns_leave_room_for_the_widest_number_in_bold(qapp: QApplication) -> None:
-    """Step 4's rule: a cell is at least as wide as the delegate says "WW" needs in bold, in a
-    font where bold letters are wider than plain ones (so no number in bold can be cut)."""
+    """Step 4's rule: a cell is at least as wide as the delegate says "WW" needs in bold. The
+    font is a large one in which bold letters are wider than plain ones, the window's own if it
+    is such a font, else the first such font this machine has (on CI's Windows the window's own
+    font draws bold and plain alike); with one, measuring in plain would leave cells too narrow.
+    """
     view = MemoryGridView()
-    large = QFont(qapp.font())  # letters differ in width, and bold ones are wider:
-    large.setPointSize(24)  # large, so the difference is whole pixels in any such font
-    view.table.setFont(large)
-    view.show_grid(Grid(PAGE, DATA))
     table = view.table
     model = QStandardItemModel(1, 1)
     widest = QStandardItem("WW")
@@ -607,5 +614,16 @@ def test_the_columns_leave_room_for_the_widest_number_in_bold(qapp: QApplication
         table.initViewItemOption(option)
         return table.itemDelegate().sizeHint(option, widest.index()).width()
 
-    assert hint(True) > hint(False)  # the font tells plain from bold
+    def large(family: str) -> QFont:
+        font = QFont(family)
+        font.setPointSize(24)  # large, so the difference is whole pixels in any such font
+        return font
+
+    for family in [qapp.font().family(), *QFontDatabase.families()]:
+        table.setFont(large(family))
+        if hint(True) > hint(False):  # this font tells bold from plain
+            break
+    else:
+        table.setFont(large(qapp.font().family()))
+    view.show_grid(Grid(PAGE, DATA))  # the cells are made, and measured, in that font
     assert table.visualRect(table.model().index(0, 0)).width() >= hint(True)

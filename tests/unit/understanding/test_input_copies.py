@@ -271,11 +271,23 @@ def test_t2_with_one_button_nothing_is_shared() -> None:
 
 
 def test_t2_set_aside_is_the_first_effects() -> None:
-    """T2: the set-aside count is read from the first effect (they all share it in practice)."""
-    own = (("WRAM", 8), ("OAM", 20), ("OAM", 21))
-    first = effect(A, Press.TAP, (("WRAM", 0),), set_aside=own)
-    later = effect(B, Press.TAP, (("WRAM", 0),), set_aside=(("WRAM", 9),))
-    assert changes_by_region((first, later)) == (RegionChanges("WRAM", 1, (("A", 0), ("B", 0)), 1),)
+    """T2: the set-aside count is read from the first effect (they all share it in practice).
+
+    The two effects set aside different counts in each touched area, so the first one's, the
+    last one's and all of them together give different answers."""
+    touched = (("OAM", 5), ("WRAM", 0))
+    first = effect(A, Press.TAP, touched, set_aside=(("WRAM", 8), ("OAM", 20), ("OAM", 21)))
+    later = effect(B, Press.TAP, touched, set_aside=(("WRAM", 9), ("WRAM", 10)))
+    own = (("A", 0), ("B", 0))
+    assert changes_by_region((first, later)) == (
+        RegionChanges("OAM", 1, own, 2),
+        RegionChanges("WRAM", 1, own, 1),
+    )
+    again = (("B", 0), ("A", 0))
+    assert changes_by_region((later, first)) == (
+        RegionChanges("OAM", 1, again, 0),
+        RegionChanges("WRAM", 1, again, 2),
+    )
 
 
 @pytest.mark.parametrize(

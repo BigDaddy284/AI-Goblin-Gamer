@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QStandardItemModel
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QFontMetrics, QStandardItemModel
+from PySide6.QtWidgets import QApplication, QCheckBox, QGridLayout, QLabel
 
 from ai_goblin_gamer.challenges import BUTTON, Better, Challenge, Finish, Rule, RuleKind, Way
 from ai_goblin_gamer.core import Frame, GameId, InvalidValueError
-from ai_goblin_gamer.ui.challenge_builder import NO_NOTEBOOK, ChallengeBuilder
+from ai_goblin_gamer.ui.challenge_builder import NO_CHEATS_TEXT, NO_NOTEBOOK, ChallengeBuilder
 from ai_goblin_gamer.ui.main_window import MainWindow
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
@@ -108,13 +110,154 @@ def test_what_cant_be_checked_is_disabled_with_the_reason(builder: ChallengeBuil
     assert builder.finish.currentData() is Finish.LEVEL
 
 
+PADLOCK = 0x1F512
+LOCKED = (
+    "\U0001f512 No cheats: always part of every challenge. A run with a cheat on, or anything "
+    "written to the game's memory, can never pass."
+)
+
+
+def position(grid: QGridLayout, index: int) -> tuple[int, int, int, int]:
+    """Row, column, rows and columns of a grid's item (the stubs type them as one object)."""
+    place = grid.getItemPosition(index)
+    assert isinstance(place, tuple)
+    row, column, rows, columns = (int(n) for n in place)
+    return row, column, rows, columns
+
+
 def test_no_cheats_is_always_on(builder: ChallengeBuilder) -> None:
+    """T4 and T5 (AC 4, AC 5): a fixed rule shown as a label, and in every challenge built."""
     builder.show_notebook(notebook())
-    assert builder.no_cheats.isChecked()
-    assert not builder.no_cheats.isEnabled()
+    assert builder.findChild(QCheckBox, "noCheats") is None  # no tick box to try to untick
+    assert all(box.objectName() != "noCheats" for box in builder.findChildren(QCheckBox))
+    label = builder.findChild(QLabel, "noCheats")
+    assert label is builder.no_cheats
+    assert label.text() == NO_CHEATS_TEXT == LOCKED
+    assert label.wordWrap()
+    assert label.isVisible()
+    # The padlock can be drawn here (the label's font, or one Qt falls back to).
+    assert QFontMetrics(label.font()).inFontUcs4(PADLOCK)
+    # Where the check box was: under the last rule's rows, across both columns.
+    form = builder.form.layout()
+    assert form is not None
+    item = form.itemAt(0)
+    assert item is not None
+    grid = item.layout()
+    assert isinstance(grid, QGridLayout)
+    index = grid.indexOf(label)
+    assert index >= 0
+    places = [position(grid, i) for i in range(grid.count())]
+    row, column, rows, columns = places[index]
+    assert (column, rows, columns) == (0, 1, 2)
+    assert row == max(place[0] for i, place in enumerate(places) if i != index) + 1
     challenge = builder.set_challenge()
     assert challenge is not None
     assert challenge.rules == (Rule(RuleKind.NO_CHEATS),)
+    # Every other rule off: the challenge, whole, as it was built before T-703.
+    assert challenge == Challenge("My challenge", Finish.LEVEL, (Rule(RuleKind.NO_CHEATS),))
+    assert challenge.name == "My challenge"
+    assert challenge.finish is Finish.LEVEL
+
+
+def _choose_damage_and_time(builder: ChallengeBuilder) -> None:
+    builder.name.setText("careful")
+    builder.rule_boxes[RuleKind.NO_DAMAGE].setChecked(True)
+    builder.rule_boxes[RuleKind.TIME_LIMIT].setChecked(True)
+    builder.time_limit.setValue(900)
+
+
+def _choose_setting(builder: ChallengeBuilder) -> None:
+    builder.rule_boxes[RuleKind.SETTING].setChecked(True)
+    builder.setting_value.setCurrentIndex(2)
+
+
+def _choose_hits(builder: ChallengeBuilder) -> None:
+    builder.rule_boxes[RuleKind.ONLY_HITS].setChecked(True)
+    item = builder.hit_values.item(1)
+    assert item is not None
+    item.setCheckState(Qt.CheckState.Checked)
+
+
+def _choose_way(builder: ChallengeBuilder) -> None:
+    builder.rule_boxes[RuleKind.WAY].setChecked(True)
+    builder.measure.setCurrentIndex(builder.measure.findData("RAM 0x0030"))
+    builder.moment.setCurrentIndex(builder.moment.findData(f"{BUTTON}Jump"))
+    builder.better.setCurrentIndex(builder.better.findData(Better.LOWER))
+    builder.apart_from.setCurrentIndex(builder.apart_from.findData("RAM 0x0040"))
+
+
+def _choose_damage(builder: ChallengeBuilder) -> None:
+    builder.rule_boxes[RuleKind.NO_DAMAGE].setChecked(True)
+
+
+NO_CHEATS = Rule(RuleKind.NO_CHEATS)
+
+
+@pytest.mark.parametrize(
+    ("choose", "expected"),
+    [
+        (lambda _: None, Challenge("My challenge", Finish.LEVEL, (NO_CHEATS,))),
+        (
+            _choose_damage_and_time,
+            Challenge(
+                "careful",
+                Finish.LEVEL,
+                (Rule(RuleKind.NO_DAMAGE), Rule(RuleKind.TIME_LIMIT, 900), NO_CHEATS),
+            ),
+        ),
+        (
+            _choose_setting,
+            Challenge(
+                "My challenge",
+                Finish.LEVEL,
+                (Rule(RuleKind.SETTING, setting="setting: RAM 0x0004", value=2), NO_CHEATS),
+            ),
+        ),
+        (
+            _choose_hits,
+            Challenge(
+                "My challenge",
+                Finish.LEVEL,
+                (
+                    Rule(RuleKind.ONLY_HITS, hits="kinds of hit: RAM 0x0006", allowed=(2,)),
+                    NO_CHEATS,
+                ),
+            ),
+        ),
+        (
+            _choose_way,
+            Challenge(
+                "My challenge",
+                Finish.LEVEL,
+                (
+                    Rule(
+                        RuleKind.WAY,
+                        way=Way("RAM 0x0030", f"{BUTTON}Jump", Better.LOWER, "RAM 0x0040"),
+                    ),
+                    NO_CHEATS,
+                ),
+            ),
+        ),
+        (
+            _choose_damage,
+            Challenge("My challenge", Finish.LEVEL, (Rule(RuleKind.NO_DAMAGE), NO_CHEATS)),
+        ),
+    ],
+    ids=["nothing else", "damage and time", "setting", "only hits", "way", "no damage"],
+)
+def test_every_challenge_built_carries_no_cheats(
+    builder: ChallengeBuilder, choose: Callable[[ChallengeBuilder], None], expected: Challenge
+) -> None:
+    """T5 (AC 5): each set of choices of the tests here: NO_CHEATS in, the challenge as before."""
+    builder.show_notebook(notebook())
+    choose(builder)
+    built = builder.build()
+    assert NO_CHEATS in built.rules
+    assert [r.kind for r in built.rules].count(RuleKind.NO_CHEATS) == 1
+    assert built == expected
+    assert built.rules == expected.rules  # the same rules, in the same order
+    told = builder.set_challenge()
+    assert told == expected
 
 
 def test_simple_rules_and_frames(builder: ChallengeBuilder) -> None:

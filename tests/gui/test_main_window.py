@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QAbstractButton, QDockWidget, QLabel
 
+from ai_goblin_gamer.challenges import RuleKind
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.ui.challenge_options import RULE_TEXT
 from ai_goblin_gamer.ui.main_window import CHEATS_BANNER_TEXT, WINDOW_TITLE, MainWindow
@@ -78,12 +79,13 @@ def test_no_game_controls(window: MainWindow) -> None:
     assert len(furniture) == 2 * len(window.sections.panels)  # and no more than those
     assert all(isinstance(b.parent(), QDockWidget) for b in furniture)
     # Connecting, showing more of what the lab found, choosing a challenge's rules (each rule
-    # is a switch on the form; no cheats is always on), starting and stopping the lab's own
-    # attempt, replaying a kept run and stopping it, starting and stopping the lab's
-    # demonstration on the Game tab, and recording it to a video. Starting EmuHawk and saying
-    # where it is (T-625b) open the emulator and send the game nothing. Cheat switches appear
-    # only with cheats to switch, and are tested with the Cheats view.
-    rules = sorted(RULE_TEXT.values())
+    # is a switch on the form; no cheats is a fixed rule, shown as a label, not a switch),
+    # starting and stopping the lab's own attempt, replaying a kept run and stopping it,
+    # starting and stopping the lab's demonstration on the Game tab, and recording it to a
+    # video. Starting EmuHawk and saying where it is (T-625b) open the emulator and send the
+    # game nothing. Cheat switches appear only with cheats to switch, and are tested with the
+    # Cheats view.
+    rules = sorted(text for kind, text in RULE_TEXT.items() if kind is not RuleKind.NO_CHEATS)
     assert sorted(b.text() for b in ours) == sorted(
         [
             "Connect",

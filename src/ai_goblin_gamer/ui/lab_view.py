@@ -83,6 +83,18 @@ STEP_COLOURS = {
 TICKED = "\u2713"  # a check mark
 NOT_YET_TICKED = "\u25cb"  # an open circle
 MET_COLOUR = "#2e7d32"
+# What the rules panel's lines mean: whether the lab can judge each part, not whether it is kept.
+CAN_JUDGE = ": the lab can judge this"
+CANT_JUDGE_YET = ": the lab can't judge this yet"
+RULES_KEY = f"{TICKED} the lab can judge this   {NOT_YET_TICKED} it can't yet (hover for why)"
+# Whether the challenge is being played, from the steps finished (T-703).
+NOT_PLAYED_YET = (
+    "Not being played yet: the lab is still learning the game. This is the challenge it will try."
+)
+BEING_PLAYED = "Being played now, with no cheats."
+PLAYED = "Played. The verdict is in the steps."
+STOPPED_WHILE_PLAYED = "Stopped while it was being played: there is no verdict."
+PLAYING_AFTER = 4  # steps finished when step 5, the counted run, is under way
 CLOCK_MS = 1000
 RECORD = "Record a video"
 NO_VIDEOS_FOLDER = "There is no folder to keep videos in."
@@ -93,6 +105,21 @@ RECORDING_STOPPED = "The video stopped recording: "
 END_HOLD_S = 3.0  # how long a video goes on after a finish, on the end card
 CARD_SECONDS = 4.0  # how long the newest card stays drawn on the screen
 CARD_STYLE = "background: #19193c; color: white; padding: 6px; border-radius: 6px;"
+
+
+def rules_phase(finished: int, *, ended: bool = False) -> str:
+    """Whether the challenge is being played, once ``finished`` steps are done.
+
+    ``ended``: the job was stopped or failed with that many steps done. (A job that finished
+    has been played whatever the count: ``PLAYED``.)
+    """
+    if isinstance(finished, bool) or not isinstance(finished, int) or finished < 0:
+        raise InvalidValueError(f"finished must be a whole number >= 0, got {finished!r}")
+    if finished < PLAYING_AFTER:
+        return NOT_PLAYED_YET
+    if finished == PLAYING_AFTER:
+        return STOPPED_WHILE_PLAYED if ended else BEING_PLAYED
+    return PLAYED
 
 
 class LabView(QWidget):
@@ -269,14 +296,21 @@ class LabView(QWidget):
         self.rules_title = QLabel(f"The rules: {CHALLENGE.name}")
         self.rules_title.setObjectName("labRulesTitle")
         self.rules_title.setWordWrap(True)
+        self.rules_phase = QLabel(rules_phase(0))
+        self.rules_phase.setObjectName("labRulesPhase")
+        self.rules_phase.setWordWrap(True)
         self.rules = QListWidget()
         self.rules.setObjectName("labRules")
         self._show_rules(rule_lines(CHALLENGE, None))
+        self.rules_key = QLabel(RULES_KEY)
+        self.rules_key.setObjectName("labRulesKey")
         self.rules_panel = QWidget()  # the rules under their title: one section
         titled = QVBoxLayout(self.rules_panel)
         titled.setContentsMargins(0, 0, 0, 0)
         titled.addWidget(self.rules_title)
+        titled.addWidget(self.rules_phase)
         titled.addWidget(self.rules, stretch=1)
+        titled.addWidget(self.rules_key)
         self.card_banner = QLabel()
         self.card_banner.setObjectName("labCard")
         self.card_banner.setWordWrap(True)
@@ -298,7 +332,8 @@ class LabView(QWidget):
     def _show_rules(self, lines: tuple[RuleLine, ...]) -> None:
         self.rules.clear()
         for line in lines:
-            item = QListWidgetItem(f"{TICKED if line.met else NOT_YET_TICKED} {line.text}")
+            mark, ending = (TICKED, CAN_JUDGE) if line.met else (NOT_YET_TICKED, CANT_JUDGE_YET)
+            item = QListWidgetItem(f"{mark} {line.text}{ending}")
             item.setToolTip(line.reason)
             if line.met:
                 item.setForeground(QBrush(QColor(MET_COLOUR)))
@@ -422,6 +457,7 @@ class LabView(QWidget):
         self.end_card.clear()
         self.started_at, self.ended_at = self.clock(), None
         self.step_label.setText(step_label(0))
+        self.rules_phase.setText(rules_phase(0))
         self._show_rules(rule_lines(CHALLENGE, None))
         self.tick()
         self.timer.start()
@@ -527,6 +563,7 @@ class LabView(QWidget):
         self.steps.addItem(item)
         self.steps.scrollToItem(item)
         done = self.steps.count()
+        self.rules_phase.setText(rules_phase(done))
         if done < len(TITLES):
             self.step_label.setText(step_label(done))
 
@@ -569,22 +606,22 @@ class LabView(QWidget):
             )
             if card is not None:
                 self.end_card.show_card(card)
-            self._done(summary(result))
+            self._done(summary(result), PLAYED)
             if self.on_result is not None:
                 self.on_result(result)
         else:
             self.step_label.setText("Finished.")
-            self._done("Finished.")
+            self._done("Finished.", PLAYED)
 
     @Slot()
     def _on_stopped(self) -> None:
         self.step_label.setText(stopped_label(self.steps.count()))
-        self._done(STOPPED_TEXT)
+        self._done(STOPPED_TEXT, rules_phase(self.steps.count(), ended=True))
 
     @Slot(str)
     def _on_failed(self, error: str) -> None:
         self.step_label.setText(stopped_label(self.steps.count(), error=True))
-        self._done(f"The lab couldn't go on: {error}")
+        self._done(f"The lab couldn't go on: {error}", rules_phase(self.steps.count(), ended=True))
 
     def _colour(self, result: Demonstration) -> None:
         for step in result.steps:
@@ -592,8 +629,9 @@ class LabView(QWidget):
             if item is not None:
                 item.setForeground(QBrush(QColor(STEP_COLOURS[step.outcome])))
 
-    def _done(self, status: str) -> None:
+    def _done(self, status: str, phase: str) -> None:
         self.ended_at = self.clock()
+        self.rules_phase.setText(phase)
         self.timer.stop()
         self.tick()  # the clock stands still from here
         self.running = None

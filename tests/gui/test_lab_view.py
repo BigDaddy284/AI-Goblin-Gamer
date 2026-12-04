@@ -13,14 +13,15 @@ import pytest
 from by_hand import ByHand, Clock
 from PySide6.QtCore import QObject, QPoint, Slot
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel, QListWidget
 from qt_wait import WAIT_S, wait_until
 from scroller_game import gated
 
 from ai_goblin_gamer.challenges import load_counted_runs
 from ai_goblin_gamer.cheats import load_cheats
-from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.core import GameId, InvalidValueError
 from ai_goblin_gamer.player.demonstration import (
+    CHALLENGE,
     CHEATS_OFF,
     LEARN_WITH_CHEATS,
     NOW_CONNECTING,
@@ -41,23 +42,36 @@ from ai_goblin_gamer.ui.console import console_line
 from ai_goblin_gamer.ui.end_card import EndCard, end_card
 from ai_goblin_gamer.ui.end_card_view import END_CARD_STYLE
 from ai_goblin_gamer.ui.lab_view import (
+    BEING_PLAYED,
     END_HOLD_S,
+    MET_COLOUR,
     NO_VIDEOS_FOLDER,
+    NOT_PLAYED_YET,
     NOT_YET_TICKED,
+    PLAYED,
     RECORDING,
+    RULES_KEY,
     STEP_COLOURS,
     STOPPED_TEXT,
+    STOPPED_WHILE_PLAYED,
     STOPPING_TEXT,
     TICKED,
     VIDEO_SAVED,
     WORKING_TEXT,
     LabView,
+    rules_phase,
 )
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
 from ai_goblin_gamer.ui.main_window import NEED_CONNECTION, VIDEOS, MainWindow
 from ai_goblin_gamer.ui.run_strip import StageState, Strip
 from ai_goblin_gamer.ui.run_strip_view import NO_RUN
-from ai_goblin_gamer.ui.session_view import RuleLine, step_label, stopped_label, summary
+from ai_goblin_gamer.ui.session_view import (
+    RuleLine,
+    rule_lines,
+    step_label,
+    stopped_label,
+    summary,
+)
 from ai_goblin_gamer.ui.show_recorder import ShowRecorder, video_name
 from ai_goblin_gamer.ui.vision import Vision, readouts
 from ai_goblin_gamer.understanding import ESCAPES, Finding, Notebook
@@ -256,8 +270,11 @@ def session_and_console(view: LabView, seen: Seen, result: Demonstration) -> Non
     assert view.step_label.text() == summary(result)  # T-612: the step label and the clock
     assert re.fullmatch(r"\d\d:\d\d", view.clock_label.text())
     ticks = [view.rules.item(i) for i in range(view.rules.count())]
-    assert [t.text() for t in ticks if t] == [f"{TICKED} {line.text}" for line in seen.rules[-1]]
+    assert [t.text() for t in ticks if t] == [
+        f"{TICKED} {line.text}: the lab can judge this" for line in seen.rules[-1]
+    ]
     assert all(line.met for line in seen.rules[-1])  # the lab can judge every rule by the end
+    assert view.rules_phase.text() == PLAYED  # T-703: the run was played; the verdict is in
 
 
 def cards_shown(view: LabView) -> None:
@@ -796,3 +813,178 @@ def test_the_demonstration_tells_the_status_label_what_it_is_doing(
     assert len(shown) > len(TITLES)
     assert all(text == status for text, status in shown)
     assert view.status_label.text() == summary(view.result)
+
+
+# --- T-703: the rules panel says whether the challenge is being played, and what its marks mean -
+
+# Written out here, not taken from the view: a swapped or reworded text is caught.
+NOT_PLAYED_YET_TEXT = (
+    "Not being played yet: the lab is still learning the game. This is the challenge it will try."
+)
+BEING_PLAYED_TEXT = "Being played now, with no cheats."
+PLAYED_TEXT = "Played. The verdict is in the steps."
+STOPPED_WHILE_PLAYED_TEXT = "Stopped while it was being played: there is no verdict."
+
+
+def by_hand(qapp: QApplication) -> tuple[LabView, ByHand]:
+    """A lab view whose job is played by hand, on the practice game, not started yet."""
+    worker = ByHand()
+    view = LabView(worker, clock=Clock())
+    game = PracticeAdapter(3)
+    game.connect()
+    view.set_ready(game)
+    return view, worker
+
+
+def finish_steps(view: LabView, count: int) -> None:
+    """The job says ``count`` more steps are done, as the demonstration does after each."""
+    job = view.running
+    assert job is not None
+    for n in range(view.steps.count() + 1, view.steps.count() + count + 1):
+        job.line.emit(f"{n}. {TITLES[n - 1]}: done")
+
+
+def phase(view: LabView) -> str:
+    shown = view.findChild(QLabel, "labRulesPhase")
+    assert shown is view.rules_phase
+    return shown.text()
+
+
+def test_the_phase_texts_are_the_planned_ones() -> None:
+    assert NOT_PLAYED_YET == NOT_PLAYED_YET_TEXT
+    assert BEING_PLAYED == BEING_PLAYED_TEXT
+    assert PLAYED == PLAYED_TEXT
+    assert STOPPED_WHILE_PLAYED == STOPPED_WHILE_PLAYED_TEXT
+    assert len({NOT_PLAYED_YET, BEING_PLAYED, PLAYED, STOPPED_WHILE_PLAYED}) == 4
+
+
+def test_the_rules_panel_says_whether_the_challenge_is_being_played(qapp: QApplication) -> None:
+    """T1 (AC 1): before a start, and with 0, 1, 3, 4, 5 and 7 steps finished."""
+    view, worker = by_hand(qapp)
+    assert phase(view) == NOT_PLAYED_YET_TEXT  # before the lab starts
+    assert view.rules_phase.parent() is view.rules_panel  # under the title, in the panel
+    assert view.rules_phase.wordWrap()
+    assert view.start()
+    assert phase(view) == NOT_PLAYED_YET_TEXT  # 0 finished: step 1 under way
+    expected = {
+        1: NOT_PLAYED_YET_TEXT,
+        3: NOT_PLAYED_YET_TEXT,  # step 4, cheats off, under way: still not played
+        4: BEING_PLAYED_TEXT,  # step 5, the counted run, under way
+        5: PLAYED_TEXT,
+        7: PLAYED_TEXT,
+    }
+    for finished, text in expected.items():
+        finish_steps(view, finished - view.steps.count())
+        assert view.steps.count() == finished
+        assert phase(view) == text, finished
+    for finished in range(len(TITLES) + 1):  # every count, the pure function too
+        want = (
+            NOT_PLAYED_YET_TEXT
+            if finished < 4
+            else BEING_PLAYED_TEXT
+            if finished == 4
+            else PLAYED_TEXT
+        )
+        assert rules_phase(finished) == want
+    worker.end()
+    view.running.finished.emit(Demonstration(()))  # type: ignore[union-attr]
+    assert phase(view) == PLAYED_TEXT
+    assert view.start()  # a new start says it again from the beginning
+    assert phase(view) == NOT_PLAYED_YET_TEXT
+
+
+@pytest.mark.parametrize("finished", [0, 2, 4])
+def test_after_a_finish_the_challenge_has_been_played(qapp: QApplication, finished: int) -> None:
+    """T1 (AC 1): a job that finished says "played", however many steps it said."""
+    view, worker = by_hand(qapp)
+    assert view.start()
+    finish_steps(view, finished)
+    done = DemoStep(1, TITLES[0], StepOutcome.DONE, ())
+    worker.end()
+    view.running.finished.emit(Demonstration((done,)))  # type: ignore[union-attr]
+    assert phase(view) == PLAYED_TEXT
+
+
+@pytest.mark.parametrize(
+    ("ending", "finished", "text"),
+    [
+        ("stopped", 2, NOT_PLAYED_YET_TEXT),
+        ("failed", 2, NOT_PLAYED_YET_TEXT),
+        ("stopped", 4, STOPPED_WHILE_PLAYED_TEXT),
+        ("failed", 4, STOPPED_WHILE_PLAYED_TEXT),
+        ("stopped", 5, PLAYED_TEXT),
+        ("failed", 5, PLAYED_TEXT),
+    ],
+)
+def test_after_a_stop_or_a_failure_the_phase_says_how_far_it_got(
+    qapp: QApplication, ending: str, finished: int, text: str
+) -> None:
+    """T1 (AC 1): stopped or failed at 2 steps finished, at 4 (step 5 under way), and at 5."""
+    view, worker = by_hand(qapp)
+    assert view.start()
+    finish_steps(view, finished)
+    job = view.running
+    assert job is not None
+    if ending == "stopped":
+        view.stop()
+        worker.end()
+        job.stopped.emit()
+    else:
+        worker.end()
+        job.failed.emit("GoblinError: the link was lost")
+    assert phase(view) == text
+    assert rules_phase(finished, ended=True) == text
+
+
+def test_rules_phase_refuses_a_count_that_isnt_one() -> None:
+    for wrong in (-1, 1.5, "4", True, None):
+        with pytest.raises(InvalidValueError):
+            rules_phase(wrong)  # type: ignore[arg-type]
+
+
+def lines_shown(view: LabView) -> list[tuple[str, str, QColor]]:
+    shown = []
+    for i in range(view.rules.count()):
+        item = view.rules.item(i)
+        assert item is not None
+        shown.append((item.text(), item.toolTip(), item.foreground().color()))
+    return shown
+
+
+def test_each_rule_line_says_whether_the_lab_can_judge_it(qapp: QApplication) -> None:
+    """T2 (AC 2): a notebook that lets the lab judge some parts and not others."""
+    view, _ = by_hand(qapp)
+    assert view.start()
+    job = view.running
+    assert job is not None
+    lines = rule_lines(CHALLENGE, Notebook(GameId("TEST", "crc32", "07030001")))
+    assert [line.met for line in lines] == [False, False, True]  # some yes, some not yet
+    job.rules.emit(lines)
+    green = QColor(MET_COLOUR)
+    shown = lines_shown(view)
+    assert [text for text, _, _ in shown] == [
+        "\u25cb Finish a level: the lab can't judge this yet",
+        "\u25cb No lives lost: the lab can't judge this yet",
+        "\u2713 No cheats: the lab can judge this",
+    ]
+    assert [tip for _, tip, _ in shown] == [line.reason for line in lines]  # the reason, as before
+    assert all(tip for _, tip, _ in shown)
+    assert [colour == green for _, _, colour in shown] == [False, False, True]
+    for (text, _, _), line in zip(shown, lines, strict=True):
+        assert text.startswith(f"{TICKED} " if line.met else f"{NOT_YET_TICKED} ")  # its mark
+
+
+def test_the_key_says_what_the_marks_mean(qapp: QApplication) -> None:
+    """T3 (AC 3): the key under the list, with the same marks as the lines."""
+    view, _ = by_hand(qapp)
+    key = view.findChild(QLabel, "labRulesKey")
+    assert key is view.rules_key
+    assert key.text() == RULES_KEY
+    assert key.text() == "\u2713 the lab can judge this   \u25cb it can't yet (hover for why)"
+    assert TICKED in key.text()
+    assert NOT_YET_TICKED in key.text()
+    panel = view.rules_panel.layout()
+    assert panel is not None
+    order = [panel.itemAt(i).widget() for i in range(panel.count())]  # type: ignore[union-attr]
+    assert order == [view.rules_title, view.rules_phase, view.rules, view.rules_key]
+    assert isinstance(order[2], QListWidget)  # the key is under the list

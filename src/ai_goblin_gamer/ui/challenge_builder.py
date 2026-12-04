@@ -35,6 +35,11 @@ NO_NOTEBOOK = "Connect a game and let the lab look at it: a challenge is set fro
 SET = "Set challenge"
 NOTHING = "(nothing)"
 MAX_FRAMES = 10_000_000
+# "No cheats" is a fixed rule, not a choice: a label, never a tick box (T-703, CLAUDE.md §6).
+NO_CHEATS_TEXT = (
+    "\U0001f512 No cheats: always part of every challenge. A run with a cheat on, or anything "
+    "written to the game's memory, can never pass."
+)
 
 
 def _combo(name: str, picks: tuple[Pick, ...] = ()) -> QComboBox:
@@ -106,10 +111,9 @@ class ChallengeBuilder(QWidget):
         self.finish = QComboBox()
         self.finish.setObjectName("finish")
         self._build_choices()
-        self.no_cheats = QCheckBox(RULE_TEXT[RuleKind.NO_CHEATS])
+        self.no_cheats = QLabel(NO_CHEATS_TEXT)
         self.no_cheats.setObjectName("noCheats")
-        self.no_cheats.setChecked(True)
-        self.no_cheats.setEnabled(False)
+        self.no_cheats.setWordWrap(True)
         self.set_button = QPushButton(SET)
         self.set_button.setObjectName("setChallenge")
         self.set_button.clicked.connect(self.set_challenge)

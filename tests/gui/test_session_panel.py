@@ -59,9 +59,9 @@ def test_before_start_the_rules_wait(lab: tuple[LabView, ByHand, Clock]) -> None
     assert view.clock_label.text() == ""
     assert view.rules_title.text() == f"The rules: {CHALLENGE.name}"
     assert rules(view) == [
-        (f"{NOT_YET_TICKED} Finish a level", NOT_LOOKED_YET, False),
-        (f"{NOT_YET_TICKED} No lives lost", NOT_LOOKED_YET, False),
-        (f"{NOT_YET_TICKED} No cheats", NOT_LOOKED_YET, False),
+        (f"{NOT_YET_TICKED} Finish a level: the lab can't judge this yet", NOT_LOOKED_YET, False),
+        (f"{NOT_YET_TICKED} No lives lost: the lab can't judge this yet", NOT_LOOKED_YET, False),
+        (f"{NOT_YET_TICKED} No cheats: the lab can't judge this yet", NOT_LOOKED_YET, False),
     ]
 
 
@@ -138,7 +138,13 @@ def test_the_rules_are_ticked_as_the_lab_can_judge_them(
     lines = rule_lines(CHALLENGE, Notebook(GameId("TEST", "crc32", "06120001")))
     job.rules.emit(lines)
     assert rules(view) == [
-        (f"{TICKED if line.met else NOT_YET_TICKED} {line.text}", line.reason, line.met)
+        (
+            f"{TICKED} {line.text}: the lab can judge this"
+            if line.met
+            else f"{NOT_YET_TICKED} {line.text}: the lab can't judge this yet",
+            line.reason,
+            line.met,
+        )
         for line in lines
     ]
     assert [met for _, _, met in rules(view)] == [False, False, True]

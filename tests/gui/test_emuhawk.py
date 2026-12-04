@@ -3,6 +3,11 @@ button. Nothing is really started: a stand-in takes the place of the process cal
 
 from __future__ import annotations
 
+import builtins
+import io
+import os
+import pathlib
+import shutil
 import socket
 import time
 from collections.abc import Callable, Iterator
@@ -451,3 +456,336 @@ def test_the_file_question(monkeypatch: pytest.MonkeyPatch, qapp: QApplication) 
     assert app_module.ask_for_emuhawk() == Path("C:/BizHawk/EmuHawk.exe")
     assert app_module.ask_for_emuhawk() is None  # cancelled
     assert asked[0] == ("Where is EmuHawk.exe?", "EmuHawk (EmuHawk.exe)")
+
+
+# --- several EmuHawks, each told the game (T-707a) -------------------------------------------
+
+
+def a_game(folder: Path, name: str = "My Café Ünïcode game.bin") -> Path:
+    """A stand-in game file, in a folder with a space in its name. Its bytes mean nothing."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(b"\x00not a game\x00")
+    return path
+
+
+def line_for(exe: Path, port: int, script: Path, game: Path) -> list[str]:
+    return [
+        str(exe),
+        "--socket_ip=127.0.0.1",
+        f"--socket_port={port}",
+        f"--lua={script}",
+        str(game),
+    ]
+
+
+def test_the_command_line_with_and_without_a_game(tmp_path: Path) -> None:  # T1
+    exe, script = tmp_path / "EmuHawk.exe", tmp_path / "goblin_bridge.lua"
+    game = tmp_path / "My Games" / "Café Ünïcode (one) [two].bin"  # not there: nothing looked at
+    without = [str(exe), "--socket_ip=127.0.0.1", "--socket_port=47811", f"--lua={script}"]
+    assert emuhawk.command(exe, 47811, script) == without
+    assert emuhawk.command(exe, 47811, script, None) == without
+    with_game = emuhawk.command(exe, 47811, script, game)
+    assert with_game == [*without, str(game)]  # the game last, whole, as one element
+    assert with_game[-1] == str(game)
+    assert Path(with_game[-1]) == game
+    assert len(with_game) == 5
+    for bad in (str(game), b"game.bin", 3):
+        with pytest.raises(InvalidValueError, match="game must be a Path"):
+            emuhawk.command(exe, 47811, script, bad)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError, match="port"):
+        emuhawk.command(exe, 0, script, game)
+
+
+def test_starting_with_a_game_passes_it_on(tmp_path: Path) -> None:  # T1, step 5
+    exe = program(tmp_path / "Biz Hawk")
+    game = a_game(tmp_path / "My Games")
+    started = Started()
+    line = emuhawk.start(exe, 50123, tmp_path / "data", started, game=game)
+    script = tmp_path / "data" / "goblin_bridge.lua"
+    assert started.calls == [(line_for(exe, 50123, script, game), str(exe.parent))]
+    assert list(line) == started.calls[0][0]
+
+
+def test_the_game_remembered_and_forgotten(tmp_path: Path) -> None:  # T2
+    data = tmp_path / "data"
+    assert emuhawk.remembered_game(data) is None  # no note, and no folder
+    emuhawk.forget_game(data)  # harmless without a note or a folder
+    game = a_game(tmp_path / "My Games")
+    emuhawk.remember_game(data, game)
+    assert (data / "game_path.txt").read_text(encoding="utf-8") == f"{game}\n"
+    assert emuhawk.remembered_game(data) == game
+    other = a_game(tmp_path / "Other games", "Ünïcode two.bin")
+    emuhawk.remember_game(data, other)  # a new answer replaces the old one
+    assert emuhawk.remembered_game(data) == other
+    emuhawk.forget_game(data)
+    assert not (data / "game_path.txt").exists()
+    assert emuhawk.remembered_game(data) is None
+    emuhawk.forget_game(data)  # again: still harmless
+    emuhawk.remember_game(data, game)
+    game.unlink()
+    assert emuhawk.remembered_game(data) is None  # names a file that isn't there
+    (data / "game_path.txt").write_text(str(tmp_path / "My Games"), encoding="utf-8")
+    assert emuhawk.remembered_game(data) is None  # a folder, not a file
+    (data / "game_path.txt").write_text("", encoding="utf-8")
+    assert emuhawk.remembered_game(data) is None  # an empty note
+    (data / "game_path.txt").write_text("  \n", encoding="utf-8")
+    assert emuhawk.remembered_game(data) is None
+    (data / "game_path.txt").write_bytes(b"\xff\xfe")
+    assert emuhawk.remembered_game(data) is None  # a note that can't be read
+    with pytest.raises(InvalidValueError, match="game must be a Path"):
+        emuhawk.remember_game(data, str(game))  # type: ignore[arg-type]
+    assert emuhawk.remembered(data) is None  # the program's note is a different one
+
+
+def test_the_game_file_is_never_opened(  # T3
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game = a_game(tmp_path / "My Games")
+    touched: list[str] = []
+
+    def is_game(target: Any) -> bool:
+        try:
+            return Path(os.fspath(target)).resolve() == game.resolve()
+        except TypeError:
+            return False  # a file descriptor: not a path
+
+    def guard(name: str, real: Callable[..., Any], *, method: bool = False) -> Callable[..., Any]:
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if args and is_game(args[0]):
+                touched.append(name)
+                raise AssertionError(f"the game file was touched through {name}")
+            return real(*args, **kwargs)
+
+        return wrapper
+
+    for owner, name in (
+        (builtins, "open"),
+        (io, "open"),
+        (os, "open"),
+        (shutil, "copyfile"),
+        (shutil, "copy"),
+        (shutil, "copy2"),
+        (pathlib.Path, "open"),
+        (pathlib.Path, "read_bytes"),
+        (pathlib.Path, "read_text"),
+        (pathlib.Path, "write_bytes"),
+        (pathlib.Path, "write_text"),
+        (pathlib.Path, "unlink"),
+        (pathlib.Path, "rename"),
+        (pathlib.Path, "replace"),
+    ):
+        monkeypatch.setattr(owner, name, guard(f"{owner.__name__}.{name}", getattr(owner, name)))
+
+    data = tmp_path / "data"
+    exe = program(tmp_path / "Biz Hawk")
+    script = data / "goblin_bridge.lua"
+    assert emuhawk.command(exe, 40000, script, game)[-1] == str(game)
+    emuhawk.remember_game(data, game)
+    assert emuhawk.remembered_game(data) == game
+    started = Started()
+    emuhawk.start(exe, 40001, data, started, game=game)
+    emuhawk.remember(data, exe)
+    launcher = Launcher(data, lambda: None, started, env={}, home=tmp_path / "home")
+    launcher.choose_game = lambda: game
+    assert launcher.game() == game
+    assert launcher.game(ask=True) == game
+    assert launcher.launch_several([40002, 40003, 40004], game=game) == exe
+    assert len(started.calls) == 4
+    assert touched == []
+    assert game.read_bytes.__name__ == "wrapper"  # the guard was really in place
+    with pytest.raises(AssertionError, match="touched"):
+        game.read_bytes()
+    with pytest.raises(AssertionError, match="touched"):
+        open(game, "rb")  # noqa: SIM115
+
+
+def several_launcher(
+    tmp_path: Path, started: Started | None = None, *, chosen: bool = True
+) -> tuple[Launcher, Path, list[int]]:
+    exe = program(tmp_path / "Biz Hawk")
+    asked: list[int] = []
+
+    def choose() -> Path | None:
+        asked.append(len(asked))
+        return exe if chosen else None
+
+    launcher = Launcher(
+        tmp_path / "data", choose, started or Started(), env={}, home=tmp_path / "home"
+    )
+    return launcher, exe, asked
+
+
+def test_three_emuhawks_each_with_its_own_port_the_script_and_the_game(  # T4
+    tmp_path: Path,
+) -> None:
+    started = Started()
+    launcher, exe, asked = several_launcher(tmp_path, started)
+    game = a_game(tmp_path / "My Games")
+    assert launcher.launch_several([40010, 40011, 40012], game=game) == exe
+    script = tmp_path / "data" / "goblin_bridge.lua"
+    assert started.calls == [
+        (line_for(exe, port, script, game), str(exe.parent)) for port in (40010, 40011, 40012)
+    ]
+    assert script.read_text(encoding="utf-8") == bridge_script()
+    assert asked == [0]  # the program asked for once, then remembered
+    assert emuhawk.remembered(tmp_path / "data") == exe
+    assert launcher.launch_several((40020,), game=game) == exe  # one is enough, any sequence
+    assert started.calls[-1] == (line_for(exe, 40020, script, game), str(exe.parent))
+    many = list(range(41000, 41000 + emuhawk.MOST_HELPERS))
+    assert emuhawk.MOST_HELPERS == 16
+    assert launcher.launch_several(many, game=game) == exe  # the most allowed
+    assert [call[0][2] for call in started.calls[-16:]] == [f"--socket_port={p}" for p in many]
+    assert asked == [0]
+
+
+def test_no_program_chosen_starts_nothing(tmp_path: Path) -> None:  # T4, a None answer
+    started = Started()
+    launcher, _exe, asked = several_launcher(tmp_path, started, chosen=False)
+    assert launcher.launch_several([40010, 40011], game=a_game(tmp_path / "g")) is None
+    assert asked == [0]
+    assert started.calls == []
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        [],
+        [40000, 40001, 40000],
+        [0],
+        [40000, 65536],
+        [40000, True],
+        list(range(42000, 42017)),
+        [40000, -1],
+        [40000, "40001"],
+        [40000, 40001.0],
+    ],
+    ids=["none", "a repeat", "0", "65536", "a bool", "17", "negative", "text", "a float"],
+)
+def test_bad_ports_are_refused_before_anything_is_started(  # T5
+    tmp_path: Path, ports: list[Any]
+) -> None:
+    started = Started()
+    launcher, _exe, asked = several_launcher(tmp_path, started)
+    with pytest.raises(InvalidValueError):
+        launcher.launch_several(ports, game=a_game(tmp_path / "g"))
+    assert started.calls == []
+    assert asked == []  # refused even before the program was asked for
+
+
+def test_a_game_that_isnt_a_path_is_refused_before_anything_is_started(tmp_path: Path) -> None:
+    started = Started()
+    launcher, _exe, asked = several_launcher(tmp_path, started)
+    game = a_game(tmp_path / "g")
+    with pytest.raises(InvalidValueError, match="game must be a Path"):
+        launcher.launch_several([40000, 40001], game=str(game))  # type: ignore[arg-type]
+    assert started.calls == []
+    assert asked == []
+
+
+class FailsOn(Started):
+    """Starts until the ``nth`` call (counted from 1), which fails."""
+
+    def __init__(self, nth: int) -> None:
+        super().__init__()
+        self.nth = nth
+        self.tried = 0
+
+    def __call__(self, line: list[str], *, cwd: str) -> None:
+        self.tried += 1
+        if self.tried == self.nth:
+            raise PermissionError("not allowed")
+        super().__call__(line, cwd=cwd)
+
+
+def test_a_failing_second_start_says_one_was_started(tmp_path: Path) -> None:  # T6
+    started = FailsOn(2)
+    launcher, exe, _asked = several_launcher(tmp_path, started)
+    game = a_game(tmp_path / "My Games")
+    with pytest.raises(
+        LaunchError, match=r"^1 of 3 EmuHawks started before this one failed: couldn't start .*"
+    ) as raised:
+        launcher.launch_several([40010, 40011, 40012], game=game)
+    assert "not allowed" in str(raised.value)
+    assert isinstance(raised.value.__cause__, LaunchError)
+    script = tmp_path / "data" / "goblin_bridge.lua"
+    assert started.calls == [(line_for(exe, 40010, script, game), str(exe.parent))]  # left
+    assert started.tried == 2  # the third was never tried
+    first = FailsOn(1)
+    launcher, _exe, _asked = several_launcher(tmp_path / "again", first)
+    with pytest.raises(LaunchError, match=r"^0 of 2 EmuHawks started"):
+        launcher.launch_several([40010, 40011], game=game)
+    assert first.calls == []
+    assert first.tried == 1
+
+
+def game_launcher(tmp_path: Path, answers: list[Path | None] | None) -> tuple[Launcher, list[int]]:
+    asked: list[int] = []
+
+    def choose_game() -> Path | None:
+        asked.append(len(asked))
+        assert answers is not None
+        return answers.pop(0)
+
+    launcher = Launcher(tmp_path / "data", lambda: None, Started(), env={}, home=tmp_path / "home")
+    if answers is not None:
+        launcher.choose_game = choose_game
+    return launcher, asked
+
+
+def test_the_game_remembered_is_given_without_asking(tmp_path: Path) -> None:  # T7, case 1
+    game = a_game(tmp_path / "My Games")
+    launcher, asked = game_launcher(tmp_path, [])
+    emuhawk.remember_game(tmp_path / "data", game)
+    assert launcher.game() == game
+    assert launcher.game() == game
+    assert asked == []
+
+
+def test_nothing_usable_remembered_asks_and_remembers(tmp_path: Path) -> None:  # T7, case 2
+    old, new = a_game(tmp_path / "old"), a_game(tmp_path / "new")
+    launcher, asked = game_launcher(tmp_path, [old, new])
+    assert launcher.game() == old  # nothing remembered: asked
+    assert emuhawk.remembered_game(tmp_path / "data") == old
+    assert launcher.game() == old  # remembered: not asked again
+    assert asked == [0]
+    old.unlink()  # the remembered one has gone: asked again
+    assert launcher.game() == new
+    assert emuhawk.remembered_game(tmp_path / "data") == new
+    assert asked == [0, 1]
+    again, asked_again = game_launcher(tmp_path, [])  # the app opened another day
+    assert again.game() == new
+    assert asked_again == []
+
+
+def test_asking_again_replaces_the_remembered_game(tmp_path: Path) -> None:  # T7, case 3
+    first, second = a_game(tmp_path / "a"), a_game(tmp_path / "b")
+    launcher, asked = game_launcher(tmp_path, [second])
+    emuhawk.remember_game(tmp_path / "data", first)
+    assert launcher.game(ask=True) == second
+    assert emuhawk.remembered_game(tmp_path / "data") == second
+    assert asked == [0]
+
+
+def test_cancelling_the_game_question_gives_none(tmp_path: Path) -> None:  # T7, case 4
+    kept = a_game(tmp_path / "kept")
+    launcher, asked = game_launcher(tmp_path, [None, None])
+    assert launcher.game() is None  # nothing remembered, cancelled
+    assert emuhawk.remembered_game(tmp_path / "data") is None
+    assert not (tmp_path / "data" / "game_path.txt").exists()
+    emuhawk.remember_game(tmp_path / "data", kept)
+    assert launcher.game(ask=True) is None  # cancelled: the remembered one stays
+    assert emuhawk.remembered_game(tmp_path / "data") == kept
+    assert asked == [0, 1]
+
+
+def test_without_a_game_question_gives_none(tmp_path: Path) -> None:  # T7, case 5
+    launcher, _asked = game_launcher(tmp_path, None)
+    assert launcher.choose_game is None  # the default
+    assert launcher.game() is None
+    assert launcher.game(ask=True) is None
+    kept = a_game(tmp_path / "kept")
+    emuhawk.remember_game(tmp_path / "data", kept)
+    assert launcher.game() == kept  # a remembered one needs no question
+    assert launcher.game(ask=True) is None
+    assert emuhawk.remembered_game(tmp_path / "data") == kept

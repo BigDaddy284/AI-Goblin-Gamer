@@ -6,8 +6,17 @@ listed in a legend by plain name and place; the bytes that changed since the las
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase, QFontMetrics
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontDatabase,
+    QFontMetrics,
+    QShowEvent,
+    QStandardItem,
+    QStandardItemModel,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -15,6 +24,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QStackedWidget,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -28,6 +38,9 @@ NAMED_COLOURS = ("#e53935", "#1e88e5", "#43a047", "#fb8c00", "#8e24aa", "#00897b
 NAMED_TEXT = QColor("#ffffff")
 CHANGED_BACK = QColor("#fff59d")
 UNREAD = "--"
+WIDEST = "WW"  # wider than any two hex digits in any font: the room a cell is given
+# What can change the room a number needs: the view is measured again when one of these arrives.
+REMEASURE_ON = (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.PaletteChange)
 TITLE = "The game's memory"
 NOTHING_YET = "No memory looked at yet."
 CANT_READ_PAGE = "This page of memory couldn't be read just now."
@@ -43,6 +56,8 @@ def named_colour(index: int) -> QColor:
 
 class MemoryGridView(QWidget):
     """One page of the game's memory, kept up to date with ``show_grid``."""
+
+    _made = False  # True once built: a change of font, style or palette is measured from then
 
     def __init__(self) -> None:
         super().__init__()
@@ -61,11 +76,14 @@ class MemoryGridView(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # A number is never replaced by "…", whatever the width (T-701).
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.setHorizontalHeaderLabels([f"{c:X}" for c in range(ROW_BYTES)])
         fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.table.setFont(fixed)
         # Fixed sizes: resizing to contents on every look costs far too much. The width of the
-        # columns is worked out when a page's cells are made (``_fit``).
+        # columns and of the row labels is worked out when a page's cells are made, when the
+        # view is shown, and when its font, style or palette changes (``_fit``), not per look.
         metrics = QFontMetrics(fixed)
         across = self.table.horizontalHeader()
         across.setMinimumSectionSize(1)
@@ -73,7 +91,11 @@ class MemoryGridView(QWidget):
         down = self.table.verticalHeader()
         down.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         down.setDefaultSectionSize(metrics.height() + 4)
-        down.setFixedWidth(metrics.horizontalAdvance("0x00000") + 8)
+        # One cell holding the widest number, measured by the table's own delegate.
+        self._probe = QStandardItemModel(1, 1)
+        probe = QStandardItem(WIDEST)
+        probe.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._probe.setItem(0, 0, probe)
         self.legend = QListWidget()
         self.legend.setObjectName("memoryLegend")
         self.legend.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -86,6 +108,52 @@ class MemoryGridView(QWidget):
         layout.addWidget(self.title)
         layout.addWidget(self.stack, stretch=3)
         layout.addWidget(self.legend, stretch=1)
+        self._made = True
+
+    # --- the room a number needs ---------------------------------------------------------------
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        self._fit()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() in REMEASURE_ON and self._made:
+            self._fit()
+
+    def _fit(self) -> None:
+        """Make every column as wide as the table's own delegate says a cell needs for the
+        widest number in bold (a byte that just changed), and as its header label needs; then
+        the row labels (``_fit_labels``). The room a style takes inside a
+        cell differs from one Windows to the next, and so can the font, the style and the
+        palette while the window is open: the width is worked out again whenever they change."""
+        across = self.table.horizontalHeader()
+        grid_line = 1 if self.table.showGrid() else 0  # the cell is the column less its line
+        wide = self._cell_width() + grid_line
+        for column in range(self.table.columnCount()):
+            wide = max(wide, across.sectionSizeFromContents(column).width())
+        across.setDefaultSectionSize(wide)
+        self._fit_labels()
+
+    def _fit_labels(self) -> None:
+        """Make the row labels as wide as the widest of them needs, by the header's own size
+        hint for each label."""
+        rows = self.table.rowCount()
+        if rows:
+            down = self.table.verticalHeader()
+            down.setFixedWidth(max(down.sectionSizeFromContents(r).width() for r in range(rows)))
+
+    def _cell_width(self) -> int:
+        """The width the table's delegate says a cell needs for the widest number in bold."""
+        option = QStyleOptionViewItem()
+        self.table.initViewItemOption(option)
+        bold = QFont(self.table.font())
+        bold.setBold(True)
+        option.font = bold
+        option.fontMetrics = QFontMetrics(bold)
+        probe = self._probe.item(0, 0)
+        probe.setFont(bold)
+        return self.table.itemDelegate().sizeHint(option, probe.index()).width()
 
     # --- what to show -------------------------------------------------------------------------
 
@@ -113,13 +181,17 @@ class MemoryGridView(QWidget):
         page = grid.page
         self.title.setText(f"{TITLE}: {page.region} 0x{page.start:04X}-0x{page.end - 1:04X}")
         rows = (page.size + ROW_BYTES - 1) // ROW_BYTES
-        if self.table.rowCount() != rows:
+        made = self.table.rowCount() != rows
+        if made:
             self.table.setRowCount(rows)
-            self._fit()
         labels = tuple(f"0x{page.start + r * ROW_BYTES:04X}" for r in range(rows))
         if labels != self._labels:
             self.table.setVerticalHeaderLabels(list(labels))
             self._labels = labels
+            if not made:  # another page of as many rows: only its labels are measured again
+                self._fit_labels()
+        if made:
+            self._fit()
         colour_at = self._colours(grid)
         bold = QFont(self.table.font())
         bold.setBold(True)
@@ -127,19 +199,6 @@ class MemoryGridView(QWidget):
             self._cell(grid, offset, colour_at.get(offset), bold)
         self.stack.setCurrentWidget(self.table)
         self._legend(grid)
-
-    def _fit(self) -> None:
-        """Make every column as wide as the view itself says a cell needs for a two-digit
-        number in bold (a byte that just changed). The room a style takes inside a cell differs
-        from one Windows to the next, and a cell too narrow shows "…" in place of its number."""
-        bold = QFont(self.table.font())
-        bold.setBold(True)
-        probe = QTableWidgetItem("WW")
-        probe.setFont(bold)
-        self.table.setItem(0, 0, probe)
-        wide = self.table.sizeHintForColumn(0)
-        self.table.takeItem(0, 0)  # the cell is made afresh, showing its own number
-        self.table.horizontalHeader().setDefaultSectionSize(wide)
 
     def _colours(self, grid: Grid) -> dict[int, QColor]:
         colour_at: dict[int, QColor] = {}

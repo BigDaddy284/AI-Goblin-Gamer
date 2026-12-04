@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import gc
 import time
 from collections.abc import Iterator
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
     QProxyStyle,
@@ -260,13 +261,13 @@ def test_the_width_is_worked_out_when_the_cells_are_made_not_on_every_look(
     view = MemoryGridView()
     view.show_grid(Grid(PAGE, DATA))
     asked: list[int] = []
-    hint = view.table.sizeHintForColumn
+    fit = view._fit
 
-    def counted(column: int) -> int:
-        asked.append(column)
-        return hint(column)
+    def counted() -> None:
+        asked.append(1)
+        fit()
 
-    monkeypatch.setattr(view.table, "sizeHintForColumn", counted)
+    monkeypatch.setattr(view, "_fit", counted)
     for value in range(10):
         view.show_grid(Grid(PAGE, bytes([value]) * 256, (), frozenset(range(256))))
     view.show_grid(Grid(PAGE, DATA))
@@ -300,14 +301,24 @@ def dark_palette() -> QPalette:
     return palette
 
 
+def use_style(qapp: QApplication, style: str | QStyle) -> None:
+    """Choose the application's style. Windows and views left by earlier tests are collected
+    first: Qt goes through every widget when the style changes, and Python code it calls on the
+    way must not delete widgets from under it."""
+    gc.collect()
+    qapp.setStyle(style)
+
+
 @pytest.fixture
 def looks(qapp: QApplication) -> Iterator[QApplication]:
     """The application's style, palette and font are put back as they were after the test."""
     style, palette, font = qapp.style().name(), QPalette(qapp.palette()), QFont(qapp.font())
+    gc.collect()  # as for a style: a new palette or font goes through every widget too
     yield qapp
+    gc.collect()
     qapp.setFont(font)
     qapp.setPalette(palette)
-    qapp.setStyle(style)
+    use_style(qapp, style)
     settle(qapp)
 
 
@@ -372,7 +383,7 @@ def test_every_cell_fits_its_number_in_the_window_under_every_style_dark(
     styles = QStyleFactory.keys()
     assert styles
     for key in styles:
-        looks.setStyle(key)
+        use_style(looks, key)
         looks.setPalette(dark_palette())
         window = open_window(looks)
         view = window.lab_view.memory
@@ -389,33 +400,212 @@ def test_the_numbers_are_never_replaced_by_dots(qapp: QApplication) -> None:
     assert MemoryGridView().table.textElideMode() == Qt.TextElideMode.ElideNone
 
 
-def test_t701_diagnostic_render_on_this_machine(looks: QApplication) -> None:
-    """TEMPORARY (T-701 step 2, reproduction commit only): what each style draws here."""
-    lines = []
+class RoomierStyle(RoomyStyle):
+    """Like ``RoomyStyle``, with more room around a header's label as well."""
+
+    def pixelMetric(  # noqa: N802 - Qt override
+        self,
+        metric: QStyle.PixelMetric,
+        option: QStyleOption | None = None,
+        widget: QWidget | None = None,
+    ) -> int:
+        plain = super().pixelMetric(metric, option, widget)
+        if metric == QStyle.PixelMetric.PM_HeaderMargin:
+            return plain + self.more
+        return plain
+
+
+def count_fits(view: MemoryGridView, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Each time the view works out its widths, one more entry."""
+    fits: list[int] = []
+    fit = view._fit
+
+    def counted() -> None:
+        fits.append(1)
+        fit()
+
+    monkeypatch.setattr(view, "_fit", counted)
+    return fits
+
+
+def test_a_larger_application_font_keeps_every_number_whole(
+    looks: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T3 (AC 2): the application's font made 14 pt while the window is open."""
+    looks.setPalette(dark_palette())
+    window = open_window(looks)
+    view = window.lab_view.memory
+    fits = count_fits(view, monkeypatch)
+    shown = view.grid
+    bigger = QFont(looks.font())
+    bigger.setPointSize(14)
+    gc.collect()
+    looks.setFont(bigger)
+    settle(looks)
+    assert view.grid is shown  # no new look at the page
+    assert fits  # the widths were worked out again
+    assert squeezed(view) == []
+    assert cut_labels(view) == []
+    window.close()
+
+
+def test_a_new_style_while_the_window_is_open_moves_the_columns(
+    looks: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T4 (AC 2): every style Qt offers here, and one that needs more room, chosen while the
+    window is open; the columns and the row labels follow without a new look."""
+    looks.setPalette(dark_palette())
+    window = open_window(looks)
+    view = window.lab_view.memory
+    fits = count_fits(view, monkeypatch)
+    failed: dict[str, object] = {}
+    for key in [*QStyleFactory.keys(), "roomy"]:
+        before = view.table.columnWidth(0)
+        labels_before = view.table.verticalHeader().width()
+        use_style(looks, RoomierStyle(12) if key == "roomy" else key)
+        settle(looks)
+        if short := squeezed(view):
+            failed[key] = short[:3]
+        if cut := cut_labels(view):
+            failed[f"{key} rows"] = cut[:3]
+        if key == "roomy":
+            # 12 more pixels on each side of a number and of a label: the room follows.
+            assert view.table.columnWidth(0) >= before + 24
+            assert view.table.verticalHeader().width() >= labels_before + 24
+    assert failed == {}
+    assert len(fits) >= len(QStyleFactory.keys()) + 1
+    window.close()
+
+
+def test_floating_narrow_or_hidden_and_shown_the_numbers_stay_whole(
+    looks: QApplication,
+) -> None:
+    """T5 (AC 3)."""
+    looks.setPalette(dark_palette())
+    window = open_window(looks)
+    view = window.lab_view.memory
+    panel = window.sections.panels["memory"]
+    width = view.table.columnWidth(0)
+    # Out in a window of its own.
+    panel.setFloating(True)
+    settle(looks)
+    assert panel.isFloating()
+    assert squeezed(view) == []
+    panel.setFloating(False)
+    settle(looks)
+    # Docked in a narrow column: the table scrolls sideways, the cells keep their width.
+    window.resize(600, window.height())
+    settle(looks)
+    assert window.width() == 600
+    table = view.table
+    assert table.viewport().width() < ROW_BYTES * width  # too narrow for the whole row
+    assert table.horizontalScrollBar().maximum() > 0  # so it scrolls
+    assert {table.columnWidth(c) for c in range(ROW_BYTES)} == {width}
+    assert squeezed(view) == []
+    # Hidden and shown again; while hidden the table's font was made larger, which nothing
+    # but the showing tells the view.
+    window.sections.show_section("memory", False)
+    settle(looks)
+    assert not view.isVisible()
+    larger = QFont(table.font())
+    larger.setPointSize(larger.pointSize() + 8)
+    table.setFont(larger)
+    window.sections.show_section("memory", True)
+    settle(looks)
+    assert view.isVisible()
+    assert table.columnWidth(0) > width
+    assert squeezed(view) == []
+    window.close()
+
+
+def test_a_change_made_before_the_panel_is_first_shown_is_measured_when_it_is(
+    qapp: QApplication,
+) -> None:
+    """Moment (b): the table's own style changes while the view has never been shown (the view
+    isn't told); showing the view works the widths out again."""
+    view = MemoryGridView()
+    view.show_grid(Grid(PAGE, DATA, (), frozenset(range(256))))
+    before = view.table.columnWidth(0)
+    style = RoomyStyle(12)
+    view.table.setStyle(style)
+    try:
+        view.resize(600, 500)
+        view.show()
+        settle(qapp)
+        assert view.table.columnWidth(0) >= before + 24
+        assert squeezed(view) == []
+    finally:
+        view.close()
+        view.table.setStyle(qapp.style())  # the test's style goes before the view does
+
+
+def test_every_row_label_shows_whole(looks: QApplication) -> None:
+    """T6 (AC 4): under each style, dark, in the real window, "0x00F0" and every other label."""
+    failed: dict[str, object] = {}
     styles = QStyleFactory.keys()
+    assert styles
     for key in styles:
-        looks.setStyle(key)
+        use_style(looks, key)
         looks.setPalette(dark_palette())
         window = open_window(looks)
-        table = window.lab_view.memory.table
-        table.setTextElideMode(Qt.TextElideMode.ElideRight)
-        table.viewport().update()
-        settle(looks)
-        elided = table.viewport().grab().toImage()
-        table.setTextElideMode(Qt.TextElideMode.ElideNone)
-        table.viewport().update()
-        settle(looks)
-        whole = table.viewport().grab().toImage()
-        item = table.item(0, 0)
-        assert item is not None
-        down = table.verticalHeader()
-        font = item.font()
-        rect = table.visualRect(table.model().index(0, 0)).width()
-        lines.append(
-            f"{key}: font={font.family()} {font.pointSizeF()} bold={font.bold()}"
-            f" col={table.columnWidth(0)} rect={rect} need={needs(table, 0, 0)}"
-            f" rows={down.width()}/{down.sectionSizeFromContents(15).width()}"
-            f" hfont={down.font().family()} dots={elided != whole} dpr={table.devicePixelRatioF()}"
-        )
+        view = window.lab_view.memory
+        assert view.row_labels()[-1] == "0x00F0"
+        if cut := cut_labels(view):
+            failed[key] = cut
         window.close()
-    pytest.xfail(" | ".join(lines))
+    assert failed == {}
+
+
+def test_two_looks_at_the_same_rows_measure_once(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T7 (AC 5)."""
+    view = MemoryGridView()
+    fits = count_fits(view, monkeypatch)
+    view.show_grid(Grid(WRAM, DATA))
+    view.show_grid(Grid(WRAM, bytes(reversed(DATA)), (), frozenset(range(256))))
+    assert len(fits) == 1
+    # Another page of as many rows: its row labels are measured, the columns are not.
+    view.show_grid(Grid(GridPage("WRAM", 0x7F00, 256), DATA))
+    assert len(fits) == 1
+    assert view.row_labels()[-1] == "0x7FF0"
+    assert cut_labels(view) == []
+
+
+def test_a_page_that_couldnt_be_read_still_says_so_in_the_window(looks: QApplication) -> None:
+    """T8 (AC 6)."""
+    looks.setPalette(dark_palette())
+    window = open_window(looks)
+    view = window.lab_view.memory
+    window.lab_view._on_vision(Vision((), None, Grid(WRAM, None)))
+    settle(looks)
+    assert [view.cell_text(o) for o in range(256)] == [UNREAD] * 256
+    assert view.legend_texts() == (CANT_READ_PAGE,)
+    assert squeezed(view) == []
+    window.close()
+
+
+def test_the_columns_leave_room_for_the_widest_number_in_bold(qapp: QApplication) -> None:
+    """Step 4's rule: a cell is at least as wide as the delegate says "WW" needs in bold, in a
+    font where bold letters are wider than plain ones (so no number in bold can be cut)."""
+    view = MemoryGridView()
+    large = QFont(qapp.font())  # letters differ in width, and bold ones are wider:
+    large.setPointSize(24)  # large, so the difference is whole pixels in any such font
+    view.table.setFont(large)
+    view.show_grid(Grid(PAGE, DATA))
+    table = view.table
+    model = QStandardItemModel(1, 1)
+    widest = QStandardItem("WW")
+    widest.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+    model.setItem(0, 0, widest)
+
+    def hint(bold: bool) -> int:
+        font = QFont(table.font())
+        font.setBold(bold)
+        widest.setFont(font)
+        option = QStyleOptionViewItem()
+        table.initViewItemOption(option)
+        return table.itemDelegate().sizeHint(option, widest.index()).width()
+
+    assert hint(True) > hint(False)  # the font tells plain from bold
+    assert table.visualRect(table.model().index(0, 0)).width() >= hint(True)

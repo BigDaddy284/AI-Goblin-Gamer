@@ -6,12 +6,20 @@ same moment with and without the cheat. A byte that goes down in every play with
 and in none without it is what running out costs; it may be a value play never moved, which
 is then recorded as a value too. Each finding carries both halves as evidence, because the
 claim is about the difference. Roles are named again afterwards.
+
+On a game with a thousand values that is hours of play (T-722), so the search is bounded
+(T-719): the holds are tried in ``run_out_order``, the values that changed least in play first
+(something spent changes seldom), each on the first ``RUN_OUT_FRAMES`` of the inputs, at most
+``MOST_RUN_OUTS`` of them and for at most ``RUN_OUT_SECONDS``; what was left untried is recorded.
 """
 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterable, Mapping, Sequence
+import logging
+import math
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
@@ -34,11 +42,19 @@ from ai_goblin_gamer.understanding import (
     Finding,
     Notebook,
     RelationKind,
+    allowed_confidence,
     record_roles,
 )
 from ai_goblin_gamer.understanding.controls import INPUT_COPY
 from ai_goblin_gamer.understanding.countdowns import countdown_findings
 from ai_goblin_gamer.understanding.places import first_details, usable, value_places
+
+LOG = logging.getLogger(__name__)
+
+RUN_OUT_FRAMES = 300  # the frames of the inputs each hold is played on
+MOST_RUN_OUTS = 40  # the most holds tried
+RUN_OUT_SECONDS = 600.0  # no hold is begun after this long
+RUN_OUT_LIMITS = "limits of the running-out search"
 
 
 class RunOutOutcome(Enum):
@@ -129,33 +145,141 @@ def _spent_bytes(plays: list[Recording], region: str) -> list[set[int]]:
     return spent
 
 
-def find_running_out_costs(
+def find_running_out_costs(  # noqa: PLR0913 - the search's bounds, each a keyword after the first four
     adapter: EmulatorAdapter,
     engine: CheatEngine,
     notebook: Notebook,
     inputs: Sequence[Iterable[Button]],
     *,
     repeats: int = 2,
+    frames: int = RUN_OUT_FRAMES,
+    most: int = MOST_RUN_OUTS,
+    seconds: float = RUN_OUT_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    progress: Callable[[str], object] | None = None,
 ) -> tuple[RunOut, ...]:
-    """Hold each value at its lowest and see what that costs; the game is put back after."""
+    """Hold values at their lowest and see what that costs; the game is put back after.
+
+    The countdown watch plays the whole of ``inputs``; the holds are played on its first
+    ``frames`` only (all of them if fewer). The holds are tried in ``run_out_order``; no hold
+    is begun once ``most`` have been tried or ``seconds`` have passed on ``clock`` since the
+    search began (one already begun is finished). ``progress`` is told "value K of N:
+    <subject>" before each hold. What was left untried is recorded as ``RUN_OUT_LIMITS``.
+    """
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 2:
         raise InvalidValueError(f"repeats must be at least 2, got {repeats!r}")
     if isinstance(inputs, str | bytes) or not isinstance(inputs, Sequence) or not inputs:
         raise InvalidValueError("inputs must be a non-empty sequence of button sets")
-    steps = [list(held) for held in inputs]
+    for name, number in (("frames", frames), ("most", most)):
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise InvalidValueError(f"{name} must be a whole number of at least 1, got {number!r}")
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, int | float)
+        or not math.isfinite(seconds)
+        or seconds <= 0
+    ):
+        raise InvalidValueError(f"seconds must be a finite number above 0, got {seconds!r}")
+    if not callable(clock):
+        raise InvalidValueError(f"clock must be callable, got {clock!r}")
+    if progress is not None and not callable(progress):
+        raise InvalidValueError(f"progress must be callable, got {progress!r}")
+    watched = [list(held) for held in inputs]
+    steps = watched[:frames]  # the holds are played on the first ``frames`` only
     if engine.any_on:
         raise InvalidValueError("switch every cheat off first")
+    began = clock()
     places = value_places(notebook)
     regions = sorted({str(p["region"]) for p in places.values()})
-    results = []
+    results: list[RunOut] = []
     setup = _Setup(steps, repeats, places, regions)
-    _record_countdowns(adapter, notebook, steps, places, regions)
-    for cheat, low in _holds(notebook, places):
+    _record_countdowns(adapter, notebook, watched, places, regions)
+    holds = run_out_order(_holds(notebook, places), places)
+    shown = min(most, len(holds))
+    for cheat, low in holds:
+        if len(results) >= most or clock() - began >= seconds:
+            break
+        if progress is not None:
+            progress(f"value {len(results) + 1} of {shown}: {cheat.finding}")
         results.append(_try(adapter, engine, notebook, cheat, low, setup))
+    _record_limits(notebook, len(results), len(holds), repeats, most, seconds)
+    LOG.info(
+        "running out: tried %d of %d holds, the values that changed least first; %d not tried; "
+        "took %.1f s",
+        len(results),
+        len(holds),
+        len(holds) - len(results),
+        clock() - began,
+    )
     record_roles(notebook)
     return tuple(results)
+
+
+def run_out_order(
+    holds: Iterable[tuple[Cheat, int]], places: Mapping[str, Mapping[str, Any]]
+) -> list[tuple[Cheat, int]]:
+    """The holds in the order to try them: the value's number of changes in play (fewest
+    first; missing counts as 0), then its number of different values (fewest first; missing:
+    its ``max - min + 1``, else last), the hold at 0 after the hold at the lowest seen of the
+    same value, then the value's subject.
+
+    Something spent changes seldom, so the values that changed most are tried last; that is
+    the only reason for the order, which uses only what the lab measured.
+    """
+
+    def key(hold: tuple[Cheat, int]) -> tuple[int, int, int, int, str]:
+        cheat, value = hold
+        place = places.get(cheat.finding, {})
+        changes = _whole(place.get("changes"))
+        distinct = _whole(place.get("distinct"))
+        low, high = _whole(place.get("min")), _whole(place.get("max"))
+        if distinct is None and low is not None and high is not None:
+            distinct = high - low + 1
+        run_out = value == 0 and low != 0  # the hold at 0 beside the one at its lowest seen
+        return (
+            0 if changes is None else changes,
+            0 if distinct is not None else 1,
+            0 if distinct is None else distinct,
+            1 if run_out else 0,
+            cheat.finding,
+        )
+
+    return sorted(holds, key=key)
+
+
+def _whole(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _record_limits(
+    notebook: Notebook, tried: int, holds: int, repeats: int, most: int, seconds: float
+) -> None:
+    """Record what the bounds left untried; when every hold was tried, say so only in place
+    of an earlier record that some weren't."""
+    if tried == holds and notebook.get(RUN_OUT_LIMITS) is None:
+        return
+    if tried < holds:
+        claim = (
+            f"tried {tried} of {holds} holds, the values that changed least first; "
+            f"{holds - tried} not tried"
+        )
+    else:
+        claim = f"tried every hold, {tried} of {holds}"
+    evidence = Evidence(
+        EvidenceKind.EXPERIMENT,
+        f"held values at their lowest, each played {repeats} times with and without: {claim}",
+        trials=repeats,
+        details={
+            "holds": holds,
+            "tried": tried,
+            "not_tried": holds - tried,
+            "most": most,
+            "seconds": float(seconds),
+        },
+    )
+    notebook.record(Finding(RUN_OUT_LIMITS, claim, allowed_confidence((evidence,)), (evidence,)))
 
 
 def _try(

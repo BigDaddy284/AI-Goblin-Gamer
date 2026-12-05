@@ -22,6 +22,8 @@ import numpy.typing as npt
 import pytest
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
+from ai_goblin_gamer.cheats import CheatEngine, find_running_out_costs
+from ai_goblin_gamer.cheats.running_out import MOST_RUN_OUTS, RUN_OUT_LIMITS, _holds
 from ai_goblin_gamer.core import (
     Button,
     Capabilities,
@@ -45,6 +47,7 @@ from ai_goblin_gamer.understanding import (
     RelationshipSearch,
     map_game,
     relationship_search,
+    value_places,
 )
 from ai_goblin_gamer.understanding import mapping as mapping_module
 from ai_goblin_gamer.understanding.relationships import Observation
@@ -305,3 +308,38 @@ def test_t2_the_limits_of_the_search_are_recorded_with_the_true_numbers(run: Run
         "relationships": relationships,
         "relationship_findings": 200,
     }
+
+
+# --- T-719 T9 (AC 9): the running-out stage at the user's sizes ----------------------------------
+
+RUN_OUT_MOST_SECONDS = 60  # AC 9, in CI. Measured on the build machine: see T-719's report.
+
+
+def test_t9_t719_running_out_finishes_in_under_a_minute_at_size(run: Run) -> None:
+    """T9 (AC 9): the running-out stage on the notebook naming made at size, with a play of 900
+    frames of buttons drawn here (seeded), held 10 frames at a time, as an exploring play is;
+    the bounds are the defaults. It takes under 60 seconds, tries at most 40 holds and records
+    what it left untried."""
+    book = Notebook(run.game.game_id())  # a copy: the module's notebook is left as it was
+    for finding in run.notebook:
+        book.record(finding)
+    rng = random.Random(719)
+    play: list[list[Button]] = []
+    while len(play) < 900:
+        held = [b for b in BUTTONS if rng.random() < 0.3]
+        play += [held] * 10
+    holds = len(_holds(book, value_places(book)))
+    assert holds > MOST_RUN_OUTS  # the bound is reached
+    engine = CheatEngine(run.game)
+    began = time.perf_counter()
+    results = find_running_out_costs(run.game, engine, book, play)
+    seconds = time.perf_counter() - began
+    assert seconds < RUN_OUT_MOST_SECONDS, f"the running-out stage took {seconds:.1f} s"
+    assert len(results) == MOST_RUN_OUTS
+    assert not engine.any_on
+    limits = book.get(RUN_OUT_LIMITS)
+    assert limits is not None
+    assert limits.claim == (
+        f"tried {MOST_RUN_OUTS} of {holds} holds, the values that changed least first; "
+        f"{holds - MOST_RUN_OUTS} not tried"
+    )

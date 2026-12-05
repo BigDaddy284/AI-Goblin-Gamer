@@ -339,3 +339,72 @@ def test_t5_an_odd_region_name_checks_what_a_plain_one_checks() -> None:
         CheckOutcome.CONTRADICTED.value,
     }
     assert odd_claims["role: health"][1].startswith("AREA 0x0001 is health")
+
+
+# --- T-719: testing limits with cheats says "check K of N" ---------------------------------------
+
+
+def test_t6_progress_says_every_check_in_order_on_the_practice_game() -> None:
+    """T6 (AC 6): "check K of N: <subject>" before each check, K from 1, N the checks made,
+    in the order they are made."""
+    adapter = PracticeAdapter(13)
+    adapter.connect()
+    adapter.power_on()
+    reach_play(adapter)
+    book = Notebook(adapter.game_id())
+    for effect in learn_controls(adapter, frames=20):
+        book.record(effect.to_finding())
+    frames = 900
+    plays = [explore_inputs(adapter, book, frames) for _ in range(2)]
+    map_game(adapter, book, MappingSettings(play_frames=frames, plays=2), inputs=plays)
+    told: list[str] = []
+    checks = check_limits(adapter, CheatEngine(adapter), book, frames=120, progress=told.append)
+    assert len(checks) >= 2
+    assert told == [
+        f"check {k} of {len(checks)}: {c.finding.subject}" for k, c in enumerate(checks, 1)
+    ]
+
+
+@pytest.mark.parametrize("bad", [3, "loudly", True])
+def test_t6_progress_that_isnt_callable_is_refused(bad: object) -> None:
+    game = connected()
+    with pytest.raises(InvalidValueError):
+        check_limits(
+            game,
+            CheatEngine(game),
+            notebook(seen_at_limit(HEALTH, LIVES)),
+            frames=10,
+            progress=bad,  # type: ignore[arg-type]
+        )
+    assert len(game.write_log) == 0
+
+
+def test_t6_progress_that_raises_stops_the_checks_with_the_game_put_back() -> None:
+    """T6 (AC 6): raising before the 2nd check stops there; the game is back at its start and
+    every cheat is off: the engine has none on, nothing runs before a frame, and the write log
+    gains nothing when the game plays on."""
+    game = connected()
+    game.advance_frames(3)
+    frame, ram, states = game.current_frame(), bytes(game.ram), set(game.states)
+    engine = CheatEngine(game)
+    book = notebook(seen_at_limit(HEALTH, LIVES), seen_at_limit(ANIM, OTHER))
+    told: list[str] = []
+
+    def tell(text: str) -> None:
+        told.append(text)
+        if len(told) == 2:
+            raise InvalidValueError("the window closed")
+
+    with pytest.raises(InvalidValueError, match="the window closed"):
+        check_limits(game, engine, book, frames=10, progress=tell)
+    assert [t.split(":")[0] for t in told] == ["check 1 of 2", "check 2 of 2"]
+    assert game.write_log.records  # the first check wrote
+    assert all(w.source.startswith("cheat:set") for w in game.write_log.records)
+    assert not engine.any_on
+    assert not game.frame_hooks
+    assert game.current_frame() == frame
+    assert bytes(game.ram) == ram
+    assert set(game.states) == states
+    off = engine.all_off()
+    game.advance_frames(30)
+    engine.verify_off(off)  # nothing written since

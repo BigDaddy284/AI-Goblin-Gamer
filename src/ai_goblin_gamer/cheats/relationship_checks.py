@@ -8,7 +8,7 @@ whether B follows, compared with the same moment without the cheat.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
@@ -353,25 +353,31 @@ def check_limits(
     frames: int = DEFAULT_FRAMES,
     repeats: int = DEFAULT_REPEATS,
     inputs: Iterable[Iterable[Button]] | None = None,
+    progress: Callable[[str], object] | None = None,
 ) -> tuple[RelationshipCheck, ...]:
     """Check every "at its limit" relationship found by watching and not checked yet.
 
     Each is checked with the set-once cheat the lab proposes for it, once that cheat is shown
     to work; a cheat that doesn't work leaves the relationship as it was ("can't tell"). Roles
     are named again afterwards, so a role resting on a contradicted relationship is withdrawn.
+    ``progress`` is told "check K of N: <subject>" before each check (T-719).
     """
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     _check_numbers(frames, repeats)
+    if progress is not None and not callable(progress):
+        raise InvalidValueError(f"progress must be callable, got {progress!r}")
     steps = None if inputs is None else [list(s) for s in inputs]
     proposals = {c.finding: c for c in propose_cheats(notebook) if c.kind is CheatKind.SET_ONCE}
+    chosen = [
+        (finding, proposals[finding.subject])
+        for finding in list(notebook)
+        if _unchecked_limit(finding) and finding.subject in proposals
+    ]
     checks = []
-    for finding in list(notebook):
-        if not _unchecked_limit(finding):
-            continue
-        cheat = proposals.get(finding.subject)
-        if cheat is None:
-            continue
+    for number, (finding, cheat) in enumerate(chosen, start=1):
+        if progress is not None:
+            progress(f"check {number} of {len(chosen)}: {finding.subject}")
         tested = try_cheat(adapter, engine, cheat, frames=frames, repeats=repeats, inputs=steps)
         if tested.cheat.status is not CheatStatus.WORKS:
             checks.append(

@@ -1,4 +1,4 @@
-"""What running out costs (T-512b2c, A-016), and steady countdowns."""
+"""What running out costs (T-512b2c, A-016), and steady countdowns; bounded (T-719)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,12 @@ from ai_goblin_gamer.cheats import (
     check_limits,
     find_running_out_costs,
     try_cheat,
+)
+from ai_goblin_gamer.cheats.running_out import (
+    MOST_RUN_OUTS,
+    RUN_OUT_FRAMES,
+    RUN_OUT_LIMITS,
+    run_out_order,
 )
 from ai_goblin_gamer.core import (
     Button,
@@ -42,9 +48,11 @@ from ai_goblin_gamer.understanding import (
     RelationKind,
     Relationship,
     Role,
+    allowed_confidence,
     learn_controls,
     map_game,
     reach_play,
+    value_places,
 )
 from ai_goblin_gamer.understanding.controls import INPUT_COPY
 from ai_goblin_gamer.understanding.countdowns import COUNTDOWN, steady_countdown
@@ -467,3 +475,398 @@ def test_t4_an_odd_region_name_finds_what_a_plain_one_finds() -> None:
     assert odd_claims == ram_claims
     assert any(outcome is RunOutOutcome.COSTS for *_, outcome, _, _ in odd)
     assert "role: health" in odd_claims
+
+
+# --- T-719: the running-out stage is ordered, bounded and says where it is ---------------------
+
+
+def hold(subject: str, value: int) -> tuple[Cheat, int]:
+    """A hold as ``_holds`` makes it, for ``run_out_order``."""
+    cheat = Cheat(
+        f"runout-{subject}-{value}",
+        CheatKind.HOLD,
+        "RAM",
+        0,
+        bytes([value]),
+        subject,
+        f"keep {subject} at {value}",
+    )
+    return cheat, value
+
+
+def test_t1_run_out_order_written_out_by_hand_for_six_holds() -> None:
+    """T1 (AC 1): fewer changes first (missing: 0); ties by fewer different values (missing:
+    max - min + 1); the hold at 0 after the hold at the lowest seen of the same value."""
+    places: dict[str, Mapping[str, Any]] = {
+        "a": {"changes": 5, "distinct": 3, "min": 2, "max": 9},
+        "b": {"changes": 5, "distinct": 2, "min": 0, "max": 7},
+        "c": {"min": 1, "max": 4},  # no changes: 0; no distinct: 4 - 1 + 1 = 4
+        "d": {"changes": 0, "min": 0, "max": 1},  # no distinct: 1 - 0 + 1 = 2
+    }
+    holds = [hold("a", 2), hold("a", 0), hold("b", 0), hold("c", 1), hold("c", 0), hold("d", 0)]
+    order = [(c.finding, v) for c, v in run_out_order(holds, places)]
+    assert order == [("d", 0), ("c", 1), ("c", 0), ("b", 0), ("a", 2), ("a", 0)]
+    assert run_out_order(list(reversed(holds)), places) == run_out_order(holds, places)
+
+
+def test_t1_run_out_order_with_no_count_of_values_last_and_ties_by_subject() -> None:
+    """T1 (AC 1): a value with neither ``distinct`` nor ``min`` and ``max`` comes after those
+    that have one; whole ties go by subject; a hold whose value has no place at all counts as
+    no changes and no count of values."""
+    places: dict[str, Mapping[str, Any]] = {
+        "e": {"changes": 1, "min": 2},  # no count of values
+        "f": {"changes": 1, "distinct": 200, "min": 3, "max": 250},
+        "h": {"changes": 1, "distinct": 2, "min": 1, "max": 2},
+        "g": {"changes": 1, "distinct": 2, "min": 1, "max": 2},
+        "x": {"changes": 0, "distinct": 1, "min": 5, "max": 5},
+    }
+    holds = [hold("e", 2), hold("f", 3), hold("h", 1), hold("g", 1), hold("x", 5), hold("z", 4)]
+    order = [c.finding for c, _ in run_out_order(holds, places)]
+    assert order == ["x", "z", "g", "h", "f", "e"]
+
+
+SIXTY = 60
+FUEL, SPARE = 0, 1  # the value that runs out, and the one it costs (both among the sixty)
+SIXTY_PLAY: list[list[Button]] = [[] for _ in range(120)]
+
+
+class Sixty(EmulatorAdapter):
+    """Sixty values in 64 bytes, defined here (no game facts). FUEL goes down by one at frames
+    40 and 80 (5, 4, 3); while it is at 0, SPARE goes down every 10th frame; SPARE never moves
+    otherwise; the 58 others count up by one every frame. Every frame advanced is counted."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ram = bytearray(64)
+        self.ram[FUEL], self.ram[SPARE] = 5, 7
+        for address in range(2, SIXTY):
+            self.ram[address] = address  # each from its own start, never 0
+        self.frame = 0
+        self.played = 0
+        self.states: dict[str, tuple[bytes, int]] = {}
+        self.made = 0
+
+    def _do_connect(self) -> Capabilities:
+        return Capabilities(frozenset(Capability), (MemoryRegion("RAM", 64, True),), (Button("A"),))
+
+    def _do_disconnect(self) -> None:
+        pass
+
+    def _do_game_id(self) -> GameId:
+        return GAME
+
+    def _do_current_frame(self) -> Frame:
+        return Frame(self.frame)
+
+    def _do_advance_frames(self, count: int) -> None:
+        for _ in range(count):
+            ram = self.ram
+            self.frame += 1
+            self.played += 1
+            if self.frame % 40 == 0 and self.frame <= 80 and ram[FUEL] > 0:
+                ram[FUEL] -= 1
+            if ram[FUEL] == 0 and self.frame % 10 == 0 and ram[SPARE] > 0:
+                ram[SPARE] -= 1
+            for address in range(2, SIXTY):
+                ram[address] = (ram[address] + 1) % 256
+
+    def _do_set_speed(self, percent: int) -> None:
+        pass
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        return bytes(self.ram[address : address + length])
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        self.ram[address : address + len(data)] = data
+
+    def _do_screen(self) -> ScreenImage:
+        return ScreenImage(1, 1, bytes(3))
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        pass
+
+    def _do_save_state(self) -> StateHandle:
+        self.made += 1
+        handle = StateHandle(f"s{self.made}")
+        self.states[handle.id] = (bytes(self.ram), self.frame)
+        return handle
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        ram, self.frame = self.states[handle.id]
+        self.ram[:] = ram
+
+    def _do_release_state(self, handle: StateHandle) -> None:
+        del self.states[handle.id]
+
+    def _do_power_on(self) -> None:
+        self.ram[:] = bytes(64)
+        self.frame = 0
+
+
+def counted(address: int, low: int, high: int, changes: int, distinct: int) -> Finding:
+    return Candidate(
+        CandidateKind.BOUNDED,
+        "RAM",
+        address,
+        1,
+        None,
+        "moves",
+        (),
+        120,
+        {"min": low, "max": high, "changes": changes, "distinct": distinct},
+    ).to_finding()
+
+
+def sixty_notebook() -> Notebook:
+    """What watching 120 frames of play gave: FUEL changed twice and took 3 values, SPARE
+    never changed, each of the others changed every frame."""
+    book = Notebook(GAME)
+    book.record(counted(FUEL, 3, 5, 2, 3))
+    book.record(counted(SPARE, 7, 7, 0, 1))
+    for address in range(2, SIXTY):
+        book.record(counted(address, address, address + 120, 120, 121))
+    return book
+
+
+def sixty() -> Sixty:
+    game = Sixty()
+    game.connect()
+    return game
+
+
+def holds_of(book: Notebook) -> int:
+    """How many holds the values make, worked out here: one at the lowest seen, and one at 0
+    when the lowest seen is above 0."""
+    lows = [f.evidence[0].details["min"] for f in book if f.subject.startswith("RAM 0x")]
+    return sum(2 if low > 0 else 1 for low in lows)
+
+
+def test_t2_the_costly_value_is_found_within_forty_holds() -> None:
+    """T2 (AC 2): with most=40 the value that costs another is found, 40 holds are tried, the
+    limits finding says the true numbers, and the frames played are within the bound."""
+    game, book = sixty(), sixty_notebook()
+    results = find_running_out_costs(game, CheatEngine(game), book, SIXTY_PLAY, most=40)
+    assert len(results) == 40
+    holds = holds_of(book)
+    assert holds == 120  # every one of the sixty has its lowest seen above 0
+    costly = [r for r in results if r.outcome is RunOutOutcome.COSTS]
+    assert [(r.value_subject, r.cheat.data, r.costs) for r in costly] == [
+        (NAMES[FUEL], bytes([0]), (NAMES[SPARE],))
+    ]
+    finding = book.get(RUN_OUT_LIMITS)
+    assert finding is not None
+    assert finding.claim == (
+        f"tried 40 of {holds} holds, the values that changed least first; {holds - 40} not tried"
+    )
+    (evidence,) = finding.evidence
+    assert evidence.kind is EvidenceKind.EXPERIMENT
+    assert finding.confidence is allowed_confidence((evidence,))
+    assert evidence.details["holds"] == holds
+    assert evidence.details["tried"] == 40
+    assert evidence.details["not_tried"] == holds - 40
+    # The frames: each hold's cheat is tested (60 frames, or the play if shorter, without and
+    # with it, twice each) and then the play is played twice without and twice with it; the
+    # countdown watch plays it once.
+    play = len(SIXTY_PLAY)
+    per_hold = 2 * 2 * min(play, 60) + 2 * 2 * play
+    assert game.played <= 40 * per_hold + play
+    assert game.played > 39 * (2 * 2 * min(play, 60))  # every one of the 40 was tried
+
+
+def test_t3_a_clock_that_passes_the_bound_after_the_fifth_hold_stops_it() -> None:
+    """T3 (AC 3): exactly 5 holds are tried and the finding says so."""
+    game, book = sixty(), sixty_notebook()
+    begun: list[str] = []
+
+    def clock() -> float:
+        return 0.0 if len(begun) < 5 else 601.0  # the bound passes once the 5th has begun
+
+    results = find_running_out_costs(
+        game, CheatEngine(game), book, SIXTY_PLAY, seconds=600.0, clock=clock, progress=begun.append
+    )
+    assert len(results) == 5
+    assert len(begun) == 5
+    holds = holds_of(book)
+    finding = book.get(RUN_OUT_LIMITS)
+    assert finding is not None
+    assert finding.claim == (
+        f"tried 5 of {holds} holds, the values that changed least first; {holds - 5} not tried"
+    )
+
+
+def test_t4_every_hold_tried_records_no_limits_and_replaces_an_earlier_one() -> None:
+    """T4 (AC 4): no limits finding when every hold was tried; one kept from before (here, from
+    a search cut short) is replaced by one that says every hold was tried."""
+    game, book = connected(), notebook()
+    holds = holds_of(notebook())
+    assert holds == 6  # health at 3 and 0, time at 150 and 0, coins at 2 and 0
+    results = find_running_out_costs(game, CheatEngine(game), book, PLAY)
+    assert len(results) == holds
+    assert book.get(RUN_OUT_LIMITS) is None
+    game, book = connected(), notebook()
+    find_running_out_costs(game, CheatEngine(game), book, PLAY, most=2)
+    cut = book.get(RUN_OUT_LIMITS)
+    assert cut is not None
+    assert (
+        cut.claim == f"tried 2 of {holds} holds, the values that changed least first; 4 not tried"
+    )
+    find_running_out_costs(game, CheatEngine(game), book, PLAY)
+    after = book.get(RUN_OUT_LIMITS)
+    assert after is not None
+    assert after.claim == f"tried every hold, {holds} of {holds}"
+    assert after.confidence is allowed_confidence(after.evidence)
+
+
+class Pressed(Drain):
+    """The same game, keeping every set of buttons the lab pressed, with the number of frames
+    played before it, and counting the frames."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pressed: list[tuple[int, frozenset[Button]]] = []
+        self.played = 0
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        self.pressed.append((self.played, pressed))
+
+    def _do_advance_frames(self, count: int) -> None:
+        self.played += count
+        super()._do_advance_frames(count)
+
+
+def frames_for(watch: int, play: int, holds: int, failed: int = 0) -> int:
+    """The frames the stage plays, worked out here: the countdown watch plays all ``watch``
+    frames of the inputs once (T-719's plan change); each hold's cheat is tested on 60 frames
+    (or ``play``, if shorter) without and with it, twice each; each that works is then played
+    on ``play`` frames twice without and twice with it."""
+    return watch + holds * 2 * 2 * min(play, 60) + (holds - failed) * 2 * 2 * play
+
+
+def test_t5_only_the_first_frames_of_the_inputs_are_played() -> None:
+    """T5 (AC 5): with 120 frames of inputs and ``frames=50``, each hold plays only the first
+    50: the button held from frame 50 on is pressed only in the countdown watch, which comes
+    first and plays all 120, and the frames are those of 50 per hold."""
+    game, book = Pressed(), notebook()
+    game.connect()
+    inputs = [[] if k < 50 else [Button("A")] for k in range(120)]
+    results = find_running_out_costs(game, CheatEngine(game), book, inputs, frames=50)
+    with_a = [played for played, p in game.pressed if Button("A") in p]
+    assert with_a  # the countdown watch played them
+    assert max(with_a) < 120  # and nothing after it did
+    assert len(results) == 6
+    failed = sum(1 for r in results if r.reason == "the cheat didn't hold it")
+    assert game.played == frames_for(120, 50, len(results), failed)
+
+
+def test_t5_fewer_inputs_than_frames_plays_them_all() -> None:
+    """T5 (AC 5): 30 frames of inputs, the last with a button held, and the default bound of
+    300: all 30 are played by every hold, the last one too."""
+    game, book = Pressed(), notebook()
+    game.connect()
+    inputs: list[list[Button]] = [[] for _ in range(29)] + [[Button("A")]]
+    results = find_running_out_costs(game, CheatEngine(game), book, inputs)
+    assert RUN_OUT_FRAMES == 300
+    with_a = [played for played, p in game.pressed if Button("A") in p]
+    assert any(played >= 30 for played in with_a)  # a hold's play pressed it, not only the watch
+    failed = sum(1 for r in results if r.reason == "the cheat didn't hold it")
+    assert game.played == frames_for(30, 30, len(results), failed)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"frames": 0},
+        {"frames": True},
+        {"frames": 1.5},
+        {"most": 0},
+        {"most": False},
+        {"seconds": 0},
+        {"seconds": -1.0},
+        {"seconds": float("nan")},
+        {"seconds": float("inf")},
+        {"seconds": "600"},
+        {"seconds": True},
+        {"clock": 3},
+    ],
+)
+def test_t719_bad_bounds_refused(kwargs: dict[str, object]) -> None:
+    """Step 3: bad ``frames``, ``most`` and ``seconds`` (and a clock that can't be read) are
+    refused before anything is played."""
+    game = Pressed()
+    game.connect()
+    with pytest.raises(InvalidValueError):
+        find_running_out_costs(game, CheatEngine(game), notebook(), PLAY, **kwargs)  # type: ignore[arg-type]
+    assert game.played == 0
+
+
+def practice_notebook(seed: int) -> tuple[PracticeAdapter, Notebook, list[list[Button]]]:
+    """The practice game mapped as in ``test_practice_game_health_and_lives_named``."""
+    adapter = PracticeAdapter(seed)
+    adapter.connect()
+    adapter.power_on()
+    reach_play(adapter)
+    book = Notebook(adapter.game_id())
+    for effect in learn_controls(adapter, frames=20):
+        book.record(effect.to_finding())
+    frames = 900
+    plays = [explore_inputs(adapter, book, frames) for _ in range(2)]
+    map_game(adapter, book, MappingSettings(play_frames=frames, plays=2), inputs=plays)
+    check_limits(adapter, CheatEngine(adapter), book, frames=120)
+    return adapter, book, [list(p) for p in plays[0]]
+
+
+def test_t6_progress_says_every_value_in_order_on_the_practice_game() -> None:
+    """T6 (AC 6): "value K of N: <subject>" before each hold, K from 1, N the holds tried
+    (at most 40), in the order the holds are tried: the values that changed least first."""
+    adapter, book, play = practice_notebook(13)
+    places = value_places(book)
+    told: list[str] = []
+    results = find_running_out_costs(
+        adapter, CheatEngine(adapter), book, play, progress=told.append
+    )
+    assert results
+    shown = len(results)
+    assert shown <= MOST_RUN_OUTS
+    assert told == [f"value {k} of {shown}: {r.value_subject}" for k, r in enumerate(results, 1)]
+    changes = [places[r.value_subject].get("changes", 0) for r in results]
+    assert changes == sorted(changes)
+
+
+def test_t6_progress_that_isnt_callable_is_refused() -> None:
+    game = Pressed()
+    game.connect()
+    for bad in (3, "loudly"):
+        with pytest.raises(InvalidValueError):
+            find_running_out_costs(game, CheatEngine(game), notebook(), PLAY, progress=bad)  # type: ignore[arg-type]
+    assert game.played == 0
+
+
+def test_t6_progress_that_raises_stops_the_stage_with_the_game_put_back() -> None:
+    """T6 (AC 6): raising at the 3rd hold stops the stage there; the game is back at its start
+    and every cheat is off: the engine has none on, nothing runs before a frame, and the write
+    log gains nothing when the game plays on."""
+    game, book = Pressed(), notebook()
+    game.connect()
+    game.advance_frames(2)
+    frame, ram, states = game.current_frame(), bytes(game.ram), set(game.states)
+    engine = CheatEngine(game)
+    told: list[str] = []
+
+    def tell(text: str) -> None:
+        told.append(text)
+        if len(told) == 3:
+            raise InvalidValueError("the window closed")
+
+    with pytest.raises(InvalidValueError, match="the window closed"):
+        find_running_out_costs(game, engine, book, PLAY, progress=tell)
+    assert len(told) == 3
+    assert game.write_log.records  # the first two holds wrote
+    assert all(w.source.startswith("cheat:runout") for w in game.write_log.records)
+    assert not engine.any_on
+    assert not game.frame_hooks
+    assert game.current_frame() == frame
+    assert bytes(game.ram) == ram
+    assert set(game.states) == states
+    off = engine.all_off()
+    game.advance_frames(30)
+    engine.verify_off(off)  # nothing written since: no hold is still on

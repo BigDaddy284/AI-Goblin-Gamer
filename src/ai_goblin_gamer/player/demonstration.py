@@ -408,9 +408,21 @@ def _map(state: _Run) -> bool:
     )
     state.decide(LEARN_WITH_CHEATS)
     state.now(NOW_LIMITS)
-    check_limits(adapter, engine, book, frames=plan.limit_frames)
+    check_limits(
+        adapter,
+        engine,
+        book,
+        frames=plan.limit_frames,
+        progress=lambda text: state.now(f"{NOW_LIMITS}: {text}"),
+    )
     state.now(NOW_RUNNING_OUT)
-    find_running_out_costs(adapter, engine, book, state.plays[0])
+    find_running_out_costs(
+        adapter,
+        engine,
+        book,
+        state.plays[0],
+        progress=lambda text: state.now(f"{NOW_RUNNING_OUT}: {text}"),
+    )
     state.now(NOW_ESCAPES)
     escapes = measure_escapes(adapter, book, state.start, state.plays)  # no cheats: none on
     if followed:

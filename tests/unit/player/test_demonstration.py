@@ -25,6 +25,8 @@ from ai_goblin_gamer.challenges import (
     set_up,
 )
 from ai_goblin_gamer.cheats import CheatEngine, infinite_lives
+from ai_goblin_gamer.cheats import running_out as running_out_module
+from ai_goblin_gamer.cheats.running_out import RUN_OUT_LIMITS
 from ai_goblin_gamer.core import (
     Button,
     Capabilities,
@@ -621,6 +623,71 @@ def naming(written: int) -> list[str]:
     return [head, *(f"{head}: {stage}" for stage in stages)]
 
 
+# T-719: the checks and the holds the practice game (seed 13, WHOLE) makes, in the order they are
+# made; measured on the branch (main said only the stage's name, which is still said first).
+LIMIT_CHECKS = [
+    "relationship: RAM 0x0041 goes down when RAM 0x0041 is at 12",
+    "relationship: RAM 0x0041 goes down when RAM 0x008E is at 193",
+    "relationship: RAM 0x0041 goes down when RAM 0x00C2 is at 31",
+    "relationship: RAM 0x0041 goes down when RAM 0x010D is at 2",
+    "relationship: RAM 0x0041 goes down when RAM 0x01BB is at 2",
+    "relationship: RAM 0x0041 goes down, RAM 0x0041 goes up, RAM 0x0054 goes down, "
+    "RAM 0x0054 goes up, RAM 0x0123 goes down and RAM 0x0123 goes up when RAM 0x01D5 is at 0",
+    "relationship: RAM 0x008E goes down when RAM 0x009C is at 59",
+    "relationship: RAM 0x008E goes down, RAM 0x0155 goes up, RAM 0x01CE goes up and "
+    "RAM 0x0202 goes up when RAM 0x0155 is at 0",
+    "relationship: RAM 0x0155 goes down, RAM 0x01CE goes down and RAM 0x0202 goes down "
+    "when RAM 0x008E is at 200",
+    "relationship: RAM 0x01BB goes up when RAM 0x01BA is at 254",
+]
+RUN_OUTS = [
+    "RAM 0x00EB",
+    "RAM 0x012D",
+    "RAM 0x017D",
+    "RAM 0x010D",
+    "RAM 0x0155",
+    "RAM 0x010D",
+    "RAM 0x0193",
+    "RAM 0x01BB",
+    "RAM 0x0193",
+    "RAM 0x00C2",
+    "RAM 0x01D5",
+    "RAM 0x01CE",
+    "RAM 0x0202",
+    "RAM 0x008E",
+    "RAM 0x008E",
+    "RAM 0x0054",
+    "RAM 0x0123",
+    "RAM 0x00F8",
+    "RAM 0x0030",
+    "RAM 0x00E5",
+    "RAM 0x00EA",
+    "RAM 0x01BA",
+    "RAM 0x009C",
+    "RAM 0x00CE",
+    "RAM 0x00CE",
+    "RAM 0x021A-0x021B",
+    "RAM 0x021A-0x021B",
+    "RAM 0x00AB",
+    "RAM 0x00AC",
+]
+
+
+def checking(subjects: Sequence[str]) -> list[str]:
+    """What testing limits with cheats says (T-719): as it starts, then before each check."""
+    head = "step 2 of 7: testing limits with cheats"
+    count = len(subjects)
+    return [head, *(f"{head}: check {k} of {count}: {s}" for k, s in enumerate(subjects, 1))]
+
+
+def running_out(subjects: Sequence[str]) -> list[str]:
+    """What measuring what running out costs says (T-719): as it starts, then before each hold
+    (a value held at its lowest seen and at 0 is said twice)."""
+    head = "step 2 of 7: measuring what running out costs"
+    count = len(subjects)
+    return [head, *(f"{head}: value {k} of {count}: {s}" for k, s in enumerate(subjects, 1))]
+
+
 EVERY_NOW = [
     "step 1 of 7: connecting to the emulator",
     "step 2 of 7: finding the way into play",
@@ -630,8 +697,8 @@ EVERY_NOW = [
     *exploring(1, 605, [*range(30, 601, 30), 605]),
     *exploring(2, 605, [*range(30, 601, 30), 605]),
     *naming(102),  # T-711; measured: the practice game, seed 13
-    "step 2 of 7: testing limits with cheats",
-    "step 2 of 7: measuring what running out costs",
+    *checking(LIMIT_CHECKS),  # T-719
+    *running_out(RUN_OUTS),  # T-719
     "step 2 of 7: measuring what gets out of a hit",
     "step 3 of 7: scouting further with a cheat",
     "step 3 of 7: checking again without cheats",
@@ -1120,6 +1187,16 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
 # 152,359 frames with PYTHONHASHSEED 0 to 5; its steps and findings are the same every time;
 # 3.13 plays 152,999 each time), so for it the frames and requests are compared with the same
 # demonstration in the same run without T-704's work, not with main's numbers.
+#
+# T-719 (the planner's plan change of 5 December) updates the seed-13 whole demonstration only,
+# whose plays are longer than the 300 frames the running-out stage now plays: one claim changes
+# (RAM 0x0068's value finding names the hold that found it under the new order), so the findings'
+# digest was dc47cfc3790270ae70002d95fe63a84d82fc4d2a9fd09be8811db40a11122ea7 and is now the one
+# below (139 findings, as before); the frames were 152,999 (152,359 with some hash seeds on 3.11)
+# and are now 122,499 (121,859); the requests below were those of main and are now T-719's
+# (read_memory 161,655 to 131,155, current_frame 494,679 to 387,929, write_memory 35,912 to
+# 20,662, set_buttons 153,062 to 122,562, advance_frames as the frames; the rest unchanged).
+# Measured on T-719's branch with Python 3.13, and with 3.11 at PYTHONHASHSEED 0 and 1.
 MAIN_ON = {
     "practice game, seed 99": (
         "a170ffbcc4cc83c580845e1e0b8b1859e3e8bb774bb7c2d2e36682887bf5c577",
@@ -1130,8 +1207,8 @@ MAIN_ON = {
     "practice game, seed 13, every step": (
         "b27b2ecf6311abd11e2292750ca38ef5ca7b77b27d44afc292c3fc101780ce8f",
         139,
-        "dc47cfc3790270ae70002d95fe63a84d82fc4d2a9fd09be8811db40a11122ea7",
-        152999,
+        "84a646926894da9417b4948503c25cc597f847436561d809d128770dbe6ed887",  # T-719
+        122499,  # T-719
     ),
     "scripted side-scroller": (
         "36cf5d787b28f0581820e1da2ea55c7ce2d94ab1568ab6c5585b6205f482dc32",
@@ -1140,19 +1217,19 @@ MAIN_ON = {
         7778,
     ),
 }
-MAIN_REQUESTS_WHOLE = {
-    "advance_frames": 152999,
+MAIN_REQUESTS_WHOLE = {  # T-719's, as said above
+    "advance_frames": 122499,
     "connect": 1,
-    "current_frame": 494679,
+    "current_frame": 387929,
     "game_id": 9381,
     "load_state": 9498,
     "power_on": 1,
-    "read_memory": 161655,
+    "read_memory": 131155,
     "release_state": 2803,
     "save_state": 2810,
     "screen": 1460,
-    "set_buttons": 153062,
-    "write_memory": 35912,
+    "set_buttons": 122562,
+    "write_memory": 20662,
 }
 
 
@@ -1198,7 +1275,7 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
         return
     assert demo.complete
     assert isinstance(game, Counted)
-    assert sum(frames) in (played + VIEWS_PLAYED, 152359 + VIEWS_PLAYED)
+    assert sum(frames) in (played + VIEWS_PLAYED, 121859 + VIEWS_PLAYED)  # T-719: was 152359
     # without T-704's work, in this same run: the frames and requests it adds and nothing else
     plain = Counted(13)
     plain.connect()
@@ -1583,3 +1660,82 @@ def test_t6_step_2_with_an_odd_region_name_is_done_not_stopped() -> None:
     assert [
         (w.frame, w.address, w.data, w.source.replace("odd-name-2-x", "ram")) for w in odd_writes
     ] == [(w.frame, w.address, w.data, w.source) for w in ram_writes]
+
+
+# --- T-719: the running-out stage is bounded and says where it is ------------------------------
+
+STAGE_LINE = re.compile(r"^(.+): (check|value) (\d+) of (\d+): (.+)$")
+
+
+def test_t7_t719_the_now_texts_say_check_and_value_k_of_n() -> None:
+    """T7 (AC 7): testing limits says "check K of N: <subject>" and running out says "value K
+    of N: <subject>", each after its stage's own text, K counting 1 to N without a gap."""
+    texts: list[str] = []
+    result = demonstrate(Counted(99), settings=SMALL, now=texts.append)
+    assert result.steps[1].outcome is StepOutcome.DONE
+    for head, word in (
+        ("step 2 of 7: testing limits with cheats", "check"),
+        ("step 2 of 7: measuring what running out costs", "value"),
+    ):
+        start = texts.index(head)
+        told = []
+        for text in texts[start + 1 :]:
+            line = STAGE_LINE.match(text)
+            if line is None or line[1] != head:
+                break
+            assert line[2] == word
+            told.append((int(line[3]), int(line[4]), line[5]))
+        assert told, head
+        count = len(told)
+        assert [(k, n) for k, n, _ in told] == [(k, count) for k in range(1, count + 1)]
+        assert all(subject.strip() for _, _, subject in told)
+    assert sum(1 for t in texts if STAGE_LINE.match(t)) == sum(
+        1 for t in texts if ": check " in t or ": value " in t
+    )
+
+
+# The one claim the planner accepted as changed (T-719's plan change, 5 December).
+MAIN_0068 = (
+    "RAM 0x0068\tit held still in play and went down only when RAM 0x0193 ran out "
+    "(values seen 0, 1, 2, 3)"
+)
+T719_0068 = (
+    "RAM 0x0068\tit held still in play and went down only when RAM 0x00E5 ran out "
+    "(values seen 1, 2, 3)"
+)
+
+
+def test_t8_t719_everything_recorded_is_as_with_mains_running_out_in_the_same_run() -> None:
+    """T8 (AC 8): the seed-13 whole demonstration twice in this run: once with main's running
+    out (every hold, in order of subject, each on the whole play: T-719's bounds lifted and its
+    order undone), which gives main's measured digests, and once as T-719 has it. Every step
+    and finding is the same, in the same order, but the one claim the planner accepted."""
+    real = running_out_module.find_running_out_costs
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(running_out_module, "run_out_order", lambda holds, _places: list(holds))
+        patch.setattr(
+            demonstration,
+            "find_running_out_costs",
+            functools.partial(real, frames=10**9, most=10**9, seconds=1e9),
+        )
+        before = demonstrate(Counted(13), settings=WHOLE)
+    after = demonstrate(Counted(13), settings=WHOLE)
+    assert before.complete
+    assert after.complete
+    said_before, findings_before = without_views(before)
+    said_after, findings_after = without_views(after)
+    assert (
+        digest([same_ids(t) for t in said_before])
+        == MAIN_ON["practice game, seed 13, every step"][0]
+    )
+    assert len(findings_before) == 139
+    assert digest(findings_before) == (  # main's, measured at 9c88aa6 (T-704's T8)
+        "dc47cfc3790270ae70002d95fe63a84d82fc4d2a9fd09be8811db40a11122ea7"
+    )
+    assert [same_ids(t) for t in said_after] == [same_ids(t) for t in said_before]
+    assert set(findings_before) - set(findings_after) == {MAIN_0068}
+    assert set(findings_after) - set(findings_before) == {T719_0068}
+    assert [f if f != MAIN_0068 else T719_0068 for f in findings_before] == findings_after
+    for demo in (before, after):
+        assert demo.notebook is not None
+        assert demo.notebook.get(RUN_OUT_LIMITS) is None  # 29 holds: under the bound of 40

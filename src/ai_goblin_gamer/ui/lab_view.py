@@ -562,15 +562,22 @@ class LabView(QWidget):
 
     @Slot(object, object)
     def _on_findings(self, findings: object, game: object) -> None:
+        """A batch of findings the job recorded: passed on, then acknowledged to the job, which
+        hands over the next only then (T-712)."""
         told = self.on_findings
-        if (
-            told is not None
-            and isinstance(findings, tuple)
-            and findings
-            and all(isinstance(f, Finding) for f in findings)
-            and isinstance(game, GameId)
-        ):
-            told(findings, game)
+        try:
+            if (
+                told is not None
+                and isinstance(findings, tuple)
+                and findings
+                and all(isinstance(f, Finding) for f in findings)
+                and isinstance(game, GameId)
+            ):
+                told(findings, game)
+        finally:
+            job = self.sender()
+            if isinstance(job, LabJob):
+                job.acknowledge()
 
     @Slot(object)
     def _on_vision(self, vision: object) -> None:

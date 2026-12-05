@@ -55,6 +55,7 @@ from ai_goblin_gamer.player import Future, Option, Plan, PlayerAI, think_ahead
 from ai_goblin_gamer.ui.cards import Card, CardKind
 from ai_goblin_gamer.ui.console import LINE_MOST, console_line
 from ai_goblin_gamer.ui.lab_worker import (
+    ACK_WAIT,
     BATCH,
     BATCH_S,
     PATIENCE_S,
@@ -75,9 +76,13 @@ pytestmark = pytest.mark.gui
 class Heard(QObject):
     """Everything a job told the window, and on which thread (it lives on the window's)."""
 
-    def __init__(self, job: LabJob, worker: LabWorker | None = None) -> None:
+    def __init__(
+        self, job: LabJob, worker: LabWorker | None = None, *, acknowledging: bool = True
+    ) -> None:
         super().__init__()
         self.worker = worker
+        self.job = job
+        self.acknowledging = acknowledging  # T-712: takes each batch as the lab view does
         self.busy_at_end: list[bool] = []  # was the worker still busy when the end was heard
         self.frames: list[tuple[int, int, bool]] = []
         self.visions: list[Vision] = []
@@ -118,6 +123,8 @@ class Heard(QObject):
         assert isinstance(found, tuple)
         self.batches.append((found, game))
         self.findings.extend((f, game) for f in found)
+        if self.acknowledging:
+            self.job.acknowledge()
 
     @Slot()
     def stopped(self) -> None:
@@ -1578,6 +1585,108 @@ def test_t2_a_job_stopped_or_failed_still_hands_over_everything_recorded_before(
     assert heard.ends[0].startswith(ending)
     assert [len(found) for found, _ in heard.batches] == [200, 50]
     assert [f for found, _ in heard.batches for f in found] == recorded
+
+
+# --- T-712: at most one batch is in flight (fourth plan change) -------------------------------
+
+
+class Asked(LabJob):
+    """A job that notes each time the worker asks whether the window has taken the batches
+    handed over, and how many it asks about (so a test knows the worker is waiting)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[int] = []
+
+    def taken(self, batches: int, timeout: float) -> bool:
+        self.asked.append(batches)
+        return super().taken(batches, timeout)
+
+
+def asked_again(qapp: QApplication, job: Asked, times: int = 3) -> None:
+    """Wait until the worker has asked ``times`` more times (it is still waiting)."""
+    before = len(job.asked)
+    wait_until(qapp, lambda: len(job.asked) >= before + times)
+
+
+def unacknowledged(
+    qapp: QApplication, recorded: Sequence[Finding]
+) -> tuple[Asked, Hand, LabWorker, Heard]:
+    """A job, on a clock the test moves (standing at 0), whose window never takes a batch,
+    recording ``recorded`` at once; returned once the worker waits to hand over the second."""
+    job = Asked()
+    hand = Hand(job)
+    worker = LabWorker(update_ms=0, clock=hand)
+    game = connected()
+    book = Notebook(GAME)
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(book)
+        for found in recorded:
+            book.record(found)
+
+    heard = Heard(job, worker, acknowledging=False)
+    assert worker.start(job, game, work)
+    wait_until(qapp, lambda: 1 in job.asked)  # the second batch waits for the first
+    asked_again(qapp, job)
+    return job, hand, worker, heard
+
+
+def test_t712_the_second_batch_is_not_handed_over_before_the_first_is_acknowledged(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fourth plan change: one batch in flight. The window has the first batch but hasn't
+    said it took it; the worker waits (its clock stands still, so it can't time out)."""
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    recorded = numbered(400)
+    job, hand, worker, heard = unacknowledged(qapp, recorded)
+    assert hand.handed == [(0.0, 200)]
+    assert [len(found) for found, _ in heard.batches] == [200]
+    assert worker.busy
+    job.acknowledge()  # the window has taken it, as the lab view says after on_findings
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    assert hand.handed == [(0.0, 200), (0.0, 200)]
+    assert [f for found, _ in heard.batches for f in found] == recorded
+    assert not [line for line in lab_log(caplog) if "hadn't taken" in line]
+
+
+def test_t712_without_an_acknowledgement_the_next_batch_goes_after_2_seconds_with_a_line(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    assert ACK_WAIT == 2.0
+    recorded = numbered(400)
+    job, hand, _, heard = unacknowledged(qapp, recorded)
+    hand.now = 1.99  # the test's clock, not real time: not yet
+    asked_again(qapp, job)
+    assert hand.handed == [(0.0, 200)]
+    hand.now = 2.0
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    assert hand.handed == [(0.0, 200), (2.0, 200)]
+    assert [f for found, _ in heard.batches for f in found] == recorded
+    waited = [line for line in lab_log(caplog) if "hadn't taken" in line]
+    assert waited == [
+        "The window hadn't taken the last findings after 2 s; the next are handed over all the same"
+    ]
+
+
+def test_t712_a_stop_ends_the_wait_at_once_and_everything_recorded_is_still_handed_over(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The clock stands still, so only the stop can end the wait; the batch waiting goes,
+    and the findings recorded after it go at the job's end without waiting again."""
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    recorded = numbered(450)
+    _, hand, worker, heard = unacknowledged(qapp, recorded)
+    assert hand.handed == [(0.0, 200)]
+    worker.stop()
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert [n for _, n in hand.handed] == [200, 200, 50]
+    assert [f for found, _ in heard.batches for f in found] == recorded
+    assert heard.findings == [(f, GAME) for f in recorded]
+    assert not [line for line in lab_log(caplog) if "hadn't taken" in line]
 
 
 # --- T-712: the log and the console get a batch's lines ---------------------------------------

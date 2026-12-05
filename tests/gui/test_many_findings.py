@@ -108,18 +108,23 @@ def test_t1_the_window_keeps_responding_through_20000_findings(
     timer.timeout.connect(lambda: fired.append(time.monotonic()))
     timer.start()
     assert view.start()
-    # While the job runs and its findings are taken in: until the window has every one (the
-    # job is still running then; its end is heard after).
-    wait_until(qapp, lambda: sum(taken) == MANY, MOST_TOTAL_S)
-    fired.append(time.monotonic())  # the wait up to now counts too
-    timer.stop()
-    assert view.busy
-    waits = [b - a for a, b in itertools.pairwise(fired)]
-    assert len(fired) > 2  # it fired while the job ran and its findings were taken in
-    assert max(waits) <= MOST_WAIT_S, f"the window's timer waited {max(waits):.2f} s"
-    assert all(n <= BATCH for n in taken)  # handed over in batches
-    wait_until(qapp, lambda: not view.busy, MOST_TOTAL_S)  # then the job's end is heard
-    took = time.monotonic() - began
+    try:
+        # While the job runs and its findings are taken in: until the window has every one (the
+        # job is still running then; its end is heard after).
+        wait_until(qapp, lambda: sum(taken) == MANY, MOST_TOTAL_S)
+        fired.append(time.monotonic())  # the wait up to now counts too
+        timer.stop()
+        assert view.busy
+        waits = [b - a for a, b in itertools.pairwise(fired)]
+        assert len(fired) > 2  # it fired while the job ran and its findings were taken in
+        assert max(waits) <= MOST_WAIT_S, f"the window's timer waited {max(waits):.2f} s"
+        assert all(n <= BATCH for n in taken)  # handed over in batches
+        wait_until(qapp, lambda: not view.busy, MOST_TOTAL_S)  # then the job's end is heard
+        took = time.monotonic() - began
+    finally:  # a failure above leaves no job running into the next test
+        timer.stop()
+        view.stop()
+        wait_until(qapp, lambda: not view.busy, MOST_TOTAL_S)
 
     expected = {f.subject: f for f in findings}
     held = window.notebook

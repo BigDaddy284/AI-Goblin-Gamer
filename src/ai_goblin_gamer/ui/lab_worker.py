@@ -17,7 +17,10 @@ doing, so a long calculation that tells its stages is seen too (T-712).
 The findings the lab records are handed to the window in batches (T-712), never one signal
 each: a batch when ``BATCH_S`` seconds have gone by since the last, when ``BATCH`` wait, and
 always before the job's end is told, so nothing recorded is lost and the window's thread is
-never flooded. The log and the console get a batch's lines (``batch_lines``), each cut short.
+never flooded. At most one batch is in flight: the next is handed over once the window has
+taken the last (the lab view acknowledges it), after ``ACK_WAIT`` seconds without, or at once
+when the job is stopped, so a window that is closed or busy never holds the lab for ever. The
+log and the console get a batch's lines (``batch_lines``), each cut short.
 """
 
 from __future__ import annotations
@@ -52,6 +55,8 @@ NORMAL_SPEED_PERCENT = 100  # real time: what the emulator is put back to when a
 PROGRESS_S = 60.0  # the log says where a job is each time this much of it has gone by
 BATCH = 200  # findings handed to the window at most at once
 BATCH_S = 0.25  # seconds after the last hand-over that findings waiting are handed over
+ACK_WAIT = 2.0  # seconds the next batch waits for the window to take the last, at most
+ACK_POLL_S = 0.005  # how often that wait looks at the clock and at Stop (real seconds)
 
 Say = Callable[[str], None]
 Clock = Callable[[], float]
@@ -96,6 +101,7 @@ class Watch:
         self._notebook: Notebook | None = None  # the lab's notebook, watched for the console
         self._waiting: list[Finding] = []  # recorded in it and not yet handed to the window
         self._handed = self._began  # when findings were last handed over
+        self._batches = 0  # batches handed over in this job
         self._cards = CardMaker()  # this job's discovery and decision cards
         self.thoughts = 0  # plans the lab has made in this job
         self._thought: Thought | None = None  # the newest, until it is sent
@@ -147,13 +153,31 @@ class Watch:
         notebook = self._notebook
         if not self._waiting or notebook is None:
             return
+        self._taken()
         self._handed = self._clock()
         batch, self._waiting = tuple(self._waiting), []
         lines = batch_lines(batch)
         for line in lines:
             LOG.info("Recorded: %s", line)
+        self._batches += 1
         self._job.consoles.emit(lines)
         self._job.findings.emit(batch, notebook.game)
+
+    def _taken(self) -> None:
+        """Wait until the window has taken every batch handed over before (one batch in
+        flight at most), ``ACK_WAIT`` seconds of the worker's clock at most, and not at all
+        once Stop was pressed."""
+        began = self._clock()
+        while not self._job.taken(self._batches, ACK_POLL_S):
+            if self._stop.is_set():
+                return
+            if self._clock() - began >= ACK_WAIT:
+                LOG.warning(
+                    "The window hadn't taken the last findings after %.0f s; the next are "
+                    "handed over all the same",
+                    ACK_WAIT,
+                )
+                return
 
     def said(self, text: str) -> None:
         """The lab said what it is doing (the worker passes each text on): the log's line for
@@ -316,6 +340,23 @@ class LabJob(QObject):
     finished = Signal(object)  # what the job returned
     stopped = Signal()
     failed = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._acknowledged = 0  # batches of findings the window has taken
+        self._ack = threading.Condition()
+
+    def acknowledge(self) -> None:
+        """The window has taken a batch of findings (the lab view says so after each)."""
+        with self._ack:
+            self._acknowledged += 1
+            self._ack.notify_all()
+
+    def taken(self, batches: int, timeout: float) -> bool:
+        """Whether the window has taken ``batches`` batches, waiting ``timeout`` seconds at
+        most (the worker's thread)."""
+        with self._ack:
+            return self._ack.wait_for(lambda: self._acknowledged >= batches, timeout)
 
 
 class LabWorker(QObject):

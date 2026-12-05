@@ -21,7 +21,7 @@ import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.cheats.engine import CheatEngine
-from ai_goblin_gamer.cheats.model import Cheat, CheatKind, CheatStatus
+from ai_goblin_gamer.cheats.model import Cheat, CheatKind, CheatStatus, cheat_id
 from ai_goblin_gamer.cheats.relationship_checks import _fingerprint, _plays
 from ai_goblin_gamer.cheats.testing import try_cheat
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
@@ -79,10 +79,9 @@ def _holds(notebook: Notebook, places: Mapping[str, Mapping[str, Any]]) -> list[
                 data = value.to_bytes(size, order)
             except OverflowError:
                 continue
-            slug = f"{region.lower().replace(' ', '-')}-{address:x}-{value}"
             why = "its lowest seen" if value == low else "run out"
             cheat = Cheat(
-                f"runout-{slug}"[:48].rstrip("-"),
+                cheat_id("runout", region, address, value),
                 CheatKind.HOLD,
                 region,
                 address,

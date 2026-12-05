@@ -5,11 +5,10 @@ Every proposal is untested. Nothing here writes memory or decides a cheat works.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from ai_goblin_gamer.cheats.model import MAX_CHEAT_BYTES, Cheat, CheatKind, make_cheat
+from ai_goblin_gamer.cheats.model import MAX_CHEAT_BYTES, Cheat, CheatKind, cheat_id, make_cheat
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.understanding import Finding
 from ai_goblin_gamer.understanding.places import first_details as _details
@@ -23,10 +22,6 @@ def encode(value: int, size: int, order: str | None) -> bytes | None:
     if not 1 <= size <= MAX_CHEAT_BYTES or not 0 <= value < 256**size:
         return None
     return value.to_bytes(size, "big" if order == "big" else "little")
-
-
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
 class _Builder:
@@ -49,7 +44,7 @@ class _Builder:
         if data is None:
             return
         prefix = {CheatKind.HOLD: "hold", CheatKind.SET_ONCE: "set", CheatKind.LOCK: "lock"}[kind]
-        id_ = f"{prefix}-{_slug(region)}-{address:x}-{value}"[:48].rstrip("-")
+        id_ = cheat_id(prefix, region, address, value)
         if id_ in self.cheats:
             return
         where = f"{region} 0x{address:04X}"

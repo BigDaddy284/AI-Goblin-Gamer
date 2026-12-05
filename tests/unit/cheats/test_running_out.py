@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -13,6 +14,7 @@ from ai_goblin_gamer.cheats import (
     CheatEngine,
     CheatKind,
     RunOutOutcome,
+    cheat_id,
     check_limits,
     find_running_out_costs,
     try_cheat,
@@ -390,3 +392,78 @@ def test_t4_a_big_change_at_a_limit_is_neither_contradicted_nor_read() -> None:
     after = book.get(watched.subject)
     assert after == watched
     assert not after.contradicted
+
+
+# --- T-717: any region name makes valid cheat ids -----------------------------------------------
+
+ODD = "Odd (name) #2 / x"
+
+
+class NamedDrain(Drain):
+    """The same game, its memory area given another name."""
+
+    def __init__(self, region: str) -> None:
+        super().__init__()
+        self.region = region
+
+    def _do_connect(self) -> Capabilities:
+        return Capabilities(
+            frozenset(Capability), (MemoryRegion(self.region, 8, True),), (Button("A"),)
+        )
+
+
+def plain(text: str, region: str) -> str:
+    """``text`` with the area's name, where it names a place, put the same way for any name."""
+    return re.sub(rf"{re.escape(region)}(?= 0x)", "AREA", text)
+
+
+Found = tuple[
+    list[tuple[str, int, bytes, RunOutOutcome, tuple[str, ...], str]], dict[str, tuple[str, str]]
+]
+
+
+def found_with(region: str) -> Found:
+    game = NamedDrain(region)
+    game.connect()
+    book = Notebook(GAME)
+    for address, low, high in ((HEALTH, 3, 3), (TIMER, 150, 200), (COINS, 2, 2)):
+        book.record(
+            Candidate(
+                CandidateKind.BOUNDED,
+                region,
+                address,
+                1,
+                None,
+                "moves",
+                (),
+                100,
+                {"min": low, "max": high},
+            ).to_finding()
+        )
+    results = find_running_out_costs(game, CheatEngine(game), book, PLAY)
+    assert results
+    for r in results:
+        assert r.cheat.id == cheat_id("runout", region, r.cheat.address, r.cheat.data[0])
+        assert len(r.cheat.id) <= 48
+    claims = {plain(f.subject, region): (f.confidence.value, plain(f.claim, region)) for f in book}
+    seen = [
+        (
+            plain(r.value_subject, region),
+            r.cheat.address,
+            r.cheat.data,
+            r.outcome,
+            tuple(plain(c, region) for c in r.costs),
+            plain(r.reason, region),
+        )
+        for r in results
+    ]
+    return seen, claims
+
+
+def test_t4_an_odd_region_name_finds_what_a_plain_one_finds() -> None:
+    odd, odd_claims = found_with(ODD)
+    ram, ram_claims = found_with("ram")
+    assert odd == ram
+    assert odd_claims == ram_claims
+    assert any(outcome is RunOutOutcome.COSTS for *_, outcome, _, _ in odd)
+    assert "role: health" in odd_claims

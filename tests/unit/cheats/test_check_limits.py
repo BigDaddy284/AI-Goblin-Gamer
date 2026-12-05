@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
-from ai_goblin_gamer.cheats import CheatEngine, CheckOutcome, check_limits
+from ai_goblin_gamer.cheats import CheatEngine, CheckOutcome, cheat_id, check_limits
 from ai_goblin_gamer.core import (
     Button,
     Capabilities,
@@ -245,3 +247,95 @@ def test_practice_game_no_role_rests_on_a_contradiction(seed: int) -> None:
                 link = book.get(via)
                 assert link is not None
                 assert not link.contradicted, f"{role.value} rests on {via}"
+
+
+# --- T-717: any region name makes valid cheat ids -----------------------------------------------
+
+ODD = "Odd (name) #2 / x"
+
+
+class NamedLimits(Limits):
+    """The same game, its memory area given another name."""
+
+    def __init__(self, region: str) -> None:
+        super().__init__()
+        self.region = region
+
+    def _do_connect(self) -> Capabilities:
+        return Capabilities(
+            frozenset(Capability), (MemoryRegion(self.region, 8, True),), (Button("A"),)
+        )
+
+
+Checked = tuple[
+    list[tuple[str, str, str]], list[tuple[str, int, bytes, Frame]], dict[str, tuple[str, str]]
+]
+
+
+def checked_with(region: str) -> Checked:
+    def plain(text: str) -> str:
+        return re.sub(rf"{re.escape(region)}(?= 0x)", "AREA", text)
+
+    def place(address: int) -> str:
+        return f"{region} 0x{address:04X}"
+
+    slug = "odd-name-2-x" if region == ODD else "ram"
+    game = NamedLimits(region)
+    game.connect()
+    game.advance_frames(1)
+    book = Notebook(GAME)
+    for address in (HEALTH, LIVES, ANIM, OTHER):
+        book.record(
+            Candidate(
+                CandidateKind.BOUNDED,
+                region,
+                address,
+                1,
+                None,
+                "moves",
+                (),
+                100,
+                {"min": 0, "max": 5},
+            ).to_finding()
+        )
+    for source, target in ((HEALTH, LIVES), (ANIM, OTHER)):
+        supports = tuple(
+            Support((Frame(10 * (k + 1)),), f"seen at {10 * (k + 1)}", value=0) for k in range(2)
+        )
+        book.record(
+            Relationship(
+                RelationKind.AT_LIMIT,
+                ((place(target), "goes down"),),
+                None,
+                place(source),
+                "lowest",
+                0,
+                supports,
+            ).to_finding()
+        )
+    engine = CheatEngine(game)
+    checks = check_limits(game, engine, book, frames=10)
+    assert len(checks) == 2
+    writes = game.write_log.records
+    assert writes
+    for write in writes:  # the set-once cheats each check made and wrote with
+        assert write.region == region
+        assert write.source == f"cheat:{cheat_id('set', region, write.address, write.data[0])}"
+    assert len({w.source for w in writes}) == 2
+    seen = sorted((plain(c.finding.subject), c.outcome.value, plain(c.reason)) for c in checks)
+    written = [(w.source.replace(slug, "AREA"), w.address, w.data, w.frame) for w in writes]
+    claims = {plain(f.subject): (f.confidence.value, plain(f.claim)) for f in book}
+    return seen, written, claims
+
+
+def test_t5_an_odd_region_name_checks_what_a_plain_one_checks() -> None:
+    odd, odd_written, odd_claims = checked_with(ODD)
+    ram, ram_written, ram_claims = checked_with("ram")
+    assert odd == ram
+    assert odd_written == ram_written
+    assert odd_claims == ram_claims
+    assert {outcome for _, outcome, _ in odd} == {
+        CheckOutcome.CONFIRMED.value,
+        CheckOutcome.CONTRADICTED.value,
+    }
+    assert odd_claims["role: health"][1].startswith("AREA 0x0001 is health")

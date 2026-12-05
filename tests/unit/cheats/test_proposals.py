@@ -198,3 +198,57 @@ def test_t4_a_big_change_gives_only_the_cheats_of_real_values() -> None:
     assert cheats["set-ram-2-0"].finding == at_limit.subject
     assert at_limit.subject == "relationship: many values change at once when RAM 0x0002 is at 0"
     assert propose_cheats([at_limit, follows, caused]) == ()  # no place for "many values"
+
+
+# --- T-717: any region name makes valid cheat ids -----------------------------------------------
+
+ODD = "Odd (name) #2 / x"
+
+
+Proposed = list[tuple[str, CheatKind, int, bytes, str, str]]
+
+
+def proposed_with(region: str) -> Proposed:
+    """Every kind of proposal (lock, hold, set once, from a value and from a relationship),
+    from one recording whose memory area is called ``region``."""
+    columns: dict[int, Callable[[int], int]] = {
+        2: health,
+        3: lambda i: 5 - sum(1 for f in (150, 310) if f <= i),
+        5: lambda i: 4 if (i // 70) % 2 else 0,
+        6: lambda i: (300 + 5 * i) & 0xFF,
+        7: lambda i: (300 + 5 * i) >> 8,
+        9: lambda i: 200 - i // 7,
+    }
+    recording = Recording(GAME, (region,))
+    for i in range(401):
+        ram = bytearray(16)
+        for address, value in columns.items():
+            ram[address] = value(i) & 0xFF
+        recording._append(FrameRecord(Frame(i), frozenset(), {region: bytes(ram)}))
+    candidates = find_candidates(recording, region)
+    relations = find_relationships([(recording, find_events(recording, candidates))], candidates)
+    findings = [c.to_finding() for c in candidates] + [r.to_finding() for r in relations]
+    cheats = propose_cheats(findings)
+    slug = "odd-name-2-x" if region == ODD else "ram"
+    for cheat in cheats:
+        prefix = cheat.id.split("-")[0]
+        assert cheat.id.startswith(f"{prefix}-{slug}-")
+        assert len(cheat.id) <= 48
+    return [
+        (
+            c.id.replace(slug, "AREA"),
+            c.kind,
+            c.address,
+            c.data,
+            c.finding.replace(region, "AREA"),
+            c.description.replace(region, "AREA"),
+        )
+        for c in cheats
+    ]
+
+
+def test_t5_an_odd_region_name_proposes_what_a_plain_one_proposes() -> None:
+    odd, ram = proposed_with(ODD), proposed_with("ram")
+    assert odd == ram
+    assert {kind for _, kind, *_ in odd} == set(CheatKind)
+    assert any(finding.startswith("relationship:") for *_, finding, _ in odd)

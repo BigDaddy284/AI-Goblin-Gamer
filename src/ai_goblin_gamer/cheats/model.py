@@ -26,7 +26,10 @@ from ai_goblin_gamer.understanding import (
 
 CHEATS = "cheat"
 MAX_CHEAT_BYTES = 8
+MAX_ID = 48
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
+_PREFIX = re.compile(r"[a-z0-9][a-z0-9-]{0,15}")
+EMPTY_REGION = "region"  # written for a region whose name has no letter or digit
 
 
 class CheatKind(Enum):
@@ -103,6 +106,40 @@ class Cheat:
             status,
             tuple(evidence),
         )
+
+
+def _slug(region: str) -> str:
+    """A region's name as it goes into a cheat's id: lowercase, and every run of characters
+    other than a-z and 0-9 one "-", none at either end ("region" when nothing is left)."""
+    if not isinstance(region, str):
+        raise InvalidValueError(f"a region's name must be text, got {region!r}")
+    return re.sub(r"[^a-z0-9]+", "-", region.lower()).strip("-") or EMPTY_REGION
+
+
+def cheat_id(prefix: str, region: str, address: int, value: int | None = None) -> str:
+    """A valid cheat id from any region name (T-717): ``prefix``, the region's slug, the address
+    in hex and the value (when given), joined by "-".
+
+    When that is longer than 48 characters only the region's slug is shortened, so the address
+    and the value are always whole and two cheats on one region never share an id.
+    """
+    if not isinstance(prefix, str) or not _PREFIX.fullmatch(prefix):
+        raise InvalidValueError(
+            f"a cheat id's prefix is 1-16 lowercase letters, digits or '-', "
+            f"starting with a letter or digit, got {prefix!r}"
+        )
+    slug = _slug(region)
+    if isinstance(address, bool) or not isinstance(address, int) or address < 0:
+        raise InvalidValueError(f"address must be a non-negative integer, got {address!r}")
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+        raise InvalidValueError(f"value must be a non-negative integer or None, got {value!r}")
+    tail = f"{address:x}" if value is None else f"{address:x}-{value}"
+    room = MAX_ID - len(prefix) - len(tail) - 2  # two "-" around the region's slug
+    if room < 1:
+        raise InvalidValueError(
+            f"address 0x{address:x} and value {value} leave no room for a {MAX_ID}-character id"
+        )
+    return f"{prefix}-{slug[:room].rstrip('-')}-{tail}"
 
 
 def _check_status(status: CheatStatus, evidence: tuple[Evidence, ...]) -> None:

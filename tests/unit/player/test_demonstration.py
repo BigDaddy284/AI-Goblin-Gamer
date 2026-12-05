@@ -1534,3 +1534,52 @@ def test_t9_a_kept_setting_in_a_left_out_area_is_not_read() -> None:
     assert run.verdict.outcome is Outcome.CANT_BE_JUDGED
     assert "Bus 0x0010's memory (Bus) wasn't recorded" in run.verdict.reason
     assert game.asked["Bus"] == 0
+
+
+# --- T-717: a memory area with an odd name no longer stops step 2 --------------------------------
+
+ODD = "Odd (name) #2 / x"
+
+
+class Renamed(PracticeAdapter):
+    """The practice game, its memory area named as an emulator might name it."""
+
+    def __init__(self, seed: int, region: str) -> None:
+        super().__init__(seed)
+        self.region = region
+
+    def _do_connect(self) -> Capabilities:
+        caps = super()._do_connect()
+        (ram,) = caps.regions
+        regions = (MemoryRegion(self.region, ram.size, ram.writable),)
+        return Capabilities(caps.supported, regions, caps.buttons)
+
+
+def step_2_with(region: str) -> tuple[str, list[WriteRecord]]:
+    """Step 2 of a whole demonstration (default settings) on the renamed practice game."""
+    game = Renamed(13, region)
+    said: list[str] = []
+
+    def look(book: Notebook) -> None:
+        if len(said) == 2:
+            raise EnoughError
+
+    with pytest.raises(EnoughError):
+        demonstrate(game, say=said.append, look=look)
+    return said[1], list(game.write_log.records)
+
+
+def test_t6_step_2_with_an_odd_region_name_is_done_not_stopped() -> None:
+    odd, odd_writes = step_2_with(ODD)
+    ram, ram_writes = step_2_with("RAM")
+    assert odd.splitlines()[0] == f"2. {TITLES[1]}: done", odd
+    assert "stopped" not in odd
+    assert "cheat id" not in odd
+    # the same work as with a plain name: the same text but for the name, the same writes
+    assert odd.replace(ODD, "RAM") == ram
+    assert odd_writes
+    assert {w.source.split("-")[0] for w in odd_writes} >= {"cheat:set", "cheat:runout"}
+    assert all(w.region == ODD for w in odd_writes)
+    assert [
+        (w.frame, w.address, w.data, w.source.replace("odd-name-2-x", "ram")) for w in odd_writes
+    ] == [(w.frame, w.address, w.data, w.source) for w in ram_writes]

@@ -198,7 +198,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-718 | The memory panel shows a page where memory changes when no value is named yet (0.1.0rc9: an unused region, all FF) | 7 | Done | 342642e | 3154 passed, 5 skipped (check thread, 3.11 and 3.13); CI green at the third attempt of one Windows job (see T-720); check thread PASS on round 1 |
 | T-719 | Why health and lives are not found on the user's game: to plan from the 0.1.0rc10 run, the first in which the search by running out can finish | 7 | To plan | – | – |
 | T-720 | Two window-timing tests fail now and then on Windows CI (seen on T-718's commit: `test_lab_view`'s window size, (1473, 720) against (1581, 938); `test_many_findings`' timer, 1.93 s against 1.0): find why and make them dependable without weakening what they prove | 7 | To plan | – | – |
-| T-721 | Version 0.1.0rc10: a build with T-717 and T-718 for the user to run | 7 | Planned | – | – |
+| T-721 | Version 0.1.0rc10: a build with T-717 and T-718 for the user to run | 7 | Done (check pending) | – | 3154 passed, 5 skipped (build thread, 3.11 and 3.13); CI read on the pushed commit |
 | T-708 | A model of the game learned from the lab's own play, run on the graphics card, that suggests which moves to try (user's request; optional extra; every counted run still played and proven on the emulator) | 7 | To plan | – | – |
 
 ## Task details
@@ -2090,6 +2090,11 @@ T-707a: the launcher can start several EmuHawks with the game named on their com
 - **Expected changes:** `src/ai_goblin_gamer/__init__.py`, `TASK_TRACKER.md`.
 - **Test plan:** T1. `--version` on both Pythons (AC 1). T2. `git diff --name-only main` (AC 2). T3. The whole suite, ruff, format, mypy on both; the five CI jobs; the artifact's name from the Windows build run (AC 3). The check thread gives the planner the artifact's link with its PASS.
 - **What the user's run should show, for the planner's reading of the log:** step 2 ending "done" (T-717), with what "testing limits with cheats" and "what running out costs" found: whether health and lives are named (T-719 is planned from this); how long those two took (0.1.0rc9: 14 minutes before the fault); the memory panel showing a page that changes from the start (T-718); how far the lab gets through steps 3 to 7.
+- **Completion report (build thread):** branch `t-721-rc10` from `main` at 11b0033 (the plan): one commit, "T-721: version 0.1.0rc10", holding the change and this report.
+  - **What changed:** `src/ai_goblin_gamer/__init__.py`: `__version__` from "0.1.0rc9" to "0.1.0rc10". Nothing else in the code or the tests.
+  - **T1 (AC 1):** with the package installed in a Python 3.11.18 and a Python 3.13.18 environment (`pip install -e .[dev]`, as both environments were new; the editable install reads the version from the source), `python -m ai_goblin_gamer --version` says `ai-goblin-gamer 0.1.0rc10` and `importlib.metadata.version("ai-goblin-gamer")` says `0.1.0rc10` on both.
+  - **T2 (AC 2):** `git diff --name-only main`: `TASK_TRACKER.md`, `src/ai_goblin_gamer/__init__.py`; the code's diff is the one line.
+  - **T3 (AC 3), here:** the whole suite (`QT_QPA_PLATFORM=offscreen`, with the system libraries CI's Linux job installs): 3154 passed, 5 skipped on 3.11 and on 3.13 alike, none failed. The five skips are those of every earlier run here: four Windows-only (`test_launch.py:169`, `test_launcher.py:45, 53, 64`) and one that needs a user whose file permissions are enforced (`test_self_check.py:272`). `ruff check .`: all checks passed; `ruff format --check .`: 263 files already formatted; `mypy` (2.4.1): no issues in 255 source files; each on 3.11 and on 3.13. The five CI jobs and the Windows build's artifact name (`AI-Goblin-Gamer-0.1.0rc10`) and self-check are read on the pushed commit and given to the check thread with the run's link.
 
 ### Notes for later tasks (planner)
 - **T-707c, the user's decision of 4 December 2026:** a helper EmuHawk gets the main emulator's moment as a save state passed through a file in the lab's own folder (never the game file, never the emulator's own save files).

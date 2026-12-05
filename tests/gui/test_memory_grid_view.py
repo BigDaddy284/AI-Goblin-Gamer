@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import gc
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
 import pytest
 from PySide6.QtCore import Qt
@@ -29,10 +29,23 @@ from PySide6.QtWidgets import (
 )
 from qt_wait import wait_until
 
-from ai_goblin_gamer.core import Capability, InvalidValueError
+from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
+from ai_goblin_gamer.core import (
+    Button,
+    Capabilities,
+    Capability,
+    Frame,
+    GameId,
+    InvalidValueError,
+    MemoryRegion,
+)
+from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.player import Option, Plan, think_ahead
+from ai_goblin_gamer.player.thinking import imagining
 from ai_goblin_gamer.ui.lab_view import LabView
+from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker, Say, Watch
 from ai_goblin_gamer.ui.main_window import MainWindow
-from ai_goblin_gamer.ui.memory_grid import ROW_BYTES, Grid, GridPage, Named
+from ai_goblin_gamer.ui.memory_grid import ROW_BYTES, Grid, GridPage, MemoryWatch, Named
 from ai_goblin_gamer.ui.memory_grid_view import (
     CANT_READ_PAGE,
     CHANGED_BACK,
@@ -627,3 +640,178 @@ def test_the_columns_leave_room_for_the_widest_number_in_bold(qapp: QApplication
         table.setFont(large(qapp.font().family()))
     view.show_grid(Grid(PAGE, DATA))  # the cells are made, and measured, in that font
     assert table.visualRect(table.model().index(0, 0)).width() >= hint(True)
+
+
+# --- T-718: while nothing is named, the page where memory changes, in the window ------------
+
+
+class Changing(EmulatorAdapter):
+    """A scripted emulator defined here, nothing in it any real game's: "Still" is every byte
+    FF and never changes; in "Busy" the bytes at 0x0300-0x030F go up by one every frame. It
+    has save states (of both regions and the frame) and power-on, so the lab can work on it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.regions = (MemoryRegion("Still", 0x0800), MemoryRegion("Busy", 0x0800))
+        self.memory = {"Still": bytearray([0xFF]) * 0x0800, "Busy": bytearray(0x0800)}
+        self.frame = 0
+        self.states: dict[str, tuple[bytes, bytes, int]] = {}
+
+    def _do_connect(self) -> Capabilities:
+        return Capabilities(frozenset(Capability), self.regions, (Button("A"), Button("B")))
+
+    def _do_disconnect(self) -> None:
+        pass
+
+    def _do_game_id(self) -> GameId:
+        return GameId("TEST", "crc32", "00000718")
+
+    def _do_current_frame(self) -> Frame:
+        return Frame(self.frame)
+
+    def _do_advance_frames(self, count: int) -> None:
+        busy = self.memory["Busy"]
+        for _ in range(count):
+            self.frame += 1
+            for a in range(0x0300, 0x0310):
+                busy[a] = (busy[a] + 1) % 256
+
+    def _do_set_speed(self, percent: int) -> None:
+        pass
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        return bytes(self.memory[region][address : address + length])
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        self.memory[region][address : address + len(data)] = data
+
+    def _do_screen(self) -> ScreenImage:
+        return ScreenImage(1, 1, bytes(3))
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        pass
+
+    def _do_save_state(self) -> StateHandle:
+        handle = StateHandle(f"s{len(self.states)}")
+        self.states[handle.id] = (
+            bytes(self.memory["Still"]),
+            bytes(self.memory["Busy"]),
+            self.frame,
+        )
+        return handle
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        still, busy, self.frame = self.states[handle.id]
+        self.memory["Still"][:], self.memory["Busy"][:] = still, busy
+
+    def _do_release_state(self, handle: StateHandle) -> None:
+        self.states.pop(handle.id, None)
+
+    def _do_power_on(self) -> None:
+        self.memory["Still"][:] = bytes([0xFF]) * 0x0800
+        self.memory["Busy"][:] = bytes(0x0800)
+        self.frame = 0
+
+
+class Seconds:
+    """The worker's clock in the test: each time it is asked, a second has gone by."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += 1.0
+        return self.now
+
+
+BUSY = GridPage("Busy", 0x0300, 256)
+
+
+def test_t7_the_lab_view_shows_the_page_where_memory_changes(qapp: QApplication) -> None:
+    """T7 (AC 7): the lab's demonstration on the scripted emulator, through the real worker
+    (whose clock the memory panel's surveys go by): before anything is named the panel shows
+    the busy page, its changing bytes marked."""
+    worker = LabWorker(update_ms=0, clock=Seconds())
+    view = LabView(worker)
+    game = Changing()
+    game.connect()
+    shown: list[GridPage] = []
+    worker_job = view._job
+
+    def job() -> LabJob:
+        made = worker_job()
+        made.vision.connect(
+            lambda v: shown.append(v.memory.page) if isinstance(v, Vision) and v.memory else None
+        )
+        return made
+
+    view._job = job  # type: ignore[method-assign]
+    view.set_ready(game)
+    assert view.start()
+
+    def marked() -> bool:
+        grid = view.memory.grid
+        return grid is not None and grid.page == BUSY and bool(grid.changed)
+
+    wait_until(qapp, marked)
+    view.stop()
+    wait_until(qapp, lambda: not view.busy)
+    grid = view.memory.grid
+    assert grid is not None
+    assert grid.named == ()  # nothing named yet: the page was found by reading
+    assert shown[0] == GridPage("Still", 0, 256)  # the first look: nothing known yet
+    assert BUSY in shown
+    memory = view.memory
+    assert memory.title.text().endswith("Busy 0x0300-0x03FF")
+    assert memory.row_labels()[0] == "0x0300"
+    marked_now = {o for o in range(256) if memory.is_marked_changed(o)}
+    assert marked_now == set(grid.changed)
+    assert marked_now <= set(range(16))  # only the bytes that change are marked
+    assert not any(memory.is_marked_changed(o) for o in range(16, 256))
+
+
+def test_no_survey_while_the_lab_imagines(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-718 step 4: the panel is looked at, and memory surveyed, for real frames only; while
+    the lab imagines futures, no survey, however much time goes by."""
+    surveys: list[bool] = []  # for each survey: was the lab imagining?
+    survey = MemoryWatch._survey
+
+    def noted(self: MemoryWatch, listed: tuple[MemoryRegion, ...]) -> None:
+        surveys.append(imagining())
+        survey(self, listed)
+
+    monkeypatch.setattr(MemoryWatch, "_survey", noted)
+    worker = LabWorker(update_ms=0, clock=Seconds())  # a survey would be due at every look
+    game = Changing()
+    game.connect()
+    wait = Option.hold("wait", [], 4)
+    plans: list[Plan] = []
+
+    def work(watch: Watch, _say: Say) -> None:
+        game.watch_frames(watch.frames)
+        try:
+            game.advance_frames(1)  # real
+            plans.append(think_ahead(game, [wait, Option.hold("press", [Button("A")], 4)], score))
+            game.advance_frames(2)  # real
+        finally:
+            game.watch_frames(None)
+
+    job = LabJob()
+    grids: list[Grid] = []
+    job.vision.connect(lambda v: grids.append(v.memory) if v.memory else None)
+    ends: list[str] = []
+    job.finished.connect(lambda _r: ends.append("finished"))
+    job.failed.connect(lambda e: ends.append(f"failed: {e}"))
+    worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(ends))
+    assert ends == ["finished"]
+    assert plans[0].futures > 0  # it did imagine
+    assert surveys  # the real frames were surveyed
+    assert not any(surveys)  # never while imagining
+    assert len(surveys) == len(grids) == 2  # one look for each real update (1 frame, then 2)
+
+
+def score(records: Sequence[FrameRecord]) -> float | None:
+    return float(len(records))

@@ -97,7 +97,10 @@ class Watch:
         self._said = ""  # the last line the lab said
         self._readouts: tuple[Readout, ...] = ()
         self._gauge = SpeedGauge()
-        self._memory = MemoryWatch(adapter)
+        self._now = self._began  # the clock's time at the newest frame watched
+        # T-718: the memory panel's surveys go by the lab's clock, as read for each frame (the
+        # clock is not asked once more for them)
+        self._memory = MemoryWatch(adapter, lambda: self._now)
         self._notebook: Notebook | None = None  # the lab's notebook, watched for the console
         self._waiting: list[Finding] = []  # recorded in it and not yet handed to the window
         self._handed = self._began  # when findings were last handed over
@@ -236,7 +239,7 @@ class Watch:
         thinking = imagining()
         if thinking:
             self.imagined += count
-        now = self._clock()
+        now = self._now = self._clock()
         if now - self._told >= PROGRESS_S:
             self._tell(now)
         self._due()

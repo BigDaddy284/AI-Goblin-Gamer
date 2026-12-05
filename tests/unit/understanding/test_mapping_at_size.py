@@ -15,6 +15,7 @@ import random
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -213,11 +214,11 @@ def run() -> Run:
     real = relationship_search
 
     def watched(
-        observations: Iterable[Observation], candidates: Iterable[Candidate], *, within: int = 60
+        observations: Iterable[Observation], candidates: Iterable[Candidate], **kwargs: Any
     ) -> RelationshipSearch:
         chosen = tuple(observations)
         seen.extend(chosen)
-        return real(chosen, candidates, within=within)
+        return real(chosen, candidates, **kwargs)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mapping_module, "relationship_search", watched)

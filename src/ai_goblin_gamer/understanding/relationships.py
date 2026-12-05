@@ -7,12 +7,16 @@ The search is bounded (T-711): only the ``MOST_KINDS`` kinds of event seen most 
 compared, each recording's occurrences are indexed by kind once, and each candidate's series is
 built once for each recording. Where no bound is reached it finds what it always found, in the
 same order.
+
+While it compares it can tell how far it has got, at least every ``TELL_EVERY_S`` seconds of a
+clock it is given (T-712): what it finds never depends on that clock.
 """
 
 from __future__ import annotations
 
+import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -29,6 +33,7 @@ DEFAULT_WITHIN = 60
 MIN_TIMES = 2
 MAX_SHARE_AT_LIMIT = 0.25
 MOST_KINDS = 40  # only the kinds of event seen most often are compared, as cause and effect
+TELL_EVERY_S = 10.0  # while comparing, how far it has got is told at least this often
 
 Signature = tuple[tuple[str, str], ...]
 Observation = tuple[Recording, Sequence[EventKind]]
@@ -261,14 +266,45 @@ def most_seen(observations: Iterable[Observation], most: int = MOST_KINDS) -> li
     return sorted(chosen)
 
 
+class _Teller:
+    """Tells ``progress`` "looking for relationships, kind K of N" once ``TELL_EVERY_S``
+    seconds of ``clock`` have gone by since it began or last told."""
+
+    def __init__(
+        self, progress: Callable[[str], None] | None, clock: Callable[[], float], kinds: int
+    ) -> None:
+        self._progress, self._clock, self._kinds = progress, clock, kinds
+        self._last = clock() if progress is not None else 0.0
+
+    def at(self, kind: int) -> None:
+        if self._progress is None:
+            return
+        now = self._clock()
+        if now - self._last >= TELL_EVERY_S:
+            self._last = now
+            self._progress(f"looking for relationships, kind {kind} of {self._kinds}")
+
+
+def _check_telling(progress: object, clock: object) -> None:
+    if progress is not None and not callable(progress):
+        raise InvalidValueError(f"progress must be callable, got {progress!r}")
+    if not callable(clock):
+        raise InvalidValueError(f"clock must be a function that gives seconds, got {clock!r}")
+
+
 def relationship_search(
     observations: Iterable[Observation],
     candidates: Iterable[Candidate],
     *,
     within: int = DEFAULT_WITHIN,
+    progress: Callable[[str], None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> RelationshipSearch:
     """Relationships that hold in every one of the given recordings, among the kinds of event
-    seen most often (``MOST_KINDS``)."""
+    seen most often (``MOST_KINDS``). ``progress``, when given, is told which kind is being
+    compared at least every ``TELL_EVERY_S`` seconds of ``clock`` (first as the cause of others,
+    then as an effect of each value at its limit); if it raises, the search stops there."""
+    _check_telling(progress, clock)
     if isinstance(within, bool) or not isinstance(within, int) or within < 1:
         raise InvalidValueError(f"within must be a positive number of frames, got {within!r}")
     chosen = _checked_observations(observations)
@@ -279,15 +315,18 @@ def relationship_search(
     every = {k.signature for _, kinds in chosen for k in kinds}
     signatures = most_seen(chosen)
     seen = [_seen(o) for o in chosen]
+    teller = _Teller(progress, clock, len(signatures))
     found: list[Relationship] = []
-    for cause in signatures:
+    for k, cause in enumerate(signatures, 1):
         for effect in signatures:
+            teller.at(k)
             if cause != effect:
                 relation = _follows(seen, cause, effect, within)
                 if relation is not None:
                     found.append(relation)
-    for effect in signatures:
+    for k, effect in enumerate(signatures, 1):
         for candidate in values:
+            teller.at(k)
             if candidate.kind is CandidateKind.COUNTER and candidate.details.get("interval"):
                 continue  # clocks are at every value sooner or later
             relation = _at_limit(seen, effect, candidate)

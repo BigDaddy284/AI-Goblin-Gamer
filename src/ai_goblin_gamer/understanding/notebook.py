@@ -8,7 +8,7 @@ or with more confidence than its evidence allows.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +193,23 @@ class Notebook:
         if finding is None:
             raise InvalidValueError(f"the notebook has no finding about {subject!r}")
         store.put(FINDINGS, subject, finding_to_record(finding))
+
+    def save_findings(self, store: GameStore, subjects: Iterable[str]) -> None:
+        """Write the findings about ``subjects`` in one transaction, leaving the rest of the
+        file as it is: all of them are kept, or none. A subject the notebook has no finding
+        about refuses the whole batch before anything is written (T-712)."""
+        self._check_store(store)
+        if isinstance(subjects, str) or not isinstance(subjects, Iterable):
+            raise InvalidValueError(f"subjects must be a collection of subjects, got {subjects!r}")
+        records: dict[str, dict[str, Any]] = {}
+        for subject in subjects:
+            finding = self._findings.get(subject) if isinstance(subject, str) else None
+            if finding is None:
+                raise InvalidValueError(f"the notebook has no finding about {subject!r}")
+            records[subject] = finding_to_record(finding)
+        with store.transaction():
+            for subject, record in records.items():
+                store.put(FINDINGS, subject, record)
 
     @classmethod
     def load(cls, store: GameStore) -> Notebook:

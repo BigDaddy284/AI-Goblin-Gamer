@@ -39,7 +39,7 @@ from ai_goblin_gamer.understanding import (
     map_game,
 )
 from ai_goblin_gamer.understanding import mapping as mapping_module
-from ai_goblin_gamer.understanding.relationships import Support
+from ai_goblin_gamer.understanding.relationships import Support, relationship_search
 from practice_adapter import PracticeAdapter
 
 QUICK = MappingSettings(probe_frames=60, play_frames=300, plays=2, control_frames=15)
@@ -288,6 +288,41 @@ def test_t7_progress_says_every_stage_in_order(practice: PracticeAdapter) -> Non
         heard.index("looking for values that change") : heard.index("trying each button")
     ]
     assert "frames" not in calculating
+
+
+def test_t712_t8_the_relationship_stage_tells_where_it_is_through_map_games_progress(
+    practice: PracticeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-712, T8 (AC 8): ``map_game`` hands its ``progress`` to the relationship stage, which
+    tells "looking for relationships, kind K of N" when its clock says 10 seconds went by
+    (here a clock that moves on 11 seconds each time it is read); what is recorded is the same
+    as with the real clock."""
+    real_search = relationship_search
+    seconds = iter(range(0, 10**9, 11))
+
+    def ticking(*args: object, **kwargs: object) -> object:
+        return real_search(*args, clock=lambda: float(next(seconds)), **kwargs)  # type: ignore[arg-type]
+
+    plain = Notebook(practice.game_id())
+    before = map_game(practice, plain, QUICK)
+    monkeypatch.setattr(mapping_module, "relationship_search", ticking)
+    heard: list[str] = []
+    notebook = Notebook(practice.game_id())
+    report = map_game(practice, notebook, QUICK, progress=heard.append)
+    between = heard[
+        heard.index("looking for relationships") + 1 : heard.index("looking for progress")
+    ]
+    assert between  # told while it compared
+    assert all(
+        text.startswith("looking for relationships, kind ")
+        and text.endswith(f" of {report.compared}")
+        for text in between
+    )
+    assert [h for h in heard if h not in between] == STAGES  # the stages as before
+    assert report.relationships == before.relationships
+    assert [(f.subject, f.claim, f.confidence) for f in notebook] == [
+        (f.subject, f.claim, f.confidence) for f in plain
+    ]
 
 
 def test_t7_progress_that_isnt_callable_is_refused(practice: PracticeAdapter) -> None:

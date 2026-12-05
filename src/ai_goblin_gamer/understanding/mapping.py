@@ -263,7 +263,7 @@ def _session(
     observations = [(p.recording, find_events(p.recording, candidates)) for p in plays]
     events = observations[0][1]
     tell("looking for relationships")
-    search = relationship_search(observations, candidates)
+    search = relationship_search(observations, candidates, progress=tell)
     tell("looking for progress")
     progress = find_progress([p.recording for p in plays], candidates)
     explore.restore()

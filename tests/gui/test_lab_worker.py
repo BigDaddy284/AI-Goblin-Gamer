@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 
 import pytest
 from fake_bridge import FakeBridge
-from PySide6.QtCore import QObject, Slot
+from PySide6.QtCore import QObject, Qt, Slot
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
 from scroller_game import (
@@ -53,8 +53,17 @@ from ai_goblin_gamer.core import (
 from ai_goblin_gamer.observation.recording import FrameRecord
 from ai_goblin_gamer.player import Future, Option, Plan, PlayerAI, think_ahead
 from ai_goblin_gamer.ui.cards import Card, CardKind
-from ai_goblin_gamer.ui.console import console_line
-from ai_goblin_gamer.ui.lab_worker import PATIENCE_S, LabJob, LabWorker, Say, Watch, Work
+from ai_goblin_gamer.ui.console import LINE_MOST, console_line
+from ai_goblin_gamer.ui.lab_worker import (
+    BATCH,
+    BATCH_S,
+    PATIENCE_S,
+    LabJob,
+    LabWorker,
+    Say,
+    Watch,
+    Work,
+)
 from ai_goblin_gamer.ui.run_strip import Strip
 from ai_goblin_gamer.ui.thinking_tree import Thought
 from ai_goblin_gamer.ui.vision import NOMINAL_FPS, Vision
@@ -75,6 +84,7 @@ class Heard(QObject):
         self.told: list[str] = []  # "vision" and "frame", in the order they were heard
         self.console: list[str] = []
         self.findings: list[tuple[object, object]] = []  # each with the game it is about
+        self.batches: list[tuple[tuple[object, ...], object]] = []  # T-712: as handed over
         self.cards: list[Card] = []
         self.thoughts: list[Thought] = []
         self.strips: list[Strip] = []
@@ -85,8 +95,8 @@ class Heard(QObject):
         self.threads: set[threading.Thread] = set()
         job.frame.connect(self.frame)
         job.vision.connect(self.vision)
-        job.console.connect(self.console.append)
-        job.finding.connect(self.finding)
+        job.consoles.connect(self.consoles)
+        job.findings.connect(self.batch)
         job.card.connect(self.card)
         job.thinking.connect(self.thinking)
         job.strip.connect(self.strip)
@@ -96,10 +106,18 @@ class Heard(QObject):
         job.stopped.connect(self.stopped)
         job.failed.connect(self.failed)
 
+    @Slot(object)
+    def consoles(self, lines: object) -> None:
+        assert isinstance(lines, tuple)
+        self.console.extend(lines)
+
     @Slot(object, object)
-    def finding(self, found: object, game: object) -> None:
+    def batch(self, found: object, game: object) -> None:
+        """T-712: a batch of findings, each heard as before, in order, with its game."""
         self.threads.add(threading.current_thread())
-        self.findings.append((found, game))
+        assert isinstance(found, tuple)
+        self.batches.append((found, game))
+        self.findings.extend((f, game) for f in found)
 
     @Slot()
     def stopped(self) -> None:
@@ -761,7 +779,8 @@ def test_the_log_records_the_job_in_order(
     qapp: QApplication, caplog: pytest.LogCaptureFixture, ending: str
 ) -> None:
     caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
-    worker = LabWorker(update_ms=0)
+    # T-712: a clock that stands still, so the finding is handed over (and logged) at the end.
+    worker = LabWorker(update_ms=0, clock=lambda: 0.0)
     game = gated(at_step=2)
     book = Notebook(GAME)
     found = finding("b", "found while it works", Confidence.HIGH, {})
@@ -794,19 +813,20 @@ def test_the_log_records_the_job_in_order(
     begun = [
         "The lab starts",
         "Lab: step 1 of 2: looking",
-        f"Recorded: {console_line(found)}",
         "Decided: try the left door",
     ]
-    assert logged[:4] == begun
+    assert logged[:3] == begun
+    recorded = f"Recorded: {console_line(found)}"  # handed over before the end is told (T-712)
     if ending == "finishes":
-        assert logged[4] == "Lab: step 2 of 2: done"
+        assert logged[3:5] == ["Lab: step 2 of 2: done", recorded]
         assert re.fullmatch(rf"The lab finished after 5 frames{PACE}", logged[5])
         assert len(logged) == 6
     elif ending == "is stopped":
         assert len(logged) == 5
+        assert logged[3] == recorded
         assert re.fullmatch(rf"The lab was stopped after \d+ frames{PACE}", logged[4])
     else:
-        assert logged[4] == "Lab: step 2 of 2: done"
+        assert logged[3:5] == ["Lab: step 2 of 2: done", recorded]
         assert re.fullmatch(rf"The lab failed after 5 frames{PACE}", logged[5])
         assert len(logged) == 6
         failure = next(r for r in caplog.records if r.getMessage().startswith("The lab failed"))
@@ -1395,3 +1415,327 @@ def test_a_job_that_takes_no_now_is_run_as_before(qapp: QApplication) -> None:
     assert heard.results == ["done"]
     assert [len(g) for g in got] == [2, 3]
     assert callable(got[1][2])
+
+
+# --- T-712: findings are handed to the window in batches --------------------------------------
+
+
+def numbered(count: int, kind: str = "") -> list[Finding]:
+    return [
+        finding(f"{kind}RAM 0x{n:04X}", f"value {n}", Confidence.MEDIUM, {}) for n in range(count)
+    ]
+
+
+class Hand:
+    """A clock the test moves, and each batch handed over as the worker hands it (on the
+    worker's thread, at the clock's time then)."""
+
+    def __init__(self, job: LabJob) -> None:
+        self.now = 0.0
+        self.handed: list[tuple[float, int]] = []  # (the clock then, findings in the batch)
+        job.findings.connect(self.batch, Qt.ConnectionType.DirectConnection)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def batch(self, found: object, _game: object) -> None:
+        assert isinstance(found, tuple)
+        self.handed.append((self.now, len(found)))
+
+
+def test_t2_450_findings_recorded_at_once_arrive_as_200_200_and_50_in_order(
+    qapp: QApplication,
+) -> None:
+    """T2 (AC 2): ``BATCH`` at most in a batch, in the order recorded, with their game; the
+    rest at the job's end. The clock stands still, so no time-based hand-over happens."""
+    assert (BATCH, BATCH_S) == (200, 0.25)
+    job = LabJob()
+    hand = Hand(job)  # its clock stands still at 0
+    worker = LabWorker(update_ms=0, clock=hand)
+    game = connected()
+    book = Notebook(GAME)
+    recorded = numbered(450)
+    handed_by: list[int] = []  # batches handed over after each finding recorded
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(book)
+        for found in recorded:
+            book.record(found)
+            handed_by.append(len(hand.handed))
+
+    heard = Heard(job, worker)
+    assert worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    # Handed over as soon as 200 wait, while the job goes on: the 200th, then the 400th.
+    assert handed_by == [0] * 199 + [1] * 200 + [2] * 51
+    assert [(len(found), game_id) for found, game_id in heard.batches] == [
+        (200, GAME),
+        (200, GAME),
+        (50, GAME),
+    ]
+    assert [f for found, _ in heard.batches for f in found] == recorded
+    assert heard.findings == [(f, GAME) for f in recorded]  # each once, in order
+
+
+@pytest.mark.parametrize("then", ["a frame", "a line said", "a now text", "a decision"])
+def test_t2_one_finding_is_handed_over_alone_once_a_quarter_second_has_gone_by(
+    qapp: QApplication, then: str
+) -> None:
+    """T2 (AC 2): a finding waits until 0.25 s of the worker's clock have gone by since the
+    last hand-over, and goes at the next thing the worker does; not before."""
+    job = LabJob()
+    hand = Hand(job)
+    worker = LabWorker(update_ms=0, clock=hand)
+    game = connected()
+    book = Notebook(GAME)
+    a, b, c = numbered(3)
+    seen: list[list[tuple[float, int]]] = []
+
+    def work(watch: Watch, say: Say, now: Say) -> None:
+        game.watch_frames(watch.frames)
+
+        def next_thing() -> None:
+            if then == "a frame":
+                game.advance_frames(1)
+            elif then == "a line said":
+                say("step 2 of 7: mapping")
+            elif then == "a now text":
+                now("step 2 of 7: looking for events")
+            else:
+                watch.decide("look further")
+
+        try:
+            watch.look(book)
+            book.record(a)
+            seen.append(list(hand.handed))  # recorded: waiting
+            hand.now = 0.24
+            next_thing()
+            seen.append(list(hand.handed))  # not yet a quarter second
+            hand.now = 0.25
+            seen.append(list(hand.handed))  # the time has come, but nothing done yet
+            next_thing()
+            seen.append(list(hand.handed))  # handed over at the next thing done, alone
+            book.record(b)
+            book.record(c)
+        finally:
+            game.watch_frames(None)
+
+    heard = Heard(job, worker)
+    assert worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    assert seen == [[], [], [], [(0.25, 1)]]
+    assert hand.handed == [(0.25, 1), (0.25, 2)]  # b and c at the job's end
+    assert [found for found, _ in heard.batches] == [(a,), (b, c)]
+
+
+def test_t2_a_finding_is_handed_over_at_the_latest_at_the_jobs_end_before_it_is_told(
+    qapp: QApplication,
+) -> None:
+    worker = LabWorker(update_ms=0, clock=lambda: 0.0)  # never a quarter second
+    game = connected()
+    book = Notebook(GAME)
+    (only,) = numbered(1)
+    order: list[str] = []
+
+    def work(watch: Watch, _say: Say) -> str:
+        watch.look(book)
+        book.record(only)
+        return "done"
+
+    job = LabJob()
+    job.findings.connect(lambda *_: order.append("findings"))
+    job.finished.connect(lambda _result: order.append("finished"))
+    heard = Heard(job, worker)
+    assert worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.batches == [((only,), GAME)]
+    assert order == ["findings", "finished"]
+    assert book.watcher is None
+
+
+@pytest.mark.parametrize("ending", ["stopped", "failed"])
+def test_t2_a_job_stopped_or_failed_still_hands_over_everything_recorded_before(
+    qapp: QApplication, ending: str
+) -> None:
+    worker = LabWorker(update_ms=0, clock=lambda: 0.0)
+    game = connected()
+    book = Notebook(GAME)
+    recorded = numbered(250)
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(book)
+        for found in recorded:
+            book.record(found)
+        if ending == "failed":
+            raise GoblinError("broke on purpose")
+        game.watch_frames(watch.frames)
+        worker.stop()
+        game.advance_frames(1)  # the stop is noticed at the next frame
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends[0].startswith(ending)
+    assert [len(found) for found, _ in heard.batches] == [200, 50]
+    assert [f for found, _ in heard.batches for f in found] == recorded
+
+
+# --- T-712: the log and the console get a batch's lines ---------------------------------------
+
+
+def batch_logged(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture, recorded: Sequence[Finding]
+) -> tuple[list[str], Heard]:
+    """Record ``recorded`` at once in a job whose clock stands still: one batch at its end.
+    Returns the "Recorded: " lines of the log, and what the job told."""
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    worker = LabWorker(update_ms=0, clock=lambda: 0.0)
+    game = connected()
+    book = Notebook(GAME)
+
+    def work(watch: Watch, _say: Say) -> None:
+        watch.look(book)
+        for found in recorded:
+            book.record(found)
+
+    heard = ended(qapp, worker, game, work)
+    assert len(heard.batches) == 1
+    logged = [line for line in lab_log(caplog) if line.startswith("Recorded: ")]
+    assert heard.console == [line.removeprefix("Recorded: ") for line in logged]  # the same
+    return logged, heard
+
+
+def test_t5_a_batch_of_20_is_logged_a_line_each(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    recorded = numbered(20)
+    logged, _ = batch_logged(qapp, caplog, recorded)
+    assert logged == [
+        f"Recorded: [RAM 0x{n:04X}] value {n} (medium, 2 pieces of evidence)" for n in range(20)
+    ]
+
+
+def test_t5_a_batch_of_21_logs_20_and_counts_the_last(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    recorded = [*numbered(20), *numbered(1, "event: ")]
+    logged, heard = batch_logged(qapp, caplog, recorded)
+    assert logged[:20] == [f"Recorded: {console_line(f)}" for f in recorded[:20]]
+    assert logged[20:] == ["Recorded: 1 more finding (1 kind: event 1)"]
+    assert len(heard.findings) == 21  # every one is still handed to the window
+
+
+def test_t5_a_batch_of_many_kinds_names_10_most_first(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    recorded = numbered(20)
+    counts = {
+        "event": 9,
+        "relationship": 7,
+        "input copy": 7,
+        "role": 6,
+        "values": 5,
+        "progress": 5,
+        "limits": 4,
+        "end of level": 3,
+        "measure": 2,
+        "rule": 2,
+        "controls": 1,
+        "setting": 1,
+    }
+    for kind, count in counts.items():
+        prefix = "" if kind == "values" else f"{kind}: "
+        recorded += [
+            finding(f"{prefix}Work 0x{n:04X}", "x", Confidence.MEDIUM, {}) for n in range(count)
+        ]
+    logged, _ = batch_logged(qapp, caplog, recorded)
+    assert len(logged) == 21
+    assert logged[20] == (
+        "Recorded: 52 more findings (12 kinds: event 9, input copy 7, relationship 7, role 6, "
+        "progress 5, values 5, limits 4, end of level 3, measure 2, rule 2)"
+    )
+
+
+def test_t4_a_long_findings_log_line_is_cut(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T4 (AC 4): the log line of a finding with a claim 194,691 characters long (the user's
+    longest) is "Recorded: " and the console line, cut at ``LINE_MOST``."""
+    claim = ("RAM 0x0001 goes up, " * 9_735)[:194_691]
+    (logged,), _ = batch_logged(
+        qapp, caplog, [finding("event: many", claim, Confidence.MEDIUM, {})]
+    )
+    note = "... (194336 more characters)"  # 14 + 194,691 + 31 characters, less the 400 kept
+    assert logged.endswith(note)
+    assert len(logged) == len("Recorded: ") + LINE_MOST + len(note)
+
+
+# --- T-712: the minute line while the lab calculates ------------------------------------------
+
+
+def test_t8_the_minute_line_is_written_while_the_lab_calculates_and_says_its_stages(
+    qapp: QApplication, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T8 (AC 8): no frame is played; each stage said (a ``now`` text) is a chance to write
+    the minute line, once a minute of the worker's clock has gone by."""
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    clock = [100.0]
+    worker = LabWorker(clock=lambda: clock[0])
+    game = connected()
+    stages = ["looking for events", "looking for relationships", "looking for progress"]
+
+    def work(_watch: Watch, _say: Say, now: Say) -> None:
+        now(f"step 2 of 7: naming: {stages[0]}")
+        clock[0] += 59.0
+        now(f"step 2 of 7: naming: {stages[1]}")  # not yet a minute: no line
+        clock[0] += 1.0
+        now(f"step 2 of 7: naming: {stages[2]}")  # a minute: the line, with this stage
+        clock[0] += 125.0
+        now("step 2 of 7: naming: writing 3 findings")  # more than two minutes later
+
+    heard = ended(qapp, worker, game, work)
+    assert heard.ends == ["finished"]
+    assert lab_log(caplog) == [
+        "The lab starts",
+        "Still at work after 1 min: step 2 of 7: naming: looking for progress. 0 frames played "
+        "so far, 0 in the last minute (0 a second)",
+        "Still at work after 3 min: step 2 of 7: naming: writing 3 findings. 0 frames played so "
+        "far, 0 in the last 2 minutes (0 a second)",
+        "The lab finished after 0 frames in 185.0 s, 0 a second",
+    ]
+
+
+# --- T-712: a discovery card still comes once, as the finding is recorded ---------------------
+
+
+def test_t9_a_discovery_card_comes_once_as_the_finding_is_recorded_whatever_the_batches(
+    qapp: QApplication,
+) -> None:
+    job = LabJob()
+    hand = Hand(job)
+    worker = LabWorker(update_ms=0, clock=hand)
+    game = connected()
+    named = place(0x11, named="RAM 0x0011", role="lives")
+    cards_then: list[int] = []
+    cards: list[Card] = []
+    job.card.connect(cards.append, Qt.ConnectionType.DirectConnection)
+
+    def work(watch: Watch, _say: Say) -> None:
+        book = Notebook(GAME)
+        watch.look(book)
+        book.record(finding("role: lives", "RAM 0x0011 is lives", Confidence.CONFIRMED, named))
+        cards_then.append(len(cards))  # the card, at once; the finding still waits
+        cards_then.append(len(hand.handed))
+        hand.now = 1.0
+        book.record(finding("role: lives", "RAM 0x0011 is lives", Confidence.CONFIRMED, named))
+        cards_then.append(len(hand.handed))  # handed over now: a batch of two
+        book.record(finding("role: lives", "RAM 0x0011 is lives", Confidence.CONFIRMED, named))
+
+    heard = Heard(job, worker)
+    assert worker.start(job, game, work)
+    wait_until(qapp, lambda: bool(heard.ends))
+    assert heard.ends == ["finished"]
+    assert cards_then == [1, 0, 1]
+    assert [len(found) for found, _ in heard.batches] == [2, 1]  # in two batches
+    assert [(c.kind, c.number) for c in heard.cards] == [(CardKind.DISCOVERY, 1)]  # one card
+    assert heard.cards[0].text.startswith("Lives")

@@ -183,3 +183,83 @@ def test_default_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     assert default_folder().parts[-2:] == ("AIGoblinGamer", "notebooks")
     assert Path.home() in default_folder().parents
+
+
+# --- T-712: writes made inside transaction() join it -----------------------------------------
+
+
+def seen_elsewhere(store: GameStore, kind: str = "finding") -> dict[str, dict[str, Any]]:
+    """The records of ``kind`` as another connection to the same file sees them: only what
+    has been committed."""
+    with GameStore(store.path.parent, store.game) as other:
+        return other.all(kind)
+
+
+@pytest.mark.parametrize("write", ["put", "put_all", "delete"])
+def test_t712_a_write_inside_a_transaction_that_then_fails_is_not_kept(
+    store: GameStore, write: str
+) -> None:
+    store.put("finding", "kept", {"x": 0})
+
+    def writes_then_fails() -> None:
+        with store.transaction():
+            store.put("finding", "a", {"x": 1})
+            if write == "put":
+                store.put("finding", "b", {"x": 2})
+            elif write == "put_all":
+                store.put_all("finding", {"c": {"x": 3}})
+            else:
+                assert store.delete("finding", "kept")
+            raise RuntimeError("something after the writes failed")
+
+    with pytest.raises(RuntimeError):
+        writes_then_fails()
+    assert store.all("finding") == {"kept": {"x": 0}}  # none of them, the delete undone too
+    assert seen_elsewhere(store) == {"kept": {"x": 0}}
+
+
+def test_t712_a_write_that_fails_inside_a_transaction_undoes_the_ones_before(
+    store: GameStore,
+) -> None:
+    store._db.execute(
+        "CREATE TRIGGER no_c BEFORE INSERT ON records WHEN NEW.key = 'c' "
+        "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    )
+
+    def three() -> None:
+        with store.transaction():
+            store.put("finding", "a", {"x": 1})
+            store.put("finding", "b", {"x": 2})
+            store.put("finding", "c", {"x": 3})  # refused by the file
+
+    with pytest.raises(StorageError):
+        three()
+    assert store.all("finding") == {}
+    store.put("finding", "d", {"x": 4})  # and the store goes on working afterwards
+    assert seen_elsewhere(store) == {"d": {"x": 4}}
+
+
+def test_t712_nested_transactions_commit_once_at_the_outer_end(store: GameStore) -> None:
+    with store.transaction():
+        store.put("finding", "a", {"x": 1})
+        with store.transaction():
+            store.put("finding", "b", {"x": 2})
+        assert seen_elsewhere(store) == {}  # the inner end committed nothing
+        assert store.delete("finding", "a")  # delete opens its own transaction() inside
+        assert seen_elsewhere(store) == {}
+        store.put("finding", "c", {"x": 3})
+    assert seen_elsewhere(store) == {"b": {"x": 2}, "c": {"x": 3}}
+    assert store._open == 0
+
+
+def test_t712_a_write_outside_a_transaction_is_kept_at_once_as_before(store: GameStore) -> None:
+    store.put("finding", "a", {"x": 1})
+    assert seen_elsewhere(store) == {"a": {"x": 1}}
+    store.put_all("finding", {"b": {"x": 2}})
+    assert seen_elsewhere(store) == {"b": {"x": 2}}
+    assert store.delete("finding", "b")
+    assert seen_elsewhere(store) == {}
+    with store.transaction():
+        store.put("finding", "c", {"x": 3})
+    store.put("finding", "d", {"x": 4})  # after a transaction, a write commits by itself again
+    assert seen_elsewhere(store) == {"c": {"x": 3}, "d": {"x": 4}}

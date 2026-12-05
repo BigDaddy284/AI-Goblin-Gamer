@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,10 +18,28 @@ if TYPE_CHECKING:
 
 PROG = "ai-goblin-gamer"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOG_LINE_MOST = 4000  # characters of a message in the app's log; more are cut, and counted
 
 
 class _AppLogHandler(logging.StreamHandler):  # type: ignore[type-arg]
     """The app's own log handler, so it is added only once."""
+
+
+class _CutFormatter(logging.Formatter):
+    """The app log's format, with any message longer than ``LOG_LINE_MOST`` characters cut as
+    the console cuts its lines (T-712). Only this handler's text is cut: the record itself is
+    left as it is for every other handler. A traceback is written whole."""
+
+    def __init__(self, fmt: str, cut: Callable[[str, int], str]) -> None:
+        super().__init__(fmt)
+        self._cut = cut
+
+    def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802 - logging's name
+        message = record.message
+        if len(message) > LOG_LINE_MOST:
+            record = logging.makeLogRecord(record.__dict__)  # a copy: the record is shared
+            record.message = self._cut(message, LOG_LINE_MOST)
+        return super().formatMessage(record)
 
 
 def log_to_stderr() -> logging.Handler:
@@ -31,8 +49,11 @@ def log_to_stderr() -> logging.Handler:
     for handler in log.handlers:
         if isinstance(handler, _AppLogHandler):
             return handler
+    # Imported here so the command line works without loading the lab.
+    from ai_goblin_gamer.ui.console import cut  # noqa: PLC0415
+
     handler = _AppLogHandler(sys.stderr)
-    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    handler.setFormatter(_CutFormatter(LOG_FORMAT, cut))
     log.addHandler(handler)
     log.setLevel(logging.INFO)
     return handler

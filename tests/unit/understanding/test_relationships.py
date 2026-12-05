@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -543,3 +544,63 @@ def test_t4_a_big_change_can_be_a_cause() -> None:
     assert (
         relation.subject == "relationship: after many values change at once, RAM 0x0002 goes down"
     )
+
+
+# --- T-712: the search tells how far it has got, by a clock it is given ----------------------
+
+
+class Ticking:
+    """A clock that moves on ``step`` seconds each time it is read."""
+
+    def __init__(self, step: float) -> None:
+        self.now, self.step, self.read = 0.0, step, 0
+
+    def __call__(self) -> float:
+        self.now += self.step
+        self.read += 1
+        return self.now
+
+
+def test_t8_the_search_tells_where_it_is_every_10_seconds_of_its_clock() -> None:
+    """T8 (AC 8): the relationship stage tells "looking for relationships, kind K of N" once
+    10 seconds of the clock it is given have gone by since it began or last told, and finds
+    the same relationships whatever that clock says."""
+    rng = random.Random(8)
+    observations, candidates = observe(random_recording(rng), random_recording(rng))
+    quiet = relationship_search(observations, candidates)
+    told: list[str] = []
+    still = relationship_search(observations, candidates, progress=told.append, clock=lambda: 5.0)
+    assert told == []  # a clock that stands still: nothing to tell
+    assert still == quiet
+    clock = Ticking(4.0)  # 10 seconds go by every third reading
+    fast = relationship_search(observations, candidates, progress=told.append, clock=clock)
+    assert fast == quiet  # the same relationships, in the same order
+    compared = quiet.compared
+    assert 10 < compared < MOST_KINDS
+    assert told  # it told while it compared
+    assert len(told) == (clock.read - 1) // 3  # once each 10 seconds (12 s) of its clock
+    pattern = re.compile(rf"looking for relationships, kind (\d+) of {compared}")
+    kinds = [int(m.group(1)) for m in map(pattern.fullmatch, told) if m is not None]
+    assert len(kinds) == len(told)  # every text says the kind and how many are compared
+    assert all(1 <= k <= compared for k in kinds)
+    # As causes first (kind 1 to N), then as effects of each value at its limit (1 to N again).
+    restart = next(i for i in range(1, len(kinds)) if kinds[i] < kinds[i - 1])
+    assert kinds[:restart] == sorted(kinds[:restart])
+    assert kinds[restart:] == sorted(kinds[restart:])
+    assert kinds[0] == 1
+    assert kinds[restart - 1] == compared
+
+
+def test_t8_a_progress_that_raises_stops_the_search_and_bad_tellers_are_refused() -> None:
+    rng = random.Random(8)
+    observations, candidates = observe(random_recording(rng))
+
+    def broken(_text: str) -> None:
+        raise RuntimeError("the window has gone")
+
+    with pytest.raises(RuntimeError, match="the window has gone"):
+        relationship_search(observations, candidates, progress=broken, clock=Ticking(11.0))
+    with pytest.raises(InvalidValueError, match="progress"):
+        relationship_search(observations, candidates, progress="say")  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError, match="clock"):
+        relationship_search(observations, candidates, clock=5.0)  # type: ignore[arg-type]

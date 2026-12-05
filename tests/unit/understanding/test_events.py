@@ -323,3 +323,56 @@ def test_t3_a_big_change_counts_its_values_and_its_changes_apart() -> None:
     assert evidence.details["count"] == 26
     assert len(evidence.details["changes"]) == 24
     assert evidence.frames == (Frame(100), Frame(101))
+
+
+# --- T-712: an ordinary event's evidence line names at most MOST_TOGETHER changes -------------
+
+
+def test_t7_25_changes_of_5_values_name_24_and_count_the_last() -> None:
+    """T7 (AC 7): five values each going up at five frames close together (uneven gaps, so not
+    clocks): one ordinary occurrence (5 values) of 25 changes. The line names the first 24 and
+    "and 1 more change"; the details keep all 25."""
+    at = (100, 102, 103, 105, 106)
+    recording = wide(together(range(5), at))
+    (kind,) = find_events(recording, find_candidates(recording, "RAM"))
+    assert kind.signature == tuple((f"RAM 0x{a:04X}", "goes up") for a in range(5))
+    (occurrence,) = kind.occurrences
+    assert (len(occurrence.changes), occurrence.values) == (25, 5)
+    (evidence,) = kind.to_finding().evidence
+    by_frame = [(f, a) for f in at for a in range(5)]  # changes in order: frame, then value
+    named = [f"RAM 0x{a:04X} {at.index(f)} to {at.index(f) + 1}" for f, a in by_frame[:24]]
+    assert evidence.summary == "at frame 100: " + ", ".join(named) + ", and 1 more change"
+    assert len(evidence.details["changes"]) == 25  # every change, as before
+    assert evidence.details["changes"][24] == {
+        "subject": "RAM 0x0004",
+        "frame": 106,
+        "before": 4,
+        "after": 5,
+    }
+    assert "values" not in evidence.details  # those are a big change's
+    assert "count" not in evidence.details
+    assert evidence.frames == tuple(Frame(f) for f in at)
+
+
+def test_t7_more_changes_are_counted_in_the_plural_and_a_few_are_as_before() -> None:
+    """A long line names 24 and counts the rest ("and 26 more changes"); 3 changes are written
+    whole, character for character as before T-712; and 24 exactly are all named."""
+    long = wide(together(range(5), (100, 102, 103, 105, 106, 108, 109, 111, 112, 114)))
+    (kind,) = find_events(long, find_candidates(long, "RAM"))
+    (evidence,) = kind.to_finding().evidence
+    assert evidence.summary.endswith(", and 26 more changes")
+    assert evidence.summary.count(" to ") == 24
+    assert len(evidence.details["changes"]) == 50
+    few = build({2: lambda i: 5 - hits(i), 6: lambda i: sum(1 for f in (51, 121) if f <= i)})
+    kinds = {k.signature: k for k in find_events(few, find_candidates(few, "RAM"))}
+    together_kind = kinds[(("RAM 0x0002", "goes down"), ("RAM 0x0006", "goes up"))]
+    lines = [e.summary for e in together_kind.to_finding().evidence]
+    assert lines == [
+        "at frame 50: RAM 0x0002 5 to 4, RAM 0x0006 0 to 1",
+        "at frame 120: RAM 0x0002 4 to 3, RAM 0x0006 1 to 2",
+    ]
+    exact = wide(together(range(4), (100, 102, 103, 105, 106, 108)))  # 4 values, 24 changes
+    (kind,) = find_events(exact, find_candidates(exact, "RAM"))
+    (evidence,) = kind.to_finding().evidence
+    assert evidence.summary.count(" to ") == 24
+    assert "more change" not in evidence.summary

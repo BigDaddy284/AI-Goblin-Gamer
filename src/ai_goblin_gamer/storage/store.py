@@ -59,6 +59,7 @@ class GameStore:
             raise StorageError(
                 f"can't create the notebook folder {self.path.parent}: {exc}"
             ) from exc
+        self._open = 0  # transaction() blocks open now: writes inside them join the outermost
         try:
             # Opened on the window's thread, used by the lab's worker while it plays; one
             # thread at a time uses it (A-019).
@@ -107,19 +108,35 @@ class GameStore:
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[None]:
-        """Group writes: all of them are kept, or none if anything fails."""
+        """Group writes: all of them are kept, or none if anything fails. The writes made
+        inside it (``put``, ``put_all``, ``delete``, and further ``transaction`` blocks) don't
+        commit by themselves: the outermost block commits them all at its end, or none."""
+        if self._open:  # inside another: that one commits or rolls back
+            self._open += 1
+            try:
+                yield
+            finally:
+                self._open -= 1
+            return
+        self._open = 1
         try:
             with self._db:
                 yield
         except sqlite3.Error as exc:
             raise StorageError(f"can't write to {self.path}: {exc}") from exc
+        finally:
+            self._open = 0
+
+    def _writing(self) -> contextlib.AbstractContextManager[object]:
+        """A write's own transaction, or none when it is made inside ``transaction``."""
+        return contextlib.nullcontext() if self._open else self._db
 
     def put(self, kind: str, key: str, record: Mapping[str, Any]) -> None:
         body = _encode(record)
         _name(kind, "kind")
         _name(key, "key")
         try:
-            with self._db:
+            with self._writing():
                 self._db.execute(
                     "INSERT OR REPLACE INTO records VALUES (?, ?, ?)", (kind, key, body)
                 )
@@ -131,7 +148,7 @@ class GameStore:
         _name(kind, "kind")
         bodies = {_name(k, "key"): _encode(r) for k, r in records.items()}
         try:
-            with self._db:
+            with self._writing():
                 self._db.execute("DELETE FROM records WHERE kind = ?", (kind,))
                 self._db.executemany(
                     "INSERT INTO records VALUES (?, ?, ?)",

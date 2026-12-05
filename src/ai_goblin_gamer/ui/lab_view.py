@@ -137,7 +137,7 @@ class LabView(QWidget):
         *,
         screen: QLabel | None = None,
         on_result: Callable[[Demonstration], None] | None = None,
-        on_finding: Callable[[Finding, GameId], None] | None = None,
+        on_findings: Callable[[tuple[Finding, ...], GameId], None] | None = None,
         kept: Callable[[], Notebook | None] | None = None,
         settings: DemoSettings | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -152,8 +152,10 @@ class LabView(QWidget):
             raise InvalidValueError(f"expected a QLabel or None, got {screen!r}")
         if on_result is not None and not callable(on_result):
             raise InvalidValueError("on_result must be a function that takes the Demonstration")
-        if on_finding is not None and not callable(on_finding):
-            raise InvalidValueError("on_finding must be a function that takes a finding and a game")
+        if on_findings is not None and not callable(on_findings):
+            raise InvalidValueError(
+                "on_findings must be a function that takes a batch of findings and a game"
+            )
         if kept is not None and not callable(kept):
             raise InvalidValueError("kept must be a function that gives the notebook kept")
         if settings is not None and not isinstance(settings, DemoSettings):
@@ -167,7 +169,8 @@ class LabView(QWidget):
         self.started_at: float | None = None
         self.ended_at: float | None = None
         self.on_result = on_result
-        self.on_finding = on_finding  # told each finding as the lab records it, with its game
+        # Told each batch of findings the lab records, in order, with their game (T-712).
+        self.on_findings = on_findings
         self.kept = kept  # gives what is kept for the game, for the lab to pick up from
         self.settings = settings
         self.adapter: EmulatorAdapter | None = None
@@ -434,8 +437,8 @@ class LabView(QWidget):
         running.charts.connect(self._on_charts)
         running.thinking.connect(self._on_thinking)
         running.strip.connect(self._on_strip)
-        running.console.connect(self.console.add)
-        running.finding.connect(self._on_finding)
+        running.consoles.connect(self._on_consoles)
+        running.findings.connect(self._on_findings)
         running.card.connect(self._on_card)
         running.finished.connect(self._on_finished)
         running.stopped.connect(self._on_stopped)
@@ -552,11 +555,22 @@ class LabView(QWidget):
         self.cards.addItem(item)
         self.cards.scrollToItem(item)
 
+    @Slot(object)
+    def _on_consoles(self, lines: object) -> None:
+        if isinstance(lines, tuple) and all(isinstance(line, str) for line in lines):
+            self.console.add_many(lines)
+
     @Slot(object, object)
-    def _on_finding(self, finding: object, game: object) -> None:
-        told = self.on_finding
-        if told is not None and isinstance(finding, Finding) and isinstance(game, GameId):
-            told(finding, game)
+    def _on_findings(self, findings: object, game: object) -> None:
+        told = self.on_findings
+        if (
+            told is not None
+            and isinstance(findings, tuple)
+            and findings
+            and all(isinstance(f, Finding) for f in findings)
+            and isinstance(game, GameId)
+        ):
+            told(findings, game)
 
     @Slot(object)
     def _on_vision(self, vision: object) -> None:

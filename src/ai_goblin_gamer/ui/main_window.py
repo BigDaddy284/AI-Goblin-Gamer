@@ -140,7 +140,7 @@ class MainWindow(QMainWindow):
             self.worker,
             screen=self.game_view.screen_label,
             on_result=self._lab_result,
-            on_finding=self._lab_finding,
+            on_findings=self._lab_findings,
             kept=lambda: self.notebook,
             settings=demo_settings,
             lay_out_sections=False,  # they are panels of the Game tab
@@ -325,22 +325,24 @@ class MainWindow(QMainWindow):
         if store is not None:
             store.close()
 
-    def _lab_finding(self, finding: Finding, game: GameId) -> None:
-        """A finding the lab has just recorded joins what the window knows of that game and is
-        written to the game's file at once: however the lab's work ends, it is kept."""
+    def _lab_findings(self, findings: tuple[Finding, ...], game: GameId) -> None:
+        """A batch of findings the lab has just recorded joins what the window knows of that
+        game and is written to the game's file at once, in one transaction (T-712): however the
+        lab's work ends, it is kept."""
         keeping = self._keeping
         if keeping is None or keeping.notebook.game != game:
             held = self.notebook
             keeping = _Keeping(held if held is not None and held.game == game else Notebook(game))
             self._keeping = keeping
-        kept = keeping.notebook.record(finding)
-        keeping.taken[finding.subject] = finding
+        for finding in findings:
+            keeping.notebook.record(finding)
+            keeping.taken[finding.subject] = finding
         store = self.store
         if store is None:
-            return  # nowhere to keep it
-        try:  # a file that is another game's refuses it: the game was changed in the emulator
-            keeping.notebook.save_finding(store, kept.subject)
-        except GoblinError as error:
+            return  # nowhere to keep them
+        try:  # a file that is another game's refuses them: the game was changed in the emulator
+            keeping.notebook.save_findings(store, [f.subject for f in findings])
+        except GoblinError as error:  # said once for the batch
             self.statusBar().showMessage(f"{NOT_KEPT}{error}")
 
     def _lab_result(self, result: Demonstration) -> None:
@@ -350,17 +352,20 @@ class MainWindow(QMainWindow):
             return
         keeping = self._keeping
         notebook = self.notebook  # what the lab recorded has joined it already, as it came
+        changed = False  # since the views were shown it, as the job ended (T-712)
         if notebook is None or notebook.game != learned.game:
-            notebook = learned
+            notebook, changed = learned, True
         else:
             taken = keeping.taken if keeping is not None else {}
             for finding in learned:  # its newer findings stand; the rest are kept
                 if taken.get(finding.subject) != finding:  # the others joined as they came
                     notebook.record(finding)
+                    changed = True
         cheats = {c.id: c for c in self.cheats}
         if result.cheat is not None:
             cheats[result.cheat.id] = result.cheat
-        self.show_notebook(notebook)
+        if changed:  # otherwise the views show it already: rebuilt once at a job's end, not twice
+            self.show_notebook(notebook)
         self.show_cheats(cheats.values(), notebook)
         store = self.store
         if store is not None:

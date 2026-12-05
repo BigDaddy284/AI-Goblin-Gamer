@@ -130,7 +130,7 @@ class Seen(QObject):
         self.charts: list[tuple[int, tuple[Chart, ...]]] = []  # T-614b: likewise
         self.strips: list[Strip] = []  # T-616b
         view.running.vision.connect(self.vision)
-        view.running.console.connect(self.logged)
+        view.running.consoles.connect(self.logged)
         view.running.rules.connect(self.checklist)
         view.running.charts.connect(self.charted)
         view.running.strip.connect(self.stripped)
@@ -145,9 +145,10 @@ class Seen(QObject):
         assert isinstance(made, tuple)
         self.charts.append((len(self.view.step_texts()), made))
 
-    @Slot(str)
-    def logged(self, line: str) -> None:
-        self.console.append((len(self.view.step_texts()), line))
+    @Slot(object)
+    def logged(self, lines: object) -> None:  # T-712: a batch's lines at once
+        assert isinstance(lines, tuple)
+        self.console.extend((len(self.view.step_texts()), line) for line in lines)
 
     @Slot(object)
     def checklist(self, lines: object) -> None:
@@ -732,7 +733,7 @@ def test_invalid_input_refused(qapp: QApplication) -> None:
     for kwargs in (
         {"screen": "label"},
         {"on_result": "call me"},
-        {"on_finding": "call me"},
+        {"on_findings": "call me"},
         {"kept": "the notebook"},
         {"settings": "short"},
     ):

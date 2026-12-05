@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
@@ -35,6 +37,16 @@ class LabConsole(QWidget):
         if not isinstance(line, str):
             raise InvalidValueError(f"a console line is text, got {line!r}")
         self.log.appendPlainText(line)  # keeps the view at the bottom while it is there
+
+    def add_many(self, lines: Sequence[str]) -> None:
+        """A batch's lines in one call (T-712): the view is laid out once, not once a line."""
+        if isinstance(lines, str) or not isinstance(lines, Sequence):
+            raise InvalidValueError(f"expected console lines, got {lines!r}")
+        for line in lines:
+            if not isinstance(line, str):
+                raise InvalidValueError(f"a console line is text, got {line!r}")
+        if lines:
+            self.log.appendPlainText("\n".join(lines))
 
     def clear(self) -> None:
         self.log.clear()

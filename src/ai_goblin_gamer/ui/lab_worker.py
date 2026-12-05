@@ -9,9 +9,15 @@ sees through a ``LabJob``'s signals, queued to the window's thread: frames (at m
 sees: the values it has named, its speed and the page of memory they are on), lines, then the
 result, "stopped" or the error. Stop is honoured at the job's next real frame.
 
-The log has a line for each minute a job goes on playing (T-633): the first line of what the
-lab last said it was doing, the frames played so far and the pace over that minute, so that a
-long step and a stuck one don't look the same.
+The log has a line for each minute a job goes on (T-633): the first line of what the lab last
+said it was doing, the frames played so far and the pace over that minute, so that a long step
+and a stuck one don't look the same. It is written as the lab plays and as it says what it is
+doing, so a long calculation that tells its stages is seen too (T-712).
+
+The findings the lab records are handed to the window in batches (T-712), never one signal
+each: a batch when ``BATCH_S`` seconds have gone by since the last, when ``BATCH`` wait, and
+always before the job's end is told, so nothing recorded is lost and the window's thread is
+never flooded. The log and the console get a batch's lines (``batch_lines``), each cut short.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from ai_goblin_gamer.core import Capability, Frame, GoblinError, InvalidValueErr
 from ai_goblin_gamer.observation.recording import FrameRecord
 from ai_goblin_gamer.player import Plan, imagining
 from ai_goblin_gamer.ui.cards import CardMaker
-from ai_goblin_gamer.ui.console import console_line
+from ai_goblin_gamer.ui.console import batch_lines
 from ai_goblin_gamer.ui.memory_grid import MemoryWatch
 from ai_goblin_gamer.ui.run_strip import Strip, StripTracker
 from ai_goblin_gamer.ui.thinking_tree import Thought
@@ -44,6 +50,8 @@ UPDATE_MS = 50
 PATIENCE_S = 300.0
 NORMAL_SPEED_PERCENT = 100  # real time: what the emulator is put back to when a job ends
 PROGRESS_S = 60.0  # the log says where a job is each time this much of it has gone by
+BATCH = 200  # findings handed to the window at most at once
+BATCH_S = 0.25  # seconds after the last hand-over that findings waiting are handed over
 
 Say = Callable[[str], None]
 Clock = Callable[[], float]
@@ -86,6 +94,8 @@ class Watch:
         self._gauge = SpeedGauge()
         self._memory = MemoryWatch(adapter)
         self._notebook: Notebook | None = None  # the lab's notebook, watched for the console
+        self._waiting: list[Finding] = []  # recorded in it and not yet handed to the window
+        self._handed = self._began  # when findings were last handed over
         self._cards = CardMaker()  # this job's discovery and decision cards
         self.thoughts = 0  # plans the lab has made in this job
         self._thought: Thought | None = None  # the newest, until it is sent
@@ -105,31 +115,63 @@ class Watch:
         self._notebook = notebook
 
     def release(self) -> None:
-        """Stop watching the lab's notebook (the worker does this when the job ends)."""
+        """Hand over every finding still waiting and stop watching the lab's notebook (the
+        worker does this when the job ends, before its end is told)."""
+        self.hand_over()
         if self._notebook is not None and self._notebook.watcher == self._recorded:
             self._notebook.watch(None)
         self._notebook = None
 
     def _recorded(self, finding: Finding) -> None:
-        line = console_line(finding)
-        LOG.info("Recorded: %s", line)
-        self._job.console.emit(line)
-        if self._notebook is not None:
-            self._job.finding.emit(finding, self._notebook.game)
-            card = self._cards.discovery(finding, self._notebook)
-            if card is not None:
-                self._job.card.emit(card)
+        if self._notebook is None:
+            return
+        self._waiting.append(finding)
+        card = self._cards.discovery(finding, self._notebook)
+        if card is not None:
+            self._job.card.emit(card)
+        if len(self._waiting) >= BATCH:
+            self.hand_over()
+        else:
+            self._due()
+
+    def _due(self) -> None:
+        """Hand the findings waiting over once ``BATCH_S`` seconds have gone by since the last
+        hand-over (each time the worker tells the watch something)."""
+        if self._waiting and self._clock() - self._handed >= BATCH_S:
+            self.hand_over()
+
+    def hand_over(self) -> None:
+        """Hand the findings waiting to the window as one batch, in the order recorded (never
+        more than ``BATCH``: they are handed over as soon as that many wait): in the log and on
+        the console as the batch's lines, then the findings themselves with their game."""
+        notebook = self._notebook
+        if not self._waiting or notebook is None:
+            return
+        self._handed = self._clock()
+        batch, self._waiting = tuple(self._waiting), []
+        lines = batch_lines(batch)
+        for line in lines:
+            LOG.info("Recorded: %s", line)
+        self._job.consoles.emit(lines)
+        self._job.findings.emit(batch, notebook.game)
 
     def said(self, text: str) -> None:
         """The lab said what it is doing (the worker passes each text on): the log's line for
-        each minute gone by repeats the first line of the last one, so it is one line."""
+        each minute gone by repeats the first line of the last one, so it is one line. It is
+        written here too when a minute has gone by, so a calculation that plays no frames but
+        says its stages is seen in the log (T-712)."""
         lines = text.splitlines()
         self._said = lines[0] if len(lines) > 1 else text
+        now = self._clock()
+        if now - self._told >= PROGRESS_S:
+            self._tell(now)
+        self._due()
 
     def decide(self, text: str) -> None:
         """The lab says a deliberate choice: a decision card (show mode)."""
         LOG.info("Decided: %s", text)
         self._job.card.emit(self._cards.decision(text))
+        self._due()
 
     def thought(self, plan: Plan) -> None:
         """The lab thought ahead (a listener for ``watching_thoughts``): keep the newest plan,
@@ -138,6 +180,7 @@ class Watch:
             raise InvalidValueError(f"expected a Plan, got {plan!r}")
         self.thoughts += 1
         self._thought = Thought(plan, self.thoughts)
+        self._due()
 
     def run(self, moment: RunMoment) -> None:
         """A real frame of a counted run or its replay (a listener for ``watching_runs``): keep
@@ -148,6 +191,7 @@ class Watch:
         if moment.number == 0:
             self.send_last()
         self._strip = self._strips.see(moment, self._notebook)
+        self._due()
 
     def send_last(self) -> None:
         """Send the run strip not yet sent, if any (the worker does this when the job ends)."""
@@ -171,6 +215,7 @@ class Watch:
         now = self._clock()
         if now - self._told >= PROGRESS_S:
             self._tell(now)
+        self._due()
         if thinking:
             return  # the screen shows the real game, never a future the lab is imagining
         if now - self._last >= self._every:
@@ -260,8 +305,8 @@ class LabJob(QObject):
     frame = Signal(int, int, object)  # frames watched, the game's frame (-1 at the end), screen
     vision = Signal(object)  # a Vision, sent just before each screen update
     card = Signal(object)  # a discovery or decision Card
-    console = Signal(str)  # a finding the lab has just recorded, as a console line
-    finding = Signal(object, object)  # that Finding itself and its GameId, to be kept at once
+    consoles = Signal(object)  # a batch of findings recorded, as its console lines (a tuple)
+    findings = Signal(object, object)  # the batch's Findings (a tuple, in order) and its GameId
     rules = Signal(object)  # the challenge's checklist (RuleLines), sent after each lab step
     charts = Signal(object)  # the charts of what the lab has measured, sent after each step
     thinking = Signal(object)  # the newest Thought, sent with a screen update when there is one

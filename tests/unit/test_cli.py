@@ -229,3 +229,40 @@ def test_the_window_and_checks_set_logging_up(
             app_log.removeHandler(handler)
         assert main(args) == 0
         assert any(isinstance(h, cli._AppLogHandler) for h in app_log.handlers), args
+
+
+# --- T-712: the app's log cuts a message of unbounded length ---------------------------------
+
+
+def test_t6_the_app_log_cuts_a_long_message_and_leaves_one_at_the_limit(
+    app_log: logging.Logger, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    assert cli.LOG_LINE_MOST == 4000
+    cli.log_to_stderr()
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    lab = logging.getLogger("ai_goblin_gamer.lab")
+    lab.info("Recorded: %s", "x" * 9_990)  # 10,000 characters in all
+    lab.info("y" * 4_000)
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 2
+    head = "INFO ai_goblin_gamer.lab: "
+    long, at_limit = (line.split(head, 1)[1] for line in lines)
+    assert long == "Recorded: " + "x" * 3_990 + "... (6000 more characters)"
+    assert at_limit == "y" * 4_000  # at the limit: left alone
+    # The record itself is not changed: another handler still has the whole message.
+    assert [len(r.getMessage()) for r in caplog.records] == [10_000, 4_000]
+
+
+def test_t6_a_long_message_with_a_traceback_keeps_the_traceback_whole(
+    app_log: logging.Logger, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.log_to_stderr()
+    try:
+        raise ValueError("z" * 5_000)
+    except ValueError:
+        logging.getLogger("ai_goblin_gamer.lab").exception("failed: %s", "w" * 5_000)
+    err = capsys.readouterr().err
+    first, *rest = err.splitlines()
+    assert first.endswith("w" * (4_000 - len("failed: ")) + "... (1008 more characters)")
+    assert rest[0] == "Traceback (most recent call last):"
+    assert rest[-1] == "ValueError: " + "z" * 5_000

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -500,3 +501,113 @@ def test_only_a_finding_can_be_recalled() -> None:
         notebook.recall("a finding")  # type: ignore[arg-type]
     assert notebook.started_empty  # a refusal changes nothing
     assert len(notebook) == 0
+
+
+# --- T-712: a batch of findings, written in one transaction ----------------------------------
+
+
+def counted_transactions(store: GameStore, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Counts each ``transaction()`` opened on ``store`` from now on."""
+    opened: list[int] = []
+    real = store.transaction
+
+    @contextlib.contextmanager
+    def counting() -> Iterator[None]:
+        opened.append(1)
+        with real():
+            yield
+
+    monkeypatch.setattr(store, "transaction", counting)
+    return opened
+
+
+def test_t3_a_batch_is_written_in_one_transaction_and_the_rest_left(
+    store: GameStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = Notebook(GAME)
+    before.record(simple("old"))
+    before.save(store)
+    notebook = Notebook(GAME)
+    for subject in ("a", "b", "c"):
+        notebook.record(simple(subject))
+    notebook.record(simple("unsaved"))
+    notebook.record(simple("a", "goes down when hit"))  # the later finding about "a" stands
+    opened = counted_transactions(store, monkeypatch)
+    puts: list[str] = []
+    real_put = store.put
+
+    def put(kind: str, key: str, record: dict[str, Any]) -> None:
+        puts.append(key)
+        real_put(kind, key, record)
+
+    monkeypatch.setattr(store, "put", put)
+    notebook.save_findings(store, ["a", "b", "c", "a"])  # a subject twice is written once
+    assert opened == [1]  # one transaction for the whole batch
+    assert puts == ["a", "b", "c"]
+    loaded = Notebook.load(store)
+    assert {f.subject: f for f in loaded} == {
+        "old": simple("old"),
+        "a": simple("a", "goes down when hit"),
+        "b": simple("b"),
+        "c": simple("c"),
+    }
+    notebook.save_findings(store, [])  # nothing to write: nothing changes
+    assert len(Notebook.load(store)) == 4
+
+
+@pytest.mark.parametrize("unknown", ["missing", "", None, 3, ["a"]])
+def test_t3_an_unknown_subject_refuses_the_whole_batch_before_anything_is_written(
+    store: GameStore, monkeypatch: pytest.MonkeyPatch, unknown: object
+) -> None:
+    notebook = Notebook(GAME)
+    notebook.record(simple("a"))
+    notebook.record(simple("b"))
+    opened = counted_transactions(store, monkeypatch)
+    with pytest.raises(InvalidValueError, match="no finding about"):
+        notebook.save_findings(store, ["a", unknown, "b"])  # type: ignore[list-item]
+    assert opened == []  # refused before the file was touched
+    assert len(Notebook.load(store)) == 0
+
+
+def test_t3_a_store_that_fails_part_way_keeps_none_of_the_batch(
+    store: GameStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = Notebook(GAME)
+    kept.record(simple("old"))
+    kept.save(store)
+    notebook = Notebook(GAME)
+    for subject in ("a", "b", "c"):
+        notebook.record(simple(subject))
+    real_put = store.put
+    calls: list[str] = []
+
+    def failing(kind: str, key: str, record: dict[str, Any]) -> None:
+        calls.append(key)
+        if len(calls) == 3:
+            raise StorageError("can't write to the file: the disk is full")
+        real_put(kind, key, record)
+
+    monkeypatch.setattr(store, "put", failing)
+    with pytest.raises(StorageError, match="the disk is full"):
+        notebook.save_findings(store, ["a", "b", "c"])
+    assert calls == ["a", "b", "c"]  # a and b were written before c failed
+    assert {f.subject for f in Notebook.load(store)} == {"old"}  # and none of them is kept
+    monkeypatch.setattr(store, "put", real_put)
+    notebook.save_findings(store, ["a", "b", "c"])  # the store goes on working afterwards
+    assert {f.subject for f in Notebook.load(store)} == {"old", "a", "b", "c"}
+
+
+def test_t3_a_batch_isnt_written_to_another_games_file_or_anything_else(tmp_path: Path) -> None:
+    notebook = Notebook(GAME)
+    notebook.record(simple("a"))
+    with GameStore(tmp_path, OTHER) as theirs:
+        with pytest.raises(InvalidValueError, match="another game"):
+            notebook.save_findings(theirs, ["a"])
+        assert len(Notebook.load(theirs)) == 0
+    with pytest.raises(InvalidValueError, match="expected a GameStore"):
+        notebook.save_findings("the file", ["a"])  # type: ignore[arg-type]
+    with GameStore(tmp_path, GAME) as ours:
+        for subjects in ("a", 3, None):  # one subject on its own, or not a collection at all
+            with pytest.raises(InvalidValueError, match="collection of subjects"):
+                notebook.save_findings(ours, subjects)  # type: ignore[arg-type]
+        assert len(Notebook.load(ours)) == 0

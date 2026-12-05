@@ -5,7 +5,9 @@ scene cuts on screen, groups changes that happen together into occurrences, and 
 occurrences that look the same (the same values moving the same way) into kinds of event.
 A moment at which more than ``MOST_TOGETHER`` different values change is a big change: all
 big changes are one kind, "many values change at once", so neither the kinds nor what is
-written about them grow with how many values moved (T-711).
+written about them grow with how many values moved (T-711). Nor does an ordinary occurrence's
+evidence line: it names the first ``MOST_TOGETHER`` changes and counts the rest; its details
+keep them all (T-712).
 """
 
 from __future__ import annotations
@@ -100,16 +102,20 @@ class Occurrence:
 
     def evidence(self) -> Evidence:
         """What was seen at this occurrence: for a big change, the count and the first
-        ``MOST_TOGETHER`` changes only."""
+        ``MOST_TOGETHER`` changes only; otherwise every change, of which the line names the
+        first ``MOST_TOGETHER`` and counts the rest."""
         changes = self.changes[:MOST_TOGETHER] if self.big else self.changes
-        summary = (
-            f"{self.values} values changed at once"
-            if self.big
-            else ", ".join(
+        if self.big:
+            summary = f"{self.values} values changed at once"
+        else:
+            named = [
                 f"{c.subject} {c.before} to {c.after}" if c.subject != SCREEN else f"{SCREEN} cut"
-                for c in self.changes
-            )
-        )
+                for c in self.changes[:MOST_TOGETHER]
+            ]
+            more = len(self.changes) - MOST_TOGETHER
+            if more > 0:
+                named.append(f"and {more} more change{'' if more == 1 else 's'}")
+            summary = ", ".join(named)
         details: dict[str, object] = {
             "changes": [
                 {

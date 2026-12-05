@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -68,19 +69,21 @@ def windows() -> Iterator[list[MainWindow]]:
 
 
 class Taken:
-    """Every finding the window was handed while the lab worked, in order."""
+    """Every finding the window was handed while the lab worked, in order (in batches, T-712)."""
 
     def __init__(self, window: MainWindow) -> None:
         self.findings: list[Finding] = []
+        self.batches: list[tuple[Finding, ...]] = []
         view = window.lab_view
-        passed_on = view.on_finding
+        passed_on = view.on_findings
         assert passed_on is not None
 
-        def note(found: Finding, game: GameId) -> None:
-            self.findings.append(found)
+        def note(found: tuple[Finding, ...], game: GameId) -> None:
+            self.batches.append(found)
+            self.findings.extend(found)
             passed_on(found, game)
 
-        view.on_finding = note
+        view.on_findings = note
 
     def latest(self) -> dict[str, Finding]:
         return {f.subject: f for f in self.findings}
@@ -628,15 +631,18 @@ def test_a_result_about_another_game_is_shown_and_said_not_to_be_kept(
 
 
 def test_the_lab_view_passes_on_findings_only_and_only_when_asked(qapp: QApplication) -> None:
-    alone = LabView()  # nobody to tell: a finding is let go
-    alone._on_finding(A, GAME)
-    heard: list[tuple[Finding, GameId]] = []
-    view = LabView(on_finding=lambda found, game: heard.append((found, game)))
-    view._on_finding(A, GAME)
-    view._on_finding("a finding", GAME)  # anything else that reaches it is not passed on
-    view._on_finding(B, "a game")
-    view._on_finding(B, OTHER)
-    assert heard == [(A, GAME), (B, OTHER)]
+    alone = LabView()  # nobody to tell: a batch is let go
+    alone._on_findings((A,), GAME)
+    heard: list[tuple[tuple[Finding, ...], GameId]] = []
+    view = LabView(on_findings=lambda found, game: heard.append((found, game)))
+    view._on_findings((A, B), GAME)
+    view._on_findings(("a finding",), GAME)  # anything else that reaches it is not passed on
+    view._on_findings((A, "a finding"), GAME)  # nor a batch with anything else in it
+    view._on_findings(A, GAME)  # nor a finding on its own: findings come in batches
+    view._on_findings((), GAME)  # nor an empty batch
+    view._on_findings((B,), "a game")
+    view._on_findings((B,), OTHER)
+    assert heard == [((A, B), GAME), ((B,), OTHER)]
 
 
 # --- T-628e: starting again picks up from what was kept ---------------------------------------
@@ -717,3 +723,163 @@ def test_a_second_start_follows_the_way_into_play_kept_from_the_first(
     third, third_frames = started(qapp, again)
     assert "followed the way into play kept from before" in third
     assert third_frames == second_frames
+
+
+# --- T-712: a batch of findings is kept in one transaction ------------------------------------
+
+
+def frozen(window: MainWindow) -> None:
+    """The lab's clock stands still: what a job records goes to the window in one batch, at
+    its end (or in batches of ``BATCH``)."""
+    window.lab_view.worker.clock = lambda: 0.0
+
+
+def test_t10_a_batch_is_written_to_the_games_file_in_one_transaction(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: list[MainWindow],
+    tmp_path: Path,
+) -> None:
+    kept_before(tmp_path, OLD)
+    window = scripted(monkeypatch, windows, tmp_path, Script([A, B], "failed"))
+    frozen(window)
+    taken = Taken(window)
+    store = window.store
+    assert store is not None
+    opened: list[int] = []
+    real = store.transaction
+
+    @contextlib.contextmanager
+    def counting() -> Iterator[None]:
+        opened.append(1)
+        with real():
+            yield
+
+    monkeypatch.setattr(store, "transaction", counting)
+    run(qapp, window)
+    assert taken.batches == [(A, B)]  # one batch
+    assert opened == [1]  # written in one transaction (a failed job: no result to keep)
+    assert in_file(tmp_path, GAME) == {"a": A, "b": B, "old": OLD}
+    assert known(window.notebook) == {"a": A, "b": B, "old": OLD}
+
+
+def test_t3_a_batch_the_file_refuses_part_way_keeps_none_of_it_and_is_said_once(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: list[MainWindow],
+    tmp_path: Path,
+) -> None:
+    """T3 (AC 3): the second write of the batch fails: the first, written before it, isn't
+    kept either, the window still shows all three, and the bar says so once for the batch."""
+    kept_before(tmp_path, OLD)
+    c = finding("c", "c goes up", Confidence.HIGH, {})
+    window = scripted(monkeypatch, windows, tmp_path, Script([A, B, c], "failed"))
+    frozen(window)
+    store = window.store
+    assert store is not None
+    real_put = store.put
+    tried: list[str] = []
+
+    def failing(kind: str, key: str, record: dict[str, object]) -> None:
+        tried.append(key)
+        if len(tried) == 2:
+            raise StorageError("can't write to the file: the disk is full")
+        real_put(kind, key, record)
+
+    monkeypatch.setattr(store, "put", failing)
+    messages = said(window)
+    run(qapp, window)
+    assert tried == ["a", "b"]  # a was written, then b failed
+    assert in_file(tmp_path, GAME) == {"old": OLD}  # and none of the batch is kept
+    assert messages == [
+        "What the lab learned couldn't be kept: can't write to the file: the disk is full"
+    ]
+    assert known(window.notebook) == {"a": A, "b": B, "c": c, "old": OLD}
+
+
+def view_state(window: MainWindow) -> tuple[object, ...]:
+    """What the Notebook, Map and Challenges views show."""
+    builder = window.challenge_builder
+    finishes = tuple(
+        (builder.finish.itemText(i), builder.finish.model().index(i, 0).flags())
+        for i in range(builder.finish.count())
+    )
+    return (
+        window.notebook_view.rows(),
+        window.map_view.groups(),
+        finishes,
+        builder.challenge,
+        builder.form.isVisible(),
+    )
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_at_a_jobs_end_the_views_are_rebuilt_once_and_show_what_they_showed_before(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: list[MainWindow],
+    tmp_path: Path,
+    before: bool,
+) -> None:
+    """T-712's second plan change: a finished job's findings all came as it worked, so its
+    result changes nothing: the notebook is shown once at its end, not twice. Shown again by
+    hand, the views are the same."""
+    if before:
+        kept_before(tmp_path, OLD)
+    window = scripted(monkeypatch, windows, tmp_path, Script([A, B], cheat=cheat("newer")))
+    window.show()
+    shown: list[Notebook | None] = []
+    real = window.show_notebook
+
+    def counting(notebook: Notebook | None) -> None:
+        shown.append(notebook)
+        real(notebook)
+
+    monkeypatch.setattr(window, "show_notebook", counting)
+    run(qapp, window)
+    assert window.lab_view.result is not None  # finished, with a result
+    assert shown == [window.notebook]  # once
+    expected = {"a": A, "b": B, "old": OLD} if before else {"a": A, "b": B}
+    assert known(window.notebook) == expected
+    assert in_file(tmp_path, GAME) == expected
+    assert window.cheats == (cheat("newer"),)
+    state = view_state(window)
+    assert len(state[0]) == len(expected)  # type: ignore[arg-type]
+    real(window.notebook)  # shown again: nothing changes
+    assert view_state(window) == state
+
+
+def test_a_result_with_something_new_is_still_shown(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: list[MainWindow],
+    tmp_path: Path,
+) -> None:
+    """When the result holds what didn't come as the job worked (here a finding recorded in
+    the result's notebook with nobody watching), the views are rebuilt for it."""
+    late = finding("late", "seen at the end", Confidence.HIGH, {})
+
+    def demonstrate(
+        _adapter: Scroller, *, look: Callable[[Notebook], object], **_parts: object
+    ) -> Demonstration:
+        book = Notebook(GAME)
+        look(book)
+        book.record(A)
+        book.watch(None)  # nobody hears what is recorded from here on
+        book.record(late)
+        return Demonstration((DemoStep(1, TITLES[0], StepOutcome.DONE, ()),), book, None, None)
+
+    window = scripted(monkeypatch, windows, tmp_path, Script([]))
+    monkeypatch.setattr(lab_view, "demonstrate", demonstrate)
+    shown: list[Notebook | None] = []
+    real = window.show_notebook
+
+    def counting(notebook: Notebook | None) -> None:
+        shown.append(notebook)
+        real(notebook)
+
+    monkeypatch.setattr(window, "show_notebook", counting)
+    run(qapp, window)
+    assert len(shown) == 2  # as the job ended, and again for what its result added
+    assert known(window.notebook) == {"a": A, "late": late}
+    assert len(window.notebook_view.rows()) == 2

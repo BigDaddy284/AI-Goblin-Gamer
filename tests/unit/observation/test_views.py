@@ -8,6 +8,7 @@ is the same bytes seen again. Each part may change every frame. T1 to T4 and T11
 
 from __future__ import annotations
 
+import itertools
 import logging
 import random
 import time
@@ -28,7 +29,14 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
-from ai_goblin_gamer.observation.views import MIN_CHANGING, View, find_views
+from ai_goblin_gamer.observation.views import (
+    MIN_CHANGING,
+    MOST_UNWATCHED,
+    View,
+    Views,
+    find_views,
+    judge,
+)
 from ai_goblin_gamer.player import demonstration
 from ai_goblin_gamer.player.demonstration import (
     NOW_CONTROLS,
@@ -37,7 +45,7 @@ from ai_goblin_gamer.player.demonstration import (
     DemoSettings,
     demonstrate,
 )
-from ai_goblin_gamer.understanding import VIEWS, Notebook, learn_controls
+from ai_goblin_gamer.understanding import VIEWS, Notebook, learn_controls, views_finding
 
 GAME = GameId("TEST", "crc32", "07040000")
 Move = Callable[[bytearray, bool], None]
@@ -641,3 +649,272 @@ def test_t7_a_view_that_would_leave_nothing_is_not_left_out(
         demonstrate(game, settings=SMALL_DEMO, say=said.append, look=look)
     assert game.left_out == ()
     assert said[1].splitlines()[2] == f"   {demonstration.ALL_VIEWS}"
+
+
+# --- T-723: an area that holds changing bytes of its own is never left out as a view ----------
+#
+# Snapshots written here, at 8 moments, judged directly. Names are made up; no game's facts.
+# Copy (256 bytes): bytes 0 to 31 change at every moment (byte k by (k % 7 + 1) each moment),
+# the rest never change. Work (2,048 bytes): Copy's bytes, whole, at 0x0200 to 0x02FF at every
+# moment (a copy made every frame), and 400 bytes of its own that change: 432 changing bytes,
+# 32 of them inside Copy. Bus (65,536 bytes): Work at 0x0000, 0x0800, 0x1000 and 0x1800, bytes
+# that never change, and ``extra`` changing bytes of its own from 0x8000, three apart. Double
+# (131,072 bytes): Bus twice.
+
+T723_MOMENTS = 8
+COPY_AT = 0x0200
+WORK_OWN = [*range(0, COPY_AT, 2), *range(0x0300, 0x0800, 4)][:400]
+WORK_IN_BUS = (0x0000, 0x0800, 0x1000, 0x1800)
+COPY_IN_BUS = (0x0200, 0x0A00, 0x1200, 0x1A00)
+
+
+def moving(base: bytes, where: Sequence[int], moment: int) -> bytes:
+    """``base`` at ``moment``: byte number k of ``where`` gone up by (k % 7 + 1) a moment."""
+    data = bytearray(base)
+    for k, at in enumerate(where):
+        data[at] = (data[at] + moment * (k % 7 + 1)) % 256
+    return bytes(data)
+
+
+def world(
+    extra: int = 0, *, double: bool = False, copy: bool = True
+) -> tuple[list[MemoryRegion], dict[str, list[bytes]]]:
+    """The areas in the order Copy, Work, Bus (and Double), and each one's snapshots."""
+    rng = random.Random(723)
+    copy_base = bytes(rng.randrange(256) for _ in range(256))
+    work_base = bytes(rng.randrange(256) for _ in range(2048))
+    fill = bytes(rng.randrange(256) for _ in range(65536))
+    seen: dict[str, list[bytes]] = {"Copy": [], "Work": [], "Bus": [], "Double": []}
+    for moment in range(T723_MOMENTS):
+        small = moving(copy_base, range(32), moment)
+        work = bytearray(moving(work_base, WORK_OWN, moment))
+        if copy:
+            work[COPY_AT : COPY_AT + 256] = small
+        bus = bytearray(moving(fill, range(0x8000, 0x8000 + 3 * extra, 3), moment))
+        for at in WORK_IN_BUS:
+            bus[at : at + 2048] = work
+        seen["Copy"].append(small)
+        seen["Work"].append(bytes(work))
+        seen["Bus"].append(bytes(bus))
+        seen["Double"].append(bytes(bus) * 2)
+    sizes = {"Copy": 256, "Work": 2048, "Bus": 65536, "Double": 131072}
+    names = ["Copy", "Work", "Bus", *(["Double"] if double else [])]
+    return [MemoryRegion(n, sizes[n], True) for n in names], {n: seen[n] for n in names}
+
+
+KEPT_WORK = View("Work", (("Copy", (COPY_AT,)),), changed=432, covered=32)
+BUS_VIEW = View("Bus", (("Copy", COPY_IN_BUS), ("Work", WORK_IN_BUS)), changed=1728, covered=1728)
+
+
+def test_t1_t723_a_larger_area_holding_a_copy_and_bytes_of_its_own_is_kept() -> None:
+    """T1 (AC 1, AC 8): Work holds Copy whole at every moment and 400 changing bytes of its
+    own: neither is a view; Work is said kept with 400 of its own."""
+    regions, seen = world()
+    regions = regions[:2]  # Copy and Work only
+    found = judge(regions, {r.name: seen[r.name] for r in regions})
+    assert tuple(found) == ()
+    assert isinstance(found, Views)
+    assert found.kept == (KEPT_WORK,)
+    (kept,) = found.kept
+    assert (kept.changed, kept.covered, kept.unwatched) == (432, 32, 400)
+    assert views_finding(found).claim == (
+        "no memory area shows another's bytes; kept Work: it shows Copy but 400 changing bytes "
+        "of it are its own"
+    )
+
+
+def test_t2_t723_an_area_that_shows_the_kept_one_four_times_is_a_view() -> None:
+    """T2 (AC 2, AC 8): Bus shows Work four times and nothing changes in it but those: a view;
+    Copy's copies inside it are covered through Work's; Work is kept."""
+    found = judge(*world())
+    assert tuple(found) == (BUS_VIEW,)
+    assert found.kept == (KEPT_WORK,)
+    assert BUS_VIEW.unwatched == 0
+    assert views_finding(found).claim == (
+        "Bus shows Copy (4 times) and Work (4 times): left out, so each byte is watched once; "
+        "every byte of it that changed is in an area it shows; kept Work: it shows Copy but "
+        "400 changing bytes of it are its own"
+    )
+
+
+def test_t3_t723_sixty_four_bytes_of_its_own_still_a_view() -> None:
+    """T3 (AC 3, AC 8): with 64 changing bytes of its own Bus is still a view, unwatched 64."""
+    assert MOST_UNWATCHED == 64
+    found = judge(*world(64))
+    assert tuple(found) == (
+        View("Bus", (("Copy", COPY_IN_BUS), ("Work", WORK_IN_BUS)), changed=1792, covered=1728),
+    )
+    (view,) = found
+    assert view.unwatched == 64
+    assert found.kept == (KEPT_WORK,)
+    assert views_finding(found).claim == (
+        "Bus shows Copy (4 times) and Work (4 times): left out, so each byte is watched once; "
+        "64 changing bytes of it are in no other area and are no longer watched; kept Work: it "
+        "shows Copy but 400 changing bytes of it are its own"
+    )
+
+
+def test_t3_t723_sixty_five_bytes_of_its_own_kept_and_said() -> None:
+    """T3 (AC 3, AC 8): with 65 it is not a view: kept, and said."""
+    found = judge(*world(65))
+    assert tuple(found) == ()
+    assert found.kept == (
+        KEPT_WORK,
+        View("Bus", (("Copy", COPY_IN_BUS), ("Work", WORK_IN_BUS)), changed=1793, covered=1728),
+    )
+    assert found.kept[1].unwatched == 65
+    assert views_finding(found).claim == (
+        "no memory area shows another's bytes; kept Work: it shows Copy but 400 changing bytes "
+        "of it are its own; kept Bus: it shows Copy and Work but 65 changing bytes of it are "
+        "its own"
+    )
+
+
+def test_t4_t723_the_first_games_shape_is_a_view_as_before() -> None:
+    """T4 (AC 4, AC 8): the shape of the first game (T-716): Bus shows Work four times and
+    every changing byte of it is inside them, Work holding no copy of another area: Bus is a
+    view, the same View as by T-704's rule, and nothing is kept."""
+    regions, seen = world(copy=False)
+    regions = regions[1:]  # Work and Bus: Copy is not inside Work here
+    found = judge(regions, {r.name: seen[r.name] for r in regions})
+    assert tuple(found) == (View("Bus", (("Work", WORK_IN_BUS),), changed=1600, covered=1600),)
+    assert found.kept == ()
+    assert views_finding(found).claim == (
+        "Bus shows Work (4 times): left out, so each byte is watched once; every byte of it "
+        "that changed is in an area it shows"
+    )
+
+
+def test_t4_t723_the_first_games_shape_with_a_copy_area_beside_it() -> None:
+    """T4 (AC 4): the same with Copy listed but holding bytes that are in no other area: Bus
+    still shows only Work, with the same numbers."""
+    regions, seen = world(copy=False)
+    found = judge(regions, seen)
+    assert tuple(found) == (View("Bus", (("Work", WORK_IN_BUS),), changed=1600, covered=1600),)
+    assert found.kept == ()
+
+
+def test_t5_t723_an_area_that_never_changes_is_never_a_view() -> None:
+    """T5 (AC 5): Bus, Copy and Work at their first moment only, at every moment: nothing
+    changes, so nothing is a view and nothing is kept, though every copy is in place."""
+    regions, seen = world()
+    still = {name: [shots[0]] * T723_MOMENTS for name, shots in seen.items()}
+    found = judge(regions, still)
+    assert tuple(found) == ()
+    assert found.kept == ()
+
+
+def test_t5_t723_an_area_with_few_changing_bytes_that_shows_nothing_is_no_view() -> None:
+    """T5 (AC 5): an area changing in fewer than ``MOST_UNWATCHED`` bytes, showing nothing:
+    not a view, not kept (it shows nothing)."""
+    a = MemoryRegion("A", 64, True)
+    b = MemoryRegion("B", 128, True)
+    seen = {
+        "A": [moving(bytes(64), range(20), t) for t in range(4)],
+        "B": [moving(bytes(range(128)), range(10), t) for t in range(4)],
+    }
+    found = judge([a, b], seen)
+    assert tuple(found) == ()
+    assert found.kept == ()
+
+
+def test_t5_t723_a_chance_match_is_no_view() -> None:
+    """T5 (AC 5): Bus holds Work's bytes as they are at the first moment, but they don't
+    follow Work after it: no view, nothing kept for it."""
+    regions, seen = world()
+    regions = regions[1:]
+    stale = [seen["Bus"][0]] + [
+        moving(seen["Bus"][0], range(0x8000, 0x8000 + 3 * 16, 3), t) for t in range(1, 8)
+    ]
+    found = judge(regions, {"Work": seen["Work"], "Bus": stale})
+    assert tuple(found) == ()
+    assert found.kept == ()
+
+
+def test_t6_t723_the_same_result_whatever_order_the_areas_are_listed_in() -> None:
+    """T6 (AC 6): Copy, Work, Bus and Double in all 24 orders: every time Bus and Double are
+    views (Double shows Copy and Work, never the view Bus), smallest first, and Work is kept."""
+    regions, seen = world(double=True)
+    double = View(
+        "Double",
+        (
+            ("Copy", (*COPY_IN_BUS, *(0x10000 + o for o in COPY_IN_BUS))),
+            ("Work", (*WORK_IN_BUS, *(0x10000 + o for o in WORK_IN_BUS))),
+        ),
+        changed=3456,
+        covered=3456,
+    )
+    orders = list(itertools.permutations(regions))
+    assert len(orders) == 24
+    for order in orders:
+        found = judge(order, seen)
+        assert tuple(found) == (BUS_VIEW, double), [r.name for r in order]
+        assert found.kept == (KEPT_WORK,), [r.name for r in order]
+
+
+def test_t6_t723_areas_equal_in_size_keep_the_order_given() -> None:
+    """T6 (the rule): ties in size are decided in the order the emulator lists them."""
+    one = MemoryRegion("One", 32, True)
+    two = MemoryRegion("Two", 32, True)
+    big = MemoryRegion("Big", 40, True)
+    a = [moving(bytes(range(32)), range(20), t) for t in range(3)]
+    seen = {"One": a, "Two": a, "Big": [s + bytes(8) for s in a]}
+    assert judge([two, big, one], seen) == (
+        View("Big", (("Two", (0,)), ("One", (0,))), changed=20, covered=20),
+    )
+    assert judge([one, two, big], seen) == (
+        View("Big", (("One", (0,)), ("Two", (0,))), changed=20, covered=20),
+    )
+
+
+def test_t7_t723_find_views_gives_the_kept_areas_and_the_demonstration_says_them(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T7 (AC 1, AC 8): on a scripted emulator, Main holds Copy and 100 changing bytes of its
+    own: find_views gives no view and Main kept; the demonstration leaves nothing out and
+    its step 2 line, finding and log line say Main was kept."""
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
+    game = Shown(
+        {"Copy": ["copy"], "Main": ["head", "copy", "own"]},
+        {"copy": bytes(range(64)), "head": bytes(range(100, 108)), "own": bytes(100)},
+        {"copy": counting(1, 20), "own": counting(1, 100)},
+    )
+    found = find_views(connected(game))
+    assert tuple(found) == ()
+    assert found.kept == (View("Main", (("Copy", (8,)),), changed=120, covered=20),)
+    claim = (
+        "no memory area shows another's bytes; kept Main: it shows Copy but 100 changing bytes "
+        "of it are its own"
+    )
+    said: list[str] = []
+    books: list[Notebook] = []
+
+    def look(book: Notebook) -> None:
+        books.append(book)
+        if len(said) == 2:
+            raise EnoughError
+
+    with pytest.raises(EnoughError):
+        demonstrate(game, settings=SMALL_DEMO, say=said.append, look=look)
+    assert game.left_out == ()
+    assert said[1].splitlines()[2] == f"   {claim}"
+    finding = books[-1].get(VIEWS)
+    assert finding is not None
+    assert finding.claim == claim
+    logged = [r.getMessage() for r in caplog.records if VIEWS in r.getMessage().lower()]
+    assert logged == [f"Memory areas that show others: {claim}"]
+
+
+def test_t723_views_compare_as_their_views_and_are_checked() -> None:
+    found = Views([BUS_VIEW], [KEPT_WORK])
+    assert found.kept == (KEPT_WORK,)
+    assert tuple(found) == (BUS_VIEW,)
+    assert repr(found) == f"Views(({BUS_VIEW!r},), kept=({KEPT_WORK!r},))"
+    assert Views().kept == ()
+    with pytest.raises(InvalidValueError):
+        Views(["view"])  # type: ignore[list-item]
+    with pytest.raises(InvalidValueError):
+        Views([], ["kept"])  # type: ignore[list-item]
+    with pytest.raises(InvalidValueError):  # 64 of its own: a view, never kept
+        Views([], [View("Bus", (("Work", (0,)),), changed=64, covered=0)])
+    assert found == (BUS_VIEW,)  # compares as the tuple of its views

@@ -1,21 +1,28 @@
-"""Memory areas that only show the bytes of another area (T-704, decision A-030).
+"""Memory areas that only show the bytes of another area (T-704, decision A-030; T-723).
 
 An emulator may offer the same memory more than once: one area that is the game's own memory,
 and a larger one (a whole address space, say) that shows those bytes again, once or several
 times over. Watching both makes the lab do its work twice and name the same value twice.
 Which areas are such views is never assumed: it is found by reading them.
 
-The rule: area B is a view when it is larger than some other area A and, at every one of the
-moments sampled, A's bytes appear whole inside B at one same offset, A having changed between
-those moments in at least ``MIN_CHANGING`` of its bytes (an area that never changes proves
-nothing, and neither does a chance match). The bytes of B that changed but lie outside every
-area it shows are counted, so what leaving B out costs is said, never hidden.
+The rule: area A is shown in a larger area B when, at every one of the moments sampled, A's
+bytes appear whole inside B at one same offset, A having changed between those moments in at
+least ``MIN_CHANGING`` of its bytes (an area that never changes proves nothing, and neither
+does a chance match). The areas are decided smallest first. B is a view only when the areas
+already decided not to be views, smaller than B, that are shown in it cover all but at most
+``MOST_UNWATCHED`` of B's changing bytes: a view shows nothing of its own. An area that is
+shown in a larger one may be a copy of part of it, made by the game or the console every frame
+(T-723): then the larger area is the game's own memory, not a view, and it is kept. An area
+that changes in no byte at all is never a view. A view is never shown in a larger area: the
+areas it shows are. The bytes of a view that changed but lie outside every area it shows are
+counted, so what leaving it out costs is said, never hidden; an area kept for bytes of its own
+is said too, with how many.
 """
 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -24,6 +31,7 @@ from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError, MemoryRegion
 
 MIN_CHANGING = 16  # bytes of A that must change between the moments for A to prove anything
+MOST_UNWATCHED = 64  # changing bytes of B in no area it shows, at most, for B to be a view
 DEFAULT_MOMENTS = 8
 DEFAULT_FRAMES = 10
 
@@ -41,7 +49,8 @@ class View:
     ``shows``: each area A it shows, with every offset in B at which A's bytes appeared at all
     the moments. ``changed``: bytes of B that differed between any two moments. ``covered``: how
     many of those lie inside some shown A, so ``changed - covered`` is what is no longer
-    watched once B is left out.
+    watched once B is left out. An area kept for bytes of its own (``Views.kept``) is said the
+    same way: there ``changed - covered`` are its own.
     """
 
     region: str
@@ -81,9 +90,34 @@ class View:
         return self.changed - self.covered
 
 
+class Views(tuple[View, ...]):
+    """The views found (each a ``View``), smallest area first, ties in the emulator's order.
+
+    ``kept``: the areas found to show other areas but kept, because more than
+    ``MOST_UNWATCHED`` changing bytes of them are their own (their ``unwatched``), in the same
+    order. It compares as the tuple of views alone.
+    """
+
+    kept: tuple[View, ...]
+
+    def __new__(cls, views: Iterable[View] = (), kept: Iterable[View] = ()) -> Views:
+        made = super().__new__(cls, tuple(views))
+        made.kept = tuple(kept)
+        if not all(isinstance(v, View) for v in (*made, *made.kept)):
+            raise InvalidValueError("views and kept areas must be Views")
+        if any(k.unwatched <= MOST_UNWATCHED for k in made.kept):
+            raise InvalidValueError(
+                f"an area is kept only for more than {MOST_UNWATCHED} changing bytes of its own"
+            )
+        return made
+
+    def __repr__(self) -> str:
+        return f"Views({tuple(self)!r}, kept={self.kept!r})"
+
+
 def find_views(
     adapter: EmulatorAdapter, *, moments: int = DEFAULT_MOMENTS, frames: int = DEFAULT_FRAMES
-) -> tuple[View, ...]:
+) -> Views:
     """The memory areas that show other areas' bytes, found by reading every area.
 
     From the current moment, every area is read whole at ``moments`` moments, ``frames``
@@ -91,7 +125,7 @@ def find_views(
     in order, round and round; none if there are none), so that memory changes. The game is
     then put back where it was, with nothing held, also when the emulator fails part-way (the
     error reaches the caller). Nothing is written. An area that can't be read is neither shown
-    nor a view. Views come in the order the emulator lists its areas.
+    nor a view. The rule is ``judge``'s.
     """
     if not isinstance(adapter, EmulatorAdapter):
         raise InvalidValueError(f"expected an EmulatorAdapter, got {adapter!r}")
@@ -161,36 +195,49 @@ def _offsets(big: Sequence[bytes], small: Sequence[bytes]) -> tuple[int, ...]:
     )
 
 
-def judge(regions: Sequence[MemoryRegion], seen: Mapping[str, Sequence[bytes]]) -> tuple[View, ...]:
-    """The views among ``regions``, from each one's bytes at the same moments (``seen``)."""
-    changed = {r.name: _changed(seen[r.name]) for r in regions}
-    proving = [r for r in regions if int(changed[r.name].sum()) >= MIN_CHANGING]
-    shows: dict[str, list[tuple[MemoryRegion, tuple[int, ...]]]] = {}
-    for big in regions:
-        for small in proving:
-            if big.size <= small.size:
-                continue
-            offsets = _offsets(seen[big.name], seen[small.name])
-            if offsets:
-                shows.setdefault(big.name, []).append((small, offsets))
-    views = []
-    for big in regions:
-        shown = [
-            (small, offs) for small, offs in shows.get(big.name, ()) if small.name not in shows
-        ]
+def judge(regions: Sequence[MemoryRegion], seen: Mapping[str, Sequence[bytes]]) -> Views:
+    """The views among ``regions``, from each one's bytes at the same moments (``seen``).
+
+    The areas are decided in order of size, smallest first (ties: the order given). An area B
+    is a view when the areas already decided not to be views, smaller than B, that are shown
+    in it (each changing in at least ``MIN_CHANGING`` bytes and appearing whole in B at one
+    offset at every moment) cover all but at most ``MOST_UNWATCHED`` of B's changing bytes.
+    Otherwise B is kept, and may be shown in larger areas: a smaller area shown in B may be a
+    copy of part of B, made by the game or the console every frame, and then B is the game's
+    own memory, not a view (T-723). An area that changes in no byte is never a view. The
+    views, and the areas kept though they show others (``Views.kept``), come smallest first.
+    """
+    order = sorted(regions, key=lambda r: r.size)  # stable: ties keep the order given
+    changed = {r.name: _changed(seen[r.name]) for r in order}
+    kept: list[MemoryRegion] = []  # decided not to be views, smallest first
+    views: list[View] = []
+    showing: list[View] = []
+    for big in order:
+        moved = changed[big.name]
+        shown = []
+        if moved.any():
+            for small in kept:
+                if small.size >= big.size or int(changed[small.name].sum()) < MIN_CHANGING:
+                    continue
+                offsets = _offsets(seen[big.name], seen[small.name])
+                if offsets:
+                    shown.append((small, offsets))
         if not shown:
+            kept.append(big)
             continue
         inside = np.zeros(big.size, dtype=bool)
         for small, offs in shown:
             for o in offs:
                 inside[o : o + small.size] = True
-        moved = changed[big.name]
-        views.append(
-            View(
-                big.name,
-                tuple((small.name, offs) for small, offs in shown),
-                int(moved.sum()),
-                int((moved & inside).sum()),
-            )
+        view = View(
+            big.name,
+            tuple((small.name, offs) for small, offs in shown),
+            int(moved.sum()),
+            int((moved & inside).sum()),
         )
-    return tuple(views)
+        if view.unwatched <= MOST_UNWATCHED:
+            views.append(view)
+        else:
+            kept.append(big)
+            showing.append(view)
+    return Views(views, showing)

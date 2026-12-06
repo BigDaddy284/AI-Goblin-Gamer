@@ -26,6 +26,8 @@ from ai_goblin_gamer.cheats import (
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.views import find_views
 from ai_goblin_gamer.player.exploring import explore_inputs
+from ai_goblin_gamer.player.learning import Practice, practise
+from ai_goblin_gamer.player.network import Network
 from ai_goblin_gamer.player.player import AttemptSettings, attempt
 from ai_goblin_gamer.player.reaching import (
     PROGRESS,
@@ -34,8 +36,10 @@ from ai_goblin_gamer.player.reaching import (
     recheck_further,
 )
 from ai_goblin_gamer.player.showing import replay_with_cheat
+from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
+    GAME_SCORE,
     PLAY_START,
     Confidence,
     ControlEffect,
@@ -87,15 +91,27 @@ class DemoStep:
 class DemoSettings:
     explore_frames: int = 900  # each of the two steered mapping plays
     limit_frames: int = 120
-    reach_frames: int = 4500  # with infinite lives, then again without cheats
+    reach_frames: int = 4500  # each stretch with infinite lives, then again without cheats
     attempt_frames: int = 3000  # the most frames one counted attempt may play
     tries: int = 3
+    practise_frames: int = 72_000  # the network's practice without cheats before scouting
+    reach_most: int = 54_000  # the most frames played with infinite lives (T-733)
 
     def __post_init__(self) -> None:
-        for name in ("explore_frames", "limit_frames", "reach_frames", "attempt_frames", "tries"):
+        for name in (
+            "explore_frames",
+            "limit_frames",
+            "reach_frames",
+            "attempt_frames",
+            "tries",
+            "practise_frames",
+            "reach_most",
+        ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise InvalidValueError(f"{name} must be a whole number of at least 1")
+        if self.reach_most < self.reach_frames:
+            raise InvalidValueError("reach_most must be at least reach_frames")
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +158,7 @@ NOW_NAMING = _doing(2, "naming lives, health, position and progress")
 NOW_LIMITS = _doing(2, "testing limits with cheats")
 NOW_RUNNING_OUT = _doing(2, "measuring what running out costs")
 NOW_ESCAPES = _doing(2, "measuring what gets out of a hit")
+NOW_PRACTISING = _doing(3, "practising with the network")
 NOW_SCOUTING = _doing(3, "scouting further with a cheat")
 NOW_RECHECKING = _doing(3, "checking again without cheats")
 NOW_CHEATS_OFF = _doing(4, "turning every cheat off and checking")
@@ -216,6 +233,8 @@ class _Run:
         self.cheat: Cheat | None = None
         self.run: CountedRun | None = None
         self.cheated: CountedRun | None = None
+        self.store: GameStore | None = None  # where the network is kept, if anywhere
+        self.network: Network | None = None  # the network trained in step 3 (T-734)
 
     def add(self, outcome: StepOutcome, *lines: str) -> bool:
         step = DemoStep(len(self.steps) + 1, TITLES[len(self.steps)], outcome, tuple(lines))
@@ -239,6 +258,7 @@ def demonstrate(
     decide: Callable[[str], object] | None = None,
     known: Notebook | None = None,
     now: Callable[[str], None] | None = None,
+    store: GameStore | None = None,
 ) -> Demonstration:
     """Run DESIGN.md §10 steps 1 to 7 in order on the connected game, saying each step.
 
@@ -246,7 +266,8 @@ def demonstrate(
     ``decide`` each deliberate choice just before it is carried out. ``known`` is what is kept
     for the game from earlier sessions: the way into play it records is followed and checked
     in place of a new search (only read here, never changed). ``now`` is told, in one line,
-    what the lab is doing right now, just before it starts (T-702).
+    what the lab is doing right now, just before it starts (T-702). ``store``, when given,
+    keeps the network the lab trains for the game, and gives it back next time (T-734).
     """
     plan = DemoSettings() if settings is None else settings
     if not isinstance(plan, DemoSettings):
@@ -261,8 +282,11 @@ def demonstrate(
             raise InvalidValueError(f"{name} must be a function that takes {takes}")
     if known is not None and not isinstance(known, Notebook):
         raise InvalidValueError(f"known must be a Notebook or None, got {known!r}")
+    if store is not None and not isinstance(store, GameStore):
+        raise InvalidValueError(f"store must be a GameStore or None, got {store!r}")
     quiet = lambda _: None  # noqa: E731
     state = _Run(adapter, plan, say or quiet, look or quiet, decide or quiet, known, now)
+    state.store = store
     try:
         for step in (_connect, _map, _reach, _cheats_off, _challenge, _verdicts, _replay):
             done = len(state.steps)
@@ -469,6 +493,7 @@ def _map(state: _Run) -> bool:
         _role_line(book, Role.HEALTH.subject, "health"),
         _role_line(book, Role.POSITION.subject, "position"),
         _role_line(book, END_OF_LEVEL, "progress"),
+        _role_line(book, GAME_SCORE, "game score"),
         *escapes.lines(),
     ]
     lives = book.get(Role.LIVES.subject)
@@ -494,11 +519,36 @@ def _reach(state: _Run) -> bool:
     adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
     assert book is not None
     assert engine is not None
+    assert state.start is not None
+    state.now(NOW_PRACTISING)
+    practice = practise(
+        adapter,
+        engine,
+        book,
+        start=state.start,
+        frames=plan.practise_frames,
+        store=state.store,
+        progress=lambda text: state.now(f"{NOW_PRACTISING}: {text}"),
+    )
+    state.network = practice.network
+    lines = [practised_line(practice)]
     state.decide(SCOUT_WITH_CHEATS)
     state.now(NOW_SCOUTING)
-    reach = reach_further(adapter, engine, book, frames=plan.reach_frames)
+    reach = reach_further(
+        adapter,
+        engine,
+        book,
+        frames=plan.reach_frames,
+        most=plan.reach_most,
+        progress=lambda text: state.now(f"{NOW_SCOUTING}: {text}"),
+        network=state.network,
+        start=state.start,
+        store=state.store,
+    )
+    if reach.practice is not None:
+        state.network = reach.practice.network
     state.cheat = reach.cheat  # made and tested, whether or not it reached anywhere new
-    lines = [f"{reach.outcome.value}"]
+    lines.append(reach.line)
     if reach.cheat is not None:
         lines.append(f"cheat: {reach.cheat.description} ({reach.cheat.status.value})")
     for value, (was, now) in sorted(reach.new.items()):
@@ -513,6 +563,16 @@ def _reach(state: _Run) -> bool:
     lines.append("what that showed, checked again with a long play and no cheats:")
     lines.append(_role_line(book, END_OF_LEVEL, "progress"))
     return state.add(StepOutcome.DONE, *lines)
+
+
+def practised_line(practice: Practice) -> str:
+    """Step 3's line on the network's practice without cheats (T-734)."""
+    count = len(practice.attempts)
+    first, last = practice.first_average or 0.0, practice.last_average or 0.0
+    return (
+        f"practised {count} attempt{'s' * (count != 1)}: attempt score from {first:.2f} "
+        f"to {last:.2f}"
+    )
 
 
 def _found_line(book: Notebook, subject: str) -> str:
@@ -556,6 +616,7 @@ def _challenge(state: _Run) -> bool:
         CHALLENGE,
         start=state.start,
         settings=AttemptSettings(tries=plan.tries, max_frames=plan.attempt_frames),
+        policy=state.network,
     )
     state.run = report.proven or (report.runs[-1] if report.runs else None)
     passed = report.proven is not None

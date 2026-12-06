@@ -40,7 +40,13 @@ pytestmark = pytest.mark.gui
 
 LONG = 240.0  # a whole demonstration on the practice game takes some seconds
 SHORT = DemoSettings(
-    explore_frames=60, limit_frames=20, reach_frames=60, attempt_frames=60, tries=1
+    explore_frames=60,
+    limit_frames=20,
+    reach_frames=60,
+    attempt_frames=60,
+    tries=1,
+    practise_frames=200,  # T-734: the network's practice, kept short here
+    reach_most=60,  # T-734 (T-733): one stretch with infinite lives, as before
 )
 OTHER = GameId("TEST", "crc32", "00000512")
 

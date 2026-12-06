@@ -51,6 +51,7 @@ from ai_goblin_gamer.understanding.relationships import (
     relationship_search,
 )
 from ai_goblin_gamer.understanding.roles import name_values, record_roles
+from ai_goblin_gamer.understanding.scoring import GAME_SCORE, find_game_score, named_values
 
 LOG = logging.getLogger(__name__)
 MOST_EVENT_FINDINGS = 200  # the kinds of event seen most often are recorded, at most this many
@@ -330,6 +331,16 @@ def _session(
     tell("naming lives, health and position")
     roles = tuple(f.marked_with_cheats() if cheats else f for f in name_values(notebook))
     recorded += [s for s in record_roles(notebook, roles) if s not in recorded]
+    score = find_game_score([p.recording for p in plays], candidates, named=named_values(notebook))
+    held = notebook.get(GAME_SCORE)
+    if not (
+        score.confidence is Confidence.UNKNOWN
+        and held is not None
+        and held.confidence > Confidence.UNKNOWN
+    ):  # what was seen is never replaced by "not found this time"
+        notebook.record(score.marked_with_cheats() if cheats else score)
+        if GAME_SCORE not in recorded:
+            recorded.append(GAME_SCORE)
     return dataclasses.replace(report, recorded=tuple(recorded))
 
 

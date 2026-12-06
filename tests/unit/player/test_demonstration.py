@@ -52,12 +52,14 @@ from ai_goblin_gamer.player.demonstration import (
     StepOutcome,
     demonstrate,
 )
+from ai_goblin_gamer.player.learning import PRACTICE, PRACTICE_WITH_CHEATS
 from ai_goblin_gamer.player.player import AttemptSettings, attempt
 from ai_goblin_gamer.player.reaching import ReachOutcome, reach_further
 from ai_goblin_gamer.understanding import (
     END_OF_GAME,
     END_OF_LEVEL,
     ESCAPES,
+    GAME_SCORE,
     PLAY_START,
     SETTING,
     STOP_BUTTONS,
@@ -83,7 +85,13 @@ from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "512e0000")
 SMALL = DemoSettings(
-    explore_frames=60, limit_frames=20, reach_frames=60, attempt_frames=60, tries=1
+    explore_frames=60,
+    limit_frames=20,
+    reach_frames=60,
+    attempt_frames=60,
+    tries=1,
+    practise_frames=200,  # T-734: the network's practice, kept short here
+    reach_most=60,  # T-734 (T-733): one stretch with infinite lives, as before
 )
 
 
@@ -596,7 +604,13 @@ def test_step_2_imagines_at_most_a_quarter_of_the_frames_it_did(seed: int) -> No
 # Small enough to be quick, big enough for every step to be done on the practice game (seed 13).
 # 605 frames of exploring: told at every 30th frame and at the last, which is not a 30th.
 WHOLE = DemoSettings(
-    explore_frames=605, limit_frames=20, reach_frames=1500, attempt_frames=1500, tries=1
+    explore_frames=605,
+    limit_frames=20,
+    reach_frames=1500,
+    attempt_frames=1500,
+    tries=1,
+    practise_frames=20_000,  # T-734: the network's practice before step 3 scouts
+    reach_most=6_000,  # T-734 (T-733): up to four stretches with infinite lives
 )
 
 
@@ -690,6 +704,34 @@ def running_out(subjects: Sequence[str]) -> list[str]:
     return [head, *(f"{head}: value {k} of {count}: {s}" for k, s in enumerate(subjects, 1))]
 
 
+# T-734: what step 3's practice and its scouting say on the practice game (seed 13, WHOLE).
+PRACTISING = [
+    "step 3 of 7: practising with the network",
+    *(
+        f"step 3 of 7: practising with the network: {text}"
+        for text in (
+            "practice: starting a new network (no network is kept for this game yet)",
+            "practice attempt 1: attempt score 1.53 (best 1.53, last 10 average 1.53)",
+            "practice attempt 2: attempt score 1.00 (best 1.53, last 10 average 1.27)",
+            "practice attempt 3: attempt score 11.33 (best 11.33, last 10 average 4.62)",
+            "practice attempt 4: attempt score -4.00 (best 11.33, last 10 average 2.46)",
+            "practice attempt 5: attempt score 1.01 (best 11.33, last 10 average 2.17)",
+            "practice attempt 6: attempt score 2.00 (best 11.33, last 10 average 2.14)",
+            "practice attempt 7: attempt score -4.00 (best 11.33, last 10 average 1.27)",
+            "practice attempt 8: attempt score 12.00 (best 12.00, last 10 average 2.61)",
+        )
+    ),
+]
+SCOUTING = [
+    f"step 3 of 7: scouting further with a cheat: {text}"
+    for text in (
+        "frame 1500 of up to 6000, no level end seen yet",
+        "frame 3000 of up to 6000, no level end seen yet",
+        "practice attempt 1: attempt score 19.86 (best 19.86, last 10 average 19.86)",
+    )
+]
+
+
 EVERY_NOW = [
     "step 1 of 7: connecting to the emulator",
     "step 2 of 7: finding the way into play",
@@ -702,7 +744,12 @@ EVERY_NOW = [
     *checking(LIMIT_CHECKS),  # T-719
     *running_out(RUN_OUTS),  # T-719
     "step 2 of 7: measuring what gets out of a hit",
+    # Updated on purpose by T-734: step 3 now practises with the network first (12 texts), and
+    # its scouting tells each stretch and each practice attempt (3 texts). Measured: the practice
+    # game, seed 13, WHOLE. Old: "scouting further with a cheat" came straight after the hit.
+    *PRACTISING,
     "step 3 of 7: scouting further with a cheat",
+    *SCOUTING,
     "step 3 of 7: checking again without cheats",
     "step 4 of 7: turning every cheat off and checking",
     "step 5 of 7: playing the challenge",
@@ -716,7 +763,7 @@ def test_every_now_text_of_a_whole_demonstration() -> None:
     texts: list[str] = []
     result = demonstrate(PracticeAdapter(13), settings=WHOLE, now=texts.append)
     assert result.complete, result.report()
-    assert texts == EVERY_NOW
+    assert scores_hidden(texts) == scores_hidden(EVERY_NOW)
     assert all("\n" not in text for text in texts)  # each one line
 
 
@@ -795,7 +842,7 @@ def test_each_text_is_said_just_before_its_work_and_before_its_step_is_said(
     )
     assert result.complete, result.report()
     nows = [e.removeprefix("now: ") for e in heard if e.startswith("now: ")]
-    assert nows == EVERY_NOW
+    assert scores_hidden(nows) == scores_hidden(EVERY_NOW)
     says = [i for i, e in enumerate(heard) if e.startswith("say: ")]
     assert [heard[i] for i in says] == [f"say: {n}" for n in range(1, 8)]
     # Every text of step N comes after step N - 1 was said and before step N is: so each
@@ -975,7 +1022,7 @@ def test_saying_what_it_is_doing_costs_nothing() -> None:
     plain = demonstrate(quiet, settings=WHOLE)
     texts: list[str] = []
     said = demonstrate(told, settings=WHOLE, now=texts.append)
-    assert texts == EVERY_NOW
+    assert scores_hidden(texts) == scores_hidden(EVERY_NOW)
     assert said.complete
     assert [s.outcome for s in said.steps] == [s.outcome for s in plain.steps]
     assert told.requests == quiet.requests
@@ -1190,6 +1237,33 @@ NO_STOPS_LINE = "   buttons that stop the game: no button stops the game"
 ADDED_PLAYED = VIEWS_PLAYED + STOPS_PLAYED  # T-704's and T-731's
 ADDED_REQUESTS = Counter(VIEWS_REQUESTS) + Counter(STOPS_REQUESTS)
 
+# Updated on purpose by T-734: step 3 changes what it plays and asks for, and nothing else does.
+# Measured on its branch and on main (b4a472e) in the same Python 3.13 run, step by step (the
+# frames and requests between one step's first ``now`` text and the next's): steps 1 and 2 are
+# the same, and with SMALL (the practice game, seeds 99 and 13) step 3 played 1,752 frames on
+# main (the explorer's 60 with infinite lives, and the futures it imagined) and plays 500 here
+# (200 of practice, 60 with infinite lives, and the cheat's test). So the frames are main's
+# 17,746 + 670 - 1,252, and the requests main's with the changes below.
+T734_PLAYED = 500 - 1752
+T734_REQUESTS = {
+    "advance_frames": 350 - 1752,
+    "current_frame": 1174 - 5575,
+    "game_id": 9 - 191,
+    "load_state": 10 - 192,
+    "read_memory": 374 - 1942,
+    "release_state": 3 - 61,
+    "save_state": 3 - 61,
+    "screen": 17 - 16,
+    "set_buttons": 356 - 1755,
+    "write_memory": 197 - 183,
+}
+
+
+def with_t734(requests: Mapping[str, int]) -> dict[str, int]:
+    """``requests`` with T-734's changes to step 3 (SMALL) made."""
+    names = set(requests) | set(T734_REQUESTS)
+    return {k: requests.get(k, 0) + T734_REQUESTS.get(k, 0) for k in sorted(names)}
+
 
 # T-724: the "how play starts" claim says where a held button raises a value another lowers.
 PLAY_SIGN = re.compile(r"; there a held button raises a value another lowers \([^()]*\)$")
@@ -1211,14 +1285,27 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
     that compare them check the sign itself (``t724_sign``).
 
     Updated on purpose by T-731 (Part B) in the same way: step 2's line on the buttons that
-    stop the game (checked to say none does) and its finding are left out too."""
+    stop the game (checked to say none does) and its finding are left out too.
+
+    Updated on purpose by T-734 in the same way: step 2's game score line, step 3's practice
+    line and the three findings T-734 adds (the game score and the two practices) are left out,
+    and step 3's "no level end seen in N frames, even with infinite lives" is read as main's
+    "no level end seen, even with infinite lives"; ``t734_lines`` gives what was left out, and
+    the tests that compare with main's digests check it."""
     assert demo.notebook is not None
     texts = [s.text() for s in demo.steps]
     lines = texts[1].split("\n")
     assert lines[2] == NO_VIEWS_LINE  # after the way-in line
     assert lines[4] == NO_STOPS_LINE  # after the buttons held together
-    texts[1] = "\n".join(lines[:2] + lines[3:4] + lines[5:])
-    left_out = (VIEWS, STOP_BUTTONS)
+    texts[1] = "\n".join(
+        line for line in lines[:2] + lines[3:4] + lines[5:] if not line.startswith(SCORE_LINE)
+    )
+    texts[2] = "\n".join(
+        NO_END_IN.sub(NO_END_ON_MAIN, line)
+        for line in texts[2].split("\n")
+        if not line.startswith(PRACTISED_LINE)
+    )
+    left_out = (VIEWS, STOP_BUTTONS, GAME_SCORE, PRACTICE, PRACTICE_WITH_CHEATS)
     findings = [
         f"{f.subject}\t{before_t724(f)}" for f in demo.notebook if f.subject not in left_out
     ]
@@ -1226,6 +1313,62 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
 
 
 RIGHT_UP_LEFT_DOWN = "; there a held button raises a value another lowers (Right up, Left down)"
+
+# T-734: what it adds to the step texts, left out by ``without_views`` and checked by itself.
+SCORE_LINE = "   game score: "
+PRACTISED_LINE = "   practised "
+NO_END_IN = re.compile(r"^   no level end seen in \d+ frames, even with infinite lives$")
+NO_END_ON_MAIN = "   no level end seen, even with infinite lives"
+# Tests that train pin outcomes, never exact scores (T-734's plan): a practice text's scores are
+# compared as their form only.
+SCORE = re.compile(r"-?\d+\.\d\d")
+
+
+def scores_hidden(texts: Iterable[str]) -> list[str]:
+    """The texts with every score of a practice text written as "S" (T-734)."""
+    return [SCORE.sub("S", t) if "attempt score" in t else t for t in texts]
+
+
+def t734_lines(demo: Demonstration) -> tuple[str, str | None, str, list[str]]:
+    """What T-734 adds (``without_views`` leaves it out): step 2's game score line, step 3's
+    practice line (scores hidden; None where step 3 was skipped) and the line after it, and the
+    subjects of its findings."""
+    assert demo.notebook is not None
+    (score,) = [x for x in demo.steps[1].text().split("\n") if x.startswith(SCORE_LINE)]
+    step_3 = demo.steps[2].text().split("\n")
+    practised = [x for x in step_3 if x.startswith(PRACTISED_LINE)]
+    if demo.steps[2].outcome is StepOutcome.SKIPPED:
+        assert practised == []
+        return score, None, step_3[1], [s for s in T734_ALL if demo.notebook.get(s)]
+    assert practised == step_3[1:2]  # once, the first line of the step
+    found = [s for s in T734_ALL if demo.notebook.get(s)]
+    return score, scores_hidden(practised)[0], step_3[2], found
+
+
+T734_ALL = [GAME_SCORE, PRACTICE, PRACTICE_WITH_CHEATS]
+T734_NONE_FOUND = "   game score: not found yet: none did [unknown, 1 piece of evidence]"
+T734_SMALL = (  # the practice game, seeds 99 and 13, with SMALL
+    T734_NONE_FOUND,
+    "   practised 1 attempt: attempt score from S to S",
+    "   no level end seen in 60 frames, even with infinite lives",
+    T734_ALL,
+)
+T734_ADDED = {
+    "practice game, seed 99": T734_SMALL,
+    "practice game, seed 13, every step": (
+        "   game score: RAM 0x01D5: never went down, and went up 12 times with no scene change: "
+        "it looks like the game's own score [high, 12 pieces of evidence]",
+        "   practised 8 attempts: attempt score from S to S",
+        "   reached a part of the game not reached before",
+        T734_ALL,
+    ),
+    "scripted side-scroller": (  # step 2 not done: step 3 skipped, as on main
+        T734_NONE_FOUND,
+        None,
+        "   step 2 wasn't done",
+        [GAME_SCORE],
+    ),
+}
 
 
 def t724_sign(demo: Demonstration) -> str:
@@ -1253,13 +1396,14 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
     assert demo.notebook is not None
     texts, findings = without_views(demo)
     assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
+    assert t734_lines(demo) == T734_SMALL  # T-734: what it adds, said and recorded
     assert [s.number for s in demo.steps] == list(range(1, 8))
     assert digest(texts) == MAIN_STEPS
     assert len(findings) == MAIN_FINDING_COUNT
     assert digest(findings) == MAIN_FINDINGS
     assert not any(BY_REGION.strip() in f for f in findings)  # a log line, never a finding
-    assert game.played == MAIN_PLAYED + ADDED_PLAYED
-    assert dict(game.requests) == dict(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)
+    assert game.played == MAIN_PLAYED + ADDED_PLAYED + T734_PLAYED  # T-734
+    assert dict(game.requests) == with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)  # T-734
 
 
 # --- T-704 T8 (AC 8): nothing is left out on the practice game and the scripted side-scroller ----
@@ -1308,6 +1452,18 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
 # is named"); nothing else changes. The steps' digest was T-729's
 # 23ba4fe6d6552c70091666590e8e2da28548adc923ffd0e7a61b896354fba7fd and the frames 16234; the
 # frames are again 17746, as before T-729. The findings, and the other two, are unchanged.
+#
+# T-734 updates the seed-13 whole demonstration, measured on its branch and diffed against main
+# at b4a472e line by line and step by step: with what T-734 adds left out (``without_views``),
+# every step and finding is main's but the counted attempt, which the network now guides: it
+# passes at frame 466 with 366 inputs (was frame 510 with 410 inputs; steps 5, 6 and 7 say so).
+# The steps' digest was b27b2ecf6311abd11e2292750ca38ef5ca7b77b27d44afc292c3fc101780ce8f; the
+# findings' digest and count are unchanged. Frames by step: steps 1, 2, 4 and 7 the same; step 3
+# 55,968 to 52,604 (20,000 of practice, then two stretches of 1,500 with infinite lives, and the
+# checks without cheats), step 5 8,196 to 1,468, step 6 410 to 366: the frames were 122,499 and
+# are 112,363, and MAIN_REQUESTS_WHOLE's were advance_frames 122,499, current_frame 387,929,
+# game_id 9,381, load_state 9,498, read_memory 131,155, release_state 2,803, save_state 2,810,
+# screen 1,460, set_buttons 122,562, write_memory 20,662 (connect and power_on unchanged).
 MAIN_ON = {
     "practice game, seed 99": (
         "25ddd99cbcaa63e6ea640e29ab10c1bee18e1e9ddaf7c802c051be62515910fd",  # T-731
@@ -1316,10 +1472,10 @@ MAIN_ON = {
         17746,  # T-731
     ),
     "practice game, seed 13, every step": (
-        "b27b2ecf6311abd11e2292750ca38ef5ca7b77b27d44afc292c3fc101780ce8f",
+        "85c0badc0fd83976ec27a9f9140292e28efd81d5d534560a3d8d561c07dbd888",  # T-734
         139,
         "4c1ee3af44cc9ff74866361a48af11c994d8d20761fe5f8042d69acc9b3ed5c1",  # T-729
-        122499,  # T-719
+        112363,  # T-734
     ),
     "scripted side-scroller": (
         "36cf5d787b28f0581820e1da2ea55c7ce2d94ab1568ab6c5585b6205f482dc32",
@@ -1328,19 +1484,19 @@ MAIN_ON = {
         7778,
     ),
 }
-MAIN_REQUESTS_WHOLE = {  # T-719's, as said above
-    "advance_frames": 122499,
+MAIN_REQUESTS_WHOLE = {  # T-734's, as said above (T-719's before)
+    "advance_frames": 97363,
     "connect": 1,
-    "current_frame": 387929,
-    "game_id": 9381,
-    "load_state": 9498,
+    "current_frame": 304943,
+    "game_id": 5196,
+    "load_state": 5306,
     "power_on": 1,
-    "read_memory": 131155,
-    "release_state": 2803,
-    "save_state": 2810,
-    "screen": 1460,
-    "set_buttons": 122562,
-    "write_memory": 20662,
+    "read_memory": 102924,
+    "release_state": 1471,
+    "save_state": 1478,
+    "screen": 2220,
+    "set_buttons": 97427,
+    "write_memory": 24738,
 }
 
 
@@ -1377,13 +1533,16 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     assert views.confidence is Confidence.CONFIRMED
     said, findings = without_views(demo)
     assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
+    assert t734_lines(demo) == T734_ADDED[which]  # T-734: what it adds, said and recorded
     assert digest([same_ids(t) for t in said]) == steps
     assert len(findings) == count
     assert digest(findings) == findings_digest
     if settings is SMALL:
-        assert sum(frames) == played + ADDED_PLAYED  # T-731 Part B: was + VIEWS_PLAYED
-        if isinstance(game, Counted):
-            assert dict(game.requests) == dict(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)
+        if isinstance(game, Counted):  # T-734: step 3 plays and asks otherwise (above)
+            assert sum(frames) == played + ADDED_PLAYED + T734_PLAYED
+            assert dict(game.requests) == with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)
+        else:  # the side-scroller: step 3 skipped, as on main
+            assert sum(frames) == played + ADDED_PLAYED  # T-731 Part B: was + VIEWS_PLAYED
         return
     assert demo.complete
     assert isinstance(game, Counted)
@@ -1879,7 +2038,13 @@ T731_LENGTH = 500  # frames of play in a level
 T731_X, T731_HEALTH, T731_LIVES, T731_LEVEL, T731_TIME_LO, T731_TIME_HI, T731_OUT_AT = range(7)
 T731_GAME = GameId("TEST", "crc32", "00000731")
 T731_SETTINGS = DemoSettings(
-    explore_frames=300, limit_frames=20, reach_frames=1200, attempt_frames=60, tries=1
+    explore_frames=300,
+    limit_frames=20,
+    reach_frames=1200,
+    attempt_frames=60,
+    tries=1,
+    practise_frames=200,  # T-734: the network's practice, kept short here
+    reach_most=1200,  # T-734 (T-733): one stretch with infinite lives, as before
 )
 T731_LEFT, T731_RIGHT = Button("Left"), Button("Right")
 
@@ -2076,7 +2241,9 @@ def test_t731_ac1_with_no_progress_value_step_3s_play_finds_the_level_end() -> N
         assert game.ram[T731_LEVEL] == 0
 
 
+# Updated on purpose by T-734: the practice line comes first (old: "reached ..." came first).
 T731_STEP_3 = """3. Make an infinite-lives cheat, test it, and reach somewhere new with it: done
+   practised 3 attempts: attempt score from 10.36 to 10.36
    reached a part of the game not reached before
    cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)
    found with infinite lives: RAM 0x0003 goes up with a scene change (2 times)
@@ -2098,7 +2265,7 @@ def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes
     assert t2[8] == (
         "   progress: not found yet: no level was seen to end [unknown, 1 piece of evidence]"
     )
-    assert demo.steps[2].text() == T731_STEP_3
+    assert scores_hidden([demo.steps[2].text()]) == scores_hidden([T731_STEP_3])
     assert demo.steps[2].outcome is StepOutcome.DONE
     level = demo.notebook.get(END_OF_LEVEL)
     assert level is not None
@@ -2126,8 +2293,11 @@ def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes
     )
 
 
+# Updated on purpose by T-734: the practice line first, and the frames played are said (old:
+# "no level end seen, even with infinite lives").
 T731_NO_END = """3. Make an infinite-lives cheat, test it, and reach somewhere new with it: not done
-   no level end seen, even with infinite lives
+   practised 3 attempts: attempt score from 10.36 to 10.36
+   no level end seen in 1200 frames, even with infinite lives
    cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)"""
 
 
@@ -2156,9 +2326,10 @@ def test_t731_ac3_where_no_level_ever_ends_it_plays_and_says_so() -> None:
     steps: list[list[Finding]] = []
     demo = demonstrate(game, settings=T731_SETTINGS, look=lambda b: steps.append(list(b)))
     assert {f.subject: f for f in steps[1]} == after_2  # step 2 as when stopped there
-    assert demo.steps[2].text() == T731_NO_END
+    assert scores_hidden([demo.steps[2].text()]) == scores_hidden([T731_NO_END])
     assert demo.steps[2].outcome is StepOutcome.NOT_DONE
     assert [s.outcome for s in demo.steps[3:]] == [StepOutcome.SKIPPED] * 4
     added = {f.subject for f in steps[2]} - set(after_2)
     changed = {f.subject for f in steps[2] if f.subject in after_2 and after_2[f.subject] != f}
-    assert (added, changed) == (set(), set())
+    # Updated on purpose by T-734: step 3 records its two practices (was: nothing added)
+    assert (added, changed) == ({PRACTICE, PRACTICE_WITH_CHEATS}, set())

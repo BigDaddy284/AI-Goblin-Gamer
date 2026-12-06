@@ -19,6 +19,7 @@ from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
 
 FORMAT = 1
 APP_FOLDER = "AIGoblinGamer"
+NETWORK_SUFFIX = ".network.npz"
 
 
 def default_folder() -> Path:
@@ -53,6 +54,8 @@ class GameStore:
             raise InvalidValueError(f"expected a GameId, got {game!r}")
         self.game = game
         self.path = Path(folder) / f"{game.key}.sqlite"
+        # The player's network, kept beside the notebook (T-734 Part F).
+        self.network_path = Path(folder) / f"{game.key}{NETWORK_SUFFIX}"
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -171,6 +174,32 @@ class GameStore:
         with self.transaction():
             cursor = self._db.execute("DELETE FROM records WHERE kind = ? AND key = ?", (kind, key))
         return cursor.rowcount > 0
+
+    def save_network(self, data: bytes) -> None:
+        """Keep the player's network (T-734): written whole to a file beside the notebook, then
+        renamed into place, so the file is either the old one or the new one, never half."""
+        if not isinstance(data, bytes | bytearray) or not data:
+            raise InvalidValueError("a network is kept as non-empty bytes")
+        part = self.network_path.with_name(self.network_path.name + ".part")
+        try:
+            with open(part, "wb") as file:
+                file.write(bytes(data))
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(part, self.network_path)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                part.unlink()
+            raise StorageError(f"can't keep the network in {self.network_path}: {exc}") from exc
+
+    def load_network(self) -> bytes | None:
+        """The network kept for the game, or None when none is."""
+        try:
+            return self.network_path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise StorageError(f"can't read the network in {self.network_path}: {exc}") from exc
 
     def _query(self, sql: str, *args: str) -> list[Any]:
         for value in args:

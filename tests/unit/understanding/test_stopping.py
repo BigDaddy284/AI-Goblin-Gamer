@@ -147,7 +147,13 @@ def connected(**kwargs: bool) -> Boxed:
 
 
 SMALL_DEMO = DemoSettings(
-    explore_frames=60, limit_frames=20, reach_frames=60, attempt_frames=60, tries=1
+    explore_frames=60,
+    limit_frames=20,
+    reach_frames=60,
+    attempt_frames=60,
+    tries=1,
+    practise_frames=200,  # T-734: the network's practice, kept short here
+    reach_most=60,  # T-734 (T-733): one stretch with infinite lives, as before
 )
 FOUND_CLAIM = (
     "Freeze stops the game (0 bytes changing against 8 with nothing held); "

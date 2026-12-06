@@ -1,0 +1,532 @@
+"""Practice: the network learns to play by PPO on the lab's own attempt score (T-734 Part D).
+
+``GameEnvironment`` turns the emulator into PPO's environment. Its actions are the player's
+moves for the pad (``moves``), each held ``action_frames`` frames, leaving out every button
+the lab found to stop the game. Its observation is the ``ObservationSpec`` of
+``player/observing.py``. Its reward for each action step, the lab's **attempt score**, is
+made only from what the lab found itself, each named value compared at the end of the step
+with the end of the step before:
+
+- +1 when a named progress value went up;
+- +1 when the game score value went up;
+- -1 when health went down;
+- -5 when lives went down;
+- +0.01 for each (area, address, value) of the explore places (``aims_for``) never seen
+  before in this practice (counted over the whole practice, not each attempt).
+
+An attempt starts from ``start`` (a save state: the clean start) and ends when lives go down
+(when no cheat is on) or after ``episode_frames``. With a cheat given, it is on only while
+the environment steps, as in step 3's plays. Without one nothing is ever written.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
+from ai_goblin_gamer.challenges import Challenge, Finish
+from ai_goblin_gamer.cheats import Cheat, CheatEngine
+from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.observation.recording import Recorder, Recording
+from ai_goblin_gamer.player.network import Array, Network
+from ai_goblin_gamer.player.observing import (
+    HEALTH,
+    LIVES,
+    PROGRESS,
+    SCORE,
+    ObservationSpec,
+    observation_spec,
+)
+from ai_goblin_gamer.player.player import aims_for, learned_together, moves
+from ai_goblin_gamer.player.ppo import PPO, Update
+from ai_goblin_gamer.storage import GameStore
+from ai_goblin_gamer.understanding import (
+    Confidence,
+    Evidence,
+    EvidenceKind,
+    Finding,
+    Notebook,
+    stop_buttons,
+)
+
+LOG = logging.getLogger(__name__)
+
+PRACTICE = "practice with the network"
+PRACTICE_WITH_CHEATS = "practice with the network, with cheats"
+PROGRESS_REWARD = 1.0
+SCORE_REWARD = 1.0
+HEALTH_PENALTY = -1.0
+LIVES_PENALTY = -5.0
+NEW_PLACE_REWARD = 0.01
+ACTION_FRAMES = 4
+EPISODE_FRAMES = 3600
+AVERAGE_OF = 10  # the first and last attempts averaged in what practice says
+SCREEN_EVERY = 4  # a recorded practice keeps the screen every this many frames
+RECORD_CHUNK = 300  # a recorded practice starts a new recording every this many frames, as
+# step 3's plays always have (reaching.DEFAULT_CHUNK): values are found within each piece
+# Only used for the explore places: no rule of it is kept to in practice.
+_PRACTICE = Challenge("practice", Finish.LEVEL)
+
+Tell = Callable[[str], None]
+
+
+def _whole(value: object, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise InvalidValueError(f"{what} must be a whole number of at least 1, got {value!r}")
+    return value
+
+
+class GameEnvironment:
+    """The game as PPO's environment (see the module's docstring)."""
+
+    def __init__(  # noqa: PLR0913 - the environment's parts, each a keyword
+        self,
+        adapter: EmulatorAdapter,
+        notebook: Notebook,
+        *,
+        start: StateHandle,
+        action_frames: int = ACTION_FRAMES,
+        episode_frames: int = EPISODE_FRAMES,
+        cheat: Cheat | None = None,
+        engine: CheatEngine | None = None,
+        spec: ObservationSpec | None = None,
+        record: bool = False,
+    ) -> None:
+        if not isinstance(notebook, Notebook):
+            raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+        if not isinstance(start, StateHandle):
+            raise InvalidValueError(f"start must be a save state, got {start!r}")
+        self.action_frames = _whole(action_frames, "action_frames")
+        self.episode_frames = _whole(episode_frames, "episode_frames")
+        if cheat is not None and not isinstance(cheat, Cheat):
+            raise InvalidValueError(f"expected a Cheat, got {cheat!r}")
+        if cheat is not None and not isinstance(engine, CheatEngine):
+            raise InvalidValueError("a cheat needs the cheat engine that switches it on")
+        caps = adapter.capabilities
+        for needed in (
+            Capability.INPUT,
+            Capability.FRAME_ADVANCE,
+            Capability.READ_MEMORY,
+            Capability.SAVE_STATES,
+        ):
+            caps.require(needed)
+        if adapter.game_id() != notebook.game:
+            raise InvalidValueError("that notebook belongs to another game")
+        self.adapter, self.notebook, self.start = adapter, notebook, start
+        self.cheat, self.engine = cheat, engine
+        self.options = moves(
+            caps.buttons,
+            self.action_frames,
+            together=learned_together(notebook),
+            leave_out=stop_buttons(notebook),
+        )
+        names = tuple(o.name for o in self.options)
+        if spec is None:
+            spec = observation_spec(adapter, notebook, names)
+        elif spec.actions != names:
+            raise InvalidValueError("that observation's actions aren't this game's moves")
+        self.spec = spec
+        self.explore = aims_for(_PRACTICE, notebook).explore
+        self._explore_areas = tuple(sorted({region for region, _ in self.explore}))
+        self.record = bool(record)
+        self.screen = record and caps.supports(Capability.SCREEN)
+        self.seen: set[tuple[str, int, int]] = set()  # explore places seen in this practice
+        self.attempts: list[float] = []  # each finished attempt's score
+        self.score = 0.0  # the attempt under way, so far
+        self.frames = 0  # frames of the attempt under way
+        self.played = 0  # frames played in all
+        self._recordings: list[Recording] = []
+        self.on_attempt: Callable[[int, float], object] | None = None
+        self._recorder: Recorder | None = None
+        self._values: dict[str, int | None] = {}
+        self._last: int | None = None
+        self._started = False
+
+    @property
+    def recordings(self) -> tuple[Recording, ...]:
+        """Each recorded attempt that played at least one frame, in order."""
+        return tuple(r for r in self._recordings if len(r) >= 2)
+
+    # --- PPO's environment ------------------------------------------------------------------
+
+    def reset(self) -> Array:
+        """Back to the start for a new attempt."""
+        self.adapter.load_state(self.start)
+        self.adapter.set_buttons(())
+        self.score, self.frames, self._last = 0.0, 0, None
+        self._started = True
+        if self.record:
+            self._new_recording()
+        memory = self._memory()
+        self._values = self._named(memory)
+        self._new_places(memory)  # where it starts is seen, and earns nothing
+        return self.spec.observe(memory, None)
+
+    def step(self, action: int) -> tuple[Array, float, bool]:
+        if not self._started:
+            raise InvalidValueError("reset the environment before stepping it")
+        if isinstance(action, bool) or not isinstance(action, int | np.integer):
+            raise InvalidValueError(f"an action is a number, got {action!r}")
+        if not 0 <= action < len(self.options):
+            raise InvalidValueError(f"no action {action}: there are {len(self.options)}")
+        held = self.options[int(action)].steps[0]
+        if self._recorder is not None and len(self._recorder.recording) > RECORD_CHUNK:
+            self._new_recording()
+        if self.cheat is not None:
+            assert self.engine is not None
+            self.engine.switch_on(self.cheat)
+        try:
+            if self._recorder is not None:
+                for _ in range(self.action_frames):
+                    self._recorder.step(held)
+            else:
+                self.adapter.set_buttons(held)
+                self.adapter.advance_frames(self.action_frames)
+        finally:
+            if self.engine is not None and self.cheat is not None:
+                self.engine.all_off()
+        self.frames += self.action_frames
+        self.played += self.action_frames
+        memory = self._memory()
+        values = self._named(memory)
+        reward, lives_lost = self._reward(self._values, values)
+        reward += NEW_PLACE_REWARD * self._new_places(memory)
+        self._values = values
+        self._last = int(action)
+        self.score += reward
+        done = (lives_lost and self.cheat is None) or self.frames >= self.episode_frames
+        if done:
+            self._end_attempt()
+        return self.spec.observe(memory, self._last), reward, done
+
+    # --- the parts --------------------------------------------------------------------------
+
+    def _new_recording(self) -> None:
+        regions = [name for name, _ in _recorded(self.adapter)]
+        self._recorder = Recorder(
+            self.adapter, regions, screen=self.screen, screen_every=SCREEN_EVERY
+        )
+        self._recorder.start()
+        self._recordings.append(self._recorder.recording)
+
+    def _memory(self) -> dict[str, bytes]:
+        memory = self.spec.read(self.adapter)
+        for area in self._explore_areas:
+            if area not in memory and area in {r.name for r in self.adapter.capabilities.regions}:
+                size = self.adapter.capabilities.region(area).size
+                memory[area] = self.adapter.read_memory(area, 0, size)
+        return memory
+
+    def _named(self, memory: dict[str, bytes]) -> dict[str, int | None]:
+        return {v.label: self.spec.value(memory, v) for v in self.spec.values}
+
+    def _reward(
+        self, before: dict[str, int | None], after: dict[str, int | None]
+    ) -> tuple[float, bool]:
+        """The attempt score's change from the named values, and whether lives went down."""
+        reward = 0.0
+        lives_lost = False
+        for label, now in after.items():
+            was = before.get(label)
+            if was is None or now is None or now == was:
+                continue
+            if label.startswith(PROGRESS) and now > was:
+                reward += PROGRESS_REWARD
+            elif label == SCORE and now > was:
+                reward += SCORE_REWARD
+            elif label == HEALTH and now < was:
+                reward += HEALTH_PENALTY
+            elif label == LIVES and now < was:
+                reward += LIVES_PENALTY
+                lives_lost = True
+        return reward, lives_lost
+
+    def _new_places(self, memory: dict[str, bytes]) -> int:
+        new = 0
+        for region, address in self.explore:
+            data = memory.get(region)
+            if data is None or address >= len(data):
+                continue
+            key = (region, address, data[address])
+            if key not in self.seen:
+                self.seen.add(key)
+                new += 1
+        return new
+
+    def _end_attempt(self) -> None:
+        self.attempts.append(self.score)
+        if self.on_attempt is not None:
+            self.on_attempt(len(self.attempts), self.score)
+        self.score, self.frames = 0.0, 0
+        self._started = False  # PPO resets it next
+
+    def finish(self) -> None:
+        """An attempt still under way when practice ends counts as one, as far as it got."""
+        if self._started and self.frames > 0:
+            self._end_attempt()
+
+
+def _recorded(adapter: EmulatorAdapter) -> tuple[tuple[str, int], ...]:
+    regions = adapter.capabilities.regions
+    chosen = [r for r in regions if r.writable] or list(regions)
+    return tuple((r.name, r.size) for r in chosen)
+
+
+@dataclass(frozen=True, slots=True)
+class Practice:
+    """What a practice did: each attempt's score, the updates' numbers, and the network."""
+
+    network: Network
+    attempts: tuple[float, ...]
+    updates: tuple[Update, ...]
+    frames: int  # frames played
+    fresh: str | None  # why it started a new network; None when it carried one on
+    finding: Finding
+    recordings: tuple[Recording, ...] = ()
+
+    @property
+    def best(self) -> float | None:
+        return max(self.attempts) if self.attempts else None
+
+    @property
+    def first_average(self) -> float | None:
+        return _average(self.attempts[:AVERAGE_OF])
+
+    @property
+    def last_average(self) -> float | None:
+        return _average(self.attempts[-AVERAGE_OF:])
+
+
+def _average(scores: Sequence[float]) -> float | None:
+    return sum(scores) / len(scores) if scores else None
+
+
+def attempt_text(number: int, score: float, scores: Sequence[float]) -> str:
+    """What practice says after each attempt."""
+    last = _average(scores[-AVERAGE_OF:])
+    return (
+        f"practice attempt {number}: attempt score {score:.2f} (best {max(scores):.2f}, "
+        f"last {AVERAGE_OF} average {last if last is not None else 0.0:.2f})"
+    )
+
+
+def _network_for(
+    spec: ObservationSpec,
+    *,
+    network: Network | None,
+    store: GameStore | None,
+    seed: int,
+) -> tuple[Network, str | None]:
+    """The network to train: the one given, else the one kept for the game when its layout
+    is this one, else a new one, with why."""
+    inputs, actions = spec.names(), spec.actions
+    if network is not None:
+        if network.inputs == inputs and network.actions == actions:
+            return network, None
+        why = "the network from before sees the game another way"
+    elif store is not None:
+        kept = store.load_network()
+        if kept is None:
+            why = "no network is kept for this game yet"
+        else:
+            try:
+                return Network.from_bytes(kept, inputs=inputs, actions=actions), None
+            except InvalidValueError as exc:
+                why = f"the kept network can't be used: {exc}"
+    else:
+        why = "no network is kept for this game yet"
+    fresh = Network(inputs, actions, seed=seed, spec={"observation": spec.to_data()})
+    return fresh, why
+
+
+def practise(  # noqa: PLR0913 - practice's parts, each a keyword after the first three
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    notebook: Notebook,
+    *,
+    start: StateHandle,
+    frames: int,
+    cheat: Cheat | None = None,
+    store: GameStore | None = None,
+    progress: Tell | None = None,
+    seed: int = 0,
+    network: Network | None = None,
+    stretch: int | None = None,
+    look: Callable[[GameEnvironment], bool] | None = None,
+    record: bool = False,
+    episode_frames: int = EPISODE_FRAMES,
+    action_frames: int = ACTION_FRAMES,
+) -> Practice:
+    """Train the network by PPO for ``frames`` frames, from ``start`` each attempt.
+
+    The network is the one given, else the one kept for the game in ``store`` when its
+    layout matches, else a new one (and ``progress`` is told why). It is saved back to
+    ``store``, the game is put back where it was, and the finding "practice with the network"
+    is recorded. ``progress`` is told after each attempt "practice attempt K: ...".
+
+    With ``stretch`` (frames) and ``look``, it practises in stretches and after each asks
+    ``look(environment)`` whether to stop; it stops too when the next stretch would go past
+    ``frames``. ``record`` keeps a recording of each attempt (in ``recordings``).
+    """
+    total = _check(
+        adapter,
+        engine,
+        frames=frames,
+        stretch=stretch,
+        progress=progress,
+        look=look,
+        store=store,
+        network=network,
+        seed=seed,
+        cheat=cheat,
+    )
+    env = GameEnvironment(
+        adapter,
+        notebook,
+        start=start,
+        action_frames=action_frames,
+        episode_frames=episode_frames,
+        cheat=cheat,
+        engine=engine if cheat is not None else None,
+        record=record,
+    )
+    tell: Tell = progress if progress is not None else (lambda _: None)
+    env.on_attempt = lambda k, score: tell(attempt_text(k, score, env.attempts))
+    net, fresh = _network_for(env.spec, network=network, store=store, seed=seed)
+    if fresh is not None:
+        LOG.info("Practice starts a new network: %s", fresh)
+        tell(f"practice: starting a new network ({fresh})")
+    ppo = PPO(net, seed=seed)
+    updates = _train(adapter, engine, env, ppo, total, stretch, look, cheat)
+    if store is not None:
+        store.save_network(net.to_bytes())
+    finding = notebook.record(_finding(env, cheat))
+    return Practice(
+        net,
+        tuple(env.attempts),
+        tuple(updates),
+        env.played,
+        fresh,
+        finding,
+        env.recordings,
+    )
+
+
+def _train(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    env: GameEnvironment,
+    ppo: PPO,
+    total: int,
+    stretch: int | None,
+    look: Callable[[GameEnvironment], bool] | None,
+    cheat: Cheat | None,
+) -> list[Update]:
+    """Train, then put the game back where it was, every cheat off (verified when one was
+    used; without one, nothing may have been written)."""
+    writes = len(adapter.write_log)
+    updates: list[Update] = []
+    back = adapter.save_state()
+    try:
+        if stretch is None:
+            updates += ppo.train(env, max(total // env.action_frames, 1))
+        else:
+            steps = max(stretch // env.action_frames, 1)
+            for _ in range(total // stretch):
+                updates += ppo.train(env, steps)
+                if look is not None and look(env):
+                    break
+        env.finish()
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            engine.all_off()
+            adapter.set_buttons(())
+            adapter.load_state(back)
+            adapter.release_state(back)
+        raise
+    proof = engine.all_off()
+    adapter.set_buttons(())
+    adapter.load_state(back)
+    adapter.release_state(back)
+    if cheat is None:
+        if len(adapter.write_log) != writes:
+            raise InvalidValueError("memory was written during practice without cheats")
+    else:
+        engine.verify_off(proof)
+    return updates
+
+
+def _check(  # noqa: PLR0913 - practise's arguments, checked in one place
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    *,
+    frames: int,
+    stretch: int | None,
+    progress: Tell | None,
+    look: Callable[[GameEnvironment], bool] | None,
+    store: GameStore | None,
+    network: Network | None,
+    seed: int,
+    cheat: Cheat | None,
+) -> int:
+    if not isinstance(engine, CheatEngine):
+        raise InvalidValueError(f"expected a CheatEngine, got {engine!r}")
+    total = _whole(frames, "frames")
+    if stretch is not None and _whole(stretch, "stretch") > total:
+        raise InvalidValueError("a stretch can't be longer than the practice")
+    for told, what in ((progress, "progress"), (look, "look")):
+        if told is not None and not callable(told):
+            raise InvalidValueError(f"{what} must be a function")
+    if store is not None and not isinstance(store, GameStore):
+        raise InvalidValueError(f"expected a GameStore, got {store!r}")
+    if network is not None and not isinstance(network, Network):
+        raise InvalidValueError(f"expected a Network, got {network!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise InvalidValueError(f"seed must be a whole number, got {seed!r}")
+    if engine.any_on:
+        raise InvalidValueError("switch every cheat off first")
+    if cheat is not None:
+        adapter.capabilities.require(Capability.WRITE_MEMORY)
+    return total
+
+
+def _finding(env: GameEnvironment, cheat: Cheat | None) -> Finding:
+    scores = env.attempts
+    first, last = _average(scores[:AVERAGE_OF]) or 0.0, _average(scores[-AVERAGE_OF:]) or 0.0
+    best = max(scores) if scores else 0.0
+    count = len(scores)
+    summary = (
+        f"practised {count} attempt{'s' * (count != 1)} over {env.played} frames"
+        + (f" with {cheat.id} on" if cheat is not None else "")
+        + f": attempt score {first:.2f} on average over the first {AVERAGE_OF}, "
+        f"{last:.2f} over the last {AVERAGE_OF}, best {best:.2f}"
+    )
+    evidence = Evidence(
+        EvidenceKind.EXPERIMENT,
+        summary,
+        trials=max(count, 1),
+        with_cheats=cheat is not None,
+        details={
+            "frames": env.played,
+            "attempts": count,
+            "first_average": first,
+            "last_average": last,
+            "best": best,
+            "cheat": cheat.id if cheat is not None else None,
+        },
+    )
+    claim = (
+        f"the network's attempt score went from {first:.2f} to {last:.2f} on average "
+        f"(first and last {AVERAGE_OF} of {count} attempts), best {best:.2f}"
+    )
+    return Finding(
+        PRACTICE_WITH_CHEATS if cheat is not None else PRACTICE,
+        claim,
+        Confidence.MEDIUM,
+        (evidence,),
+    )

@@ -23,6 +23,7 @@ from ai_goblin_gamer.core import (
 )
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
+    GAME_SCORE,
     MOST_EVENT_FINDINGS,
     MOST_KINDS,
     MOST_RELATIONSHIP_FINDINGS,
@@ -281,7 +282,10 @@ def test_t7_progress_says_every_stage_in_order(practice: PracticeAdapter) -> Non
     said = [h for h in heard if h != "frames"]
     assert said == STAGES
     written = [s for s in report.recorded if not s.startswith("role: ")]
-    assert len(written) == 67
+    # Updated on purpose by T-734 (Part C): the game score's finding is recorded after the
+    # roles, so 67 + 1 (it was 67).
+    assert len(written) == 68
+    assert written[-1] == GAME_SCORE
     # The play's stages are followed by frames; the calculation's by none until the buttons.
     for stage in ("probing memory", "exploring, play 1 of 2", "trying each button"):
         assert heard[heard.index(stage) + 1] == "frames", stage
@@ -375,8 +379,16 @@ MAIN_RECORDED = {
 
 
 def recorded_digest(notebook: Notebook) -> tuple[str, int]:
-    text = "\n".join(f"{f.subject}\t{f.claim}\t{f.confidence.value}" for f in notebook)
-    return hashlib.sha256(text.encode()).hexdigest()[:16], len(notebook)
+    """Updated on purpose by T-734 (Part C): without the game score's finding, which mapping
+    now records too and which the test checks on its own (``MAIN_GAME_SCORE``)."""
+    kept = [f for f in notebook if f.subject != GAME_SCORE]
+    text = "\n".join(f"{f.subject}\t{f.claim}\t{f.confidence.value}" for f in kept)
+    return hashlib.sha256(text.encode()).hexdigest()[:16], len(kept)
+
+
+# T-734 (Part C): the game score's finding in each case. Lab inputs drawn at random rarely
+# make a value go up three times with no scene change, and none of these does.
+MAIN_GAME_SCORE = ("not found yet: none did", Confidence.UNKNOWN)
 
 
 def mapped(case: str) -> tuple[MappingReport, Notebook]:
@@ -400,6 +412,10 @@ def test_t9_everything_recorded_is_as_on_main(case: str) -> None:
     """T9 (AC 9): the same subjects, claims and confidences as main, and no limits finding."""
     report, notebook = mapped(case)
     assert recorded_digest(notebook) == MAIN_RECORDED[case]
+    score = notebook.get(GAME_SCORE)  # T-734
+    assert score is not None
+    assert (score.claim, score.confidence) == MAIN_GAME_SCORE
+    assert GAME_SCORE in report.recorded
     assert notebook.get(SEARCH_LIMITS) is None
     assert report.compared == report.kinds < MOST_KINDS
     assert len(report.events) <= MOST_EVENT_FINDINGS

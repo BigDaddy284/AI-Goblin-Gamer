@@ -42,6 +42,8 @@ from ai_goblin_gamer.challenges import (
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import Button, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.player.network import Network
+from ai_goblin_gamer.player.observing import ObservationSpec
 from ai_goblin_gamer.player.thinking import Guard, Option, think_ahead
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
@@ -480,6 +482,12 @@ class PlayerAI:
     search when the line breaks nothing and scores at least ``CARRY_SHARE`` of the full
     search's best (which must be above 0). At most ``carry_most`` moves are carried in a row,
     and a play rule's move is never carried. Otherwise it runs the full search.
+
+    With a ``policy`` (the network trained in practice, T-734), before each full search it
+    imagines the network's most likely move from this very state, as one line over the same
+    horizon with the same guards (as the carry check does), and plays that move when the line
+    breaks nothing; otherwise it searches as without one. Without a policy every choice is
+    exactly as before.
     """
 
     def __init__(
@@ -491,6 +499,7 @@ class PlayerAI:
         settings: PlayerSettings | None = None,
         book: RuleBook | None = None,
         aims: Aims | None = None,
+        policy: Network | None = None,
     ) -> None:
         self.settings = PlayerSettings() if settings is None else settings
         if not isinstance(self.settings, PlayerSettings):
@@ -523,13 +532,26 @@ class PlayerAI:
         self._last_choice: Option | None = None  # the last full search's move, to carry on
         self._last_best: float | None = None  # the last full search's best score
         self.stopped: str | None = None
+        self.policy = policy
+        self.policy_moves = 0  # moves the network chose and the player played
+        self._sight: ObservationSpec | None = None  # how the network sees the game
+        self._last_action: int | None = None  # the network's number for the last move played
+        if policy is not None:
+            self._sight = _policy_sight(policy, self.options)
 
     def __call__(self, record: FrameRecord) -> Iterable[Button] | None:
         self._see(record)
         if not self.queue:
             carried = self._carry()
             if carried is not None:
+                self._played(carried)
                 self.queue = list(carried.steps)
+                return self.queue.pop(0)
+            chosen = self._network_move()
+            if chosen is not None:
+                self.policy_moves += 1
+                self._played(chosen)
+                self.queue = list(chosen.steps)
                 return self.queue.pop(0)
             options = self.options + self._rule_moves(record)
             plan = think_ahead(
@@ -547,8 +569,31 @@ class PlayerAI:
             if plan.choice is None:
                 self.stopped = f"no safe move: {plan.reason}"
                 return None
+            self._played(plan.choice)
             self.queue = list(plan.choice.steps)
         return self.queue.pop(0)
+
+    def _played(self, option: Option) -> None:
+        """The move about to be played, as the network's last action (when it has a policy)."""
+        if self.policy is not None:
+            names = self.policy.actions
+            self._last_action = names.index(option.name) if option.name in names else None
+
+    def _network_move(self) -> Option | None:
+        """The network's most likely move, if imagining it over the same horizon, with the
+        same guards, from this very state breaks nothing (T-734)."""
+        if self.policy is None or self._sight is None:
+            return None
+        sight = self._sight
+        seen = sight.observe(sight.read(self.adapter), self._last_action)
+        name = self.policy.actions[self.policy.best(seen)]
+        option = next(o for o in self.options if o.name == name)
+        line = think_ahead(
+            self.adapter, (option,), self._evaluate, depth=self.settings.depth, beam=1
+        )
+        if line.choice is None:
+            return None  # its line breaks something: search instead
+        return option
 
     def _carry(self) -> Option | None:
         """The last full search's move, if holding it again ``depth`` moves on still goes well:
@@ -660,6 +705,23 @@ class PlayerAI:
         return new + (sum(old) / len(old) if old else 0.0) * REVISIT_SHARE
 
 
+def _policy_sight(policy: Network, options: Sequence[Option]) -> ObservationSpec:
+    """How the network sees the game, checked against the moves this player has."""
+    if not isinstance(policy, Network):
+        raise InvalidValueError(f"the policy must be a Network, got {policy!r}")
+    data = policy.spec.get("observation")
+    if not isinstance(data, Mapping):
+        raise InvalidValueError("the network doesn't say how it sees the game")
+    sight = ObservationSpec.from_data(data)
+    if sight.names() != policy.inputs or sight.actions != policy.actions:
+        raise InvalidValueError("the network's inputs don't match how it says it sees the game")
+    names = {o.name for o in options}
+    missing = [a for a in policy.actions if a not in names]
+    if missing:
+        raise InvalidValueError(f"the network chooses moves this player hasn't: {missing[0]!r}")
+    return sight
+
+
 def _values(records: Sequence[FrameRecord], watched: Watched) -> list[int]:
     values: list[int] = []
     for record in records:
@@ -715,6 +777,7 @@ def attempt(  # noqa: PLR0913 - the attempt's parts, each a keyword after the fi
     store: GameStore | None = None,
     watch: Watch | None = None,
     say: Callable[[str], object] | None = None,
+    policy: Network | None = None,
 ) -> AttemptReport:
     """Attempt a challenge in counted runs, thinking harder after each failure.
 
@@ -723,6 +786,9 @@ def attempt(  # noqa: PLR0913 - the attempt's parts, each a keyword after the fi
     ``store``. ``watch(record)`` is told each real frame of every run and replay;
     ``say(line)`` each attempt's line as soon as it is made. If ``watch`` raises, the attempt
     stops there and the error goes to the caller: the unfinished run isn't judged or kept.
+    ``policy``, the network trained in practice, guides each attempt's player (T-734); the
+    runs are as honest as without it: cheats verified off, nothing written, replayed for
+    proof.
     """
     plan = AttemptSettings() if settings is None else settings
     if not isinstance(plan, AttemptSettings):
@@ -734,7 +800,7 @@ def attempt(  # noqa: PLR0913 - the attempt's parts, each a keyword after the fi
     runs: list[CountedRun] = []
     lines: list[str] = []
     for number in range(1, plan.tries + 1):
-        player = PlayerAI(adapter, notebook, challenge, settings=current, book=book)
+        player = PlayerAI(adapter, notebook, challenge, settings=current, book=book, policy=policy)
         run = play_counted_run(
             adapter,
             engine,

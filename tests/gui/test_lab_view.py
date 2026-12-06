@@ -92,7 +92,13 @@ pytestmark = pytest.mark.gui
 
 LONG = 240.0  # a whole demonstration on the practice game takes some seconds
 SHORT = DemoSettings(
-    explore_frames=60, limit_frames=20, reach_frames=60, attempt_frames=60, tries=1
+    explore_frames=60,
+    limit_frames=20,
+    reach_frames=60,
+    attempt_frames=60,
+    tries=1,
+    practise_frames=200,  # T-734: the network's practice, kept short here
+    reach_most=60,  # T-734 (T-733): one stretch with infinite lives, as before
 )
 
 
@@ -360,14 +366,17 @@ def strip_shown(view: LabView, seen: Seen, result: Demonstration) -> None:
     assert below  # it finished a level: the stage it started in is done
     assert all(s.state is StageState.DONE for s in below)
     assert all(s.state is StageState.TO_COME for s in run.stages if s.value > current.value)
-    assert run.health_lost == 0  # no damage taken, as the referee found
+    # Updated on purpose by T-734 (was 0, "no damage taken"): the run the network guides takes
+    # two hits on its way, which the challenge allows (no life lost); the strip counts what the
+    # referee counted.
+    assert run.health_lost == 2
     assert run.lives_lost == 0
     assert run.progress is not None
     shown = view.run_strip
     assert shown.strip == seen.strips[-1] == ends[-1]  # the last counted run, at its end
     assert [state for _, state in shown.chip_texts()] == [s.state for s in run.stages]
     assert shown.route.text() == f"{run.progress}:"
-    assert shown.counters.text().startswith("Health lost 0")
+    assert shown.counters.text().startswith("Health lost 2")  # T-734: was "Health lost 0"
     column = view.layout()
     assert column is not None
     under = column.indexOf(view.run_strip)
@@ -388,7 +397,7 @@ def card_shown(view: LabView, result: Demonstration) -> None:
     assert card == end_card(run, result.notebook)
     assert card.title == f"You have mastered {run.challenge.name}"
     assert card.frames == len(run.inputs)  # the counted run's own time, not the cheated one's
-    assert card.hits == 0  # it passed without a hit
+    assert card.hits == 2  # T-734 (was 0, "it passed without a hit"): two hits, as the strip
     assert view.end_card.isVisible()
     column = view.layout()
     assert column is not None
@@ -824,6 +833,42 @@ def test_the_demonstration_tells_the_status_label_what_it_is_doing(
     assert len(shown) > len(TITLES)
     assert all(text == status for text, status in shown)
     assert view.status_label.text() == summary(view.result)
+
+
+def test_f1_t734_the_status_label_shows_the_practice_as_it_goes(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-734 F1: step 3's practice tells the status label each attempt, then scouting goes on."""
+    view = LabView(LabWorker(), settings=SHORT)
+    game = PracticeAdapter(13)
+    game.connect()
+    view.set_ready(game)
+    shown: list[tuple[str, str]] = []
+    heard = view._on_now
+
+    def on_now(text: str) -> None:
+        heard(text)
+        shown.append((text, view.status_label.text()))
+
+    monkeypatch.setattr(view, "_on_now", on_now)
+    assert view.start()
+    wait_until(qapp, lambda: not view.busy, LONG)
+    assert all(text == status for text, status in shown)  # each one shown as it was said
+    said = [text for text, _ in shown]
+    first = said.index("step 3 of 7: practising with the network")
+    assert said[first + 1] == (
+        "step 3 of 7: practising with the network: practice: starting a new network (no network "
+        "is kept for this game yet)"
+    )
+    attempts = re.compile(
+        r"^step 3 of 7: practising with the network: practice attempt (\d+): attempt score "
+        r"-?\d+\.\d\d \(best -?\d+\.\d\d, last 10 average -?\d+\.\d\d\)$"
+    )
+    told = [attempts.match(text) for text in said[first + 2 :]]
+    count = next(k for k, m in enumerate(told) if m is None)
+    assert count >= 1
+    assert [int(m[1]) for m in told[:count] if m] == list(range(1, count + 1))
+    assert said[first + 2 + count] == "step 3 of 7: scouting further with a cheat"
 
 
 # --- T-703: the rules panel says whether the challenge is being played, and what its marks mean -

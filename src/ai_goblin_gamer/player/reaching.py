@@ -10,22 +10,32 @@ value that goes up with a scene change, as step 2 does (T-731): one found is rea
 new, recorded as found with cheats; with none found it says no level end was seen. Only an
 emulator without screens, where a scene change can't be seen, leaves it unable to judge: then
 it plays nothing beyond the cheat's test (T-729).
+
+With ``most`` (T-733, folded into T-734) it plays on in stretches of ``frames``, looking after
+each for what it is after (a progress value higher than before, or with none named one found),
+until it finds it or the next stretch would take it past ``most``. With a ``network`` (T-734)
+the network chooses the moves, drawn from its policy, and goes on learning as it plays
+(``practise`` with the cheat on), each stretch carrying on where the last one stopped, from the
+clean start ``start``.
 """
 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
-from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.cheats import Cheat, CheatEngine, CheatStatus, infinite_lives, try_cheat
 from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.recording import Recorder, Recording
 from ai_goblin_gamer.player.exploring import explore_inputs, explorer_for
+from ai_goblin_gamer.player.learning import GameEnvironment, Practice, practise
+from ai_goblin_gamer.player.network import Network
 from ai_goblin_gamer.player.player import PlayerSettings
+from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
     Candidate,
     Confidence,
@@ -33,6 +43,7 @@ from ai_goblin_gamer.understanding import (
     EvidenceKind,
     Finding,
     Notebook,
+    Progress,
     Rejudged,
     find_candidates,
     find_progress,
@@ -71,6 +82,14 @@ class Reach:
     recorded: tuple[str, ...] = ()
     label: str = LABEL
     reason: str = REASON
+    practice: Practice | None = None  # the network's practice with the cheat, if it played
+
+    @property
+    def line(self) -> str:
+        """Step 3's line on what it reached (T-733's words when no level end was seen)."""
+        if self.outcome is ReachOutcome.NO_LEVEL_END:
+            return f"no level end seen in {self.frames} frames, even with infinite lives"
+        return str(self.outcome.value)
 
     @property
     def counts(self) -> bool:
@@ -85,6 +104,11 @@ class Reach:
             for s, v in self.after.items()
             if s in self.before and v > self.before[s]
         }
+
+
+def stretch_text(frame: int, most: int) -> str:
+    """What step 3 says after each stretch that showed no level end (T-733)."""
+    return f"frame {frame} of up to {most}, no level end seen yet"
 
 
 def _whole(value: object, name: str) -> int:
@@ -142,7 +166,7 @@ def _finding(subject: str, before: int, after: int, cheat: Cheat, frames: int) -
     )
 
 
-def reach_further(
+def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the first three
     adapter: EmulatorAdapter,
     engine: CheatEngine,
     notebook: Notebook,
@@ -150,8 +174,81 @@ def reach_further(
     frames: int = DEFAULT_FRAMES,
     chunk: int = DEFAULT_CHUNK,
     settings: PlayerSettings | None = None,
+    most: int | None = None,
+    progress: Callable[[str], None] | None = None,
+    network: Network | None = None,
+    start: StateHandle | None = None,
+    store: GameStore | None = None,
+    seed: int = 0,
 ) -> Reach:
-    """Make, test and play with an infinite-lives cheat; the game is put back afterwards."""
+    """Make, test and play with an infinite-lives cheat; the game is put back afterwards.
+
+    ``most``: play on in stretches of ``frames`` until what it is after is seen or the next
+    stretch would pass ``most``; ``progress`` is told after each stretch that showed nothing.
+    ``network``: the network chooses and learns (see the module's docstring), from ``start``
+    (the moment it is called at when None), keeping it in ``store`` when given.
+    """
+    _check_reach(adapter, engine, notebook, frames, chunk, settings)
+    if most is not None and _whole(most, "most") < frames:
+        raise InvalidValueError(f"most must be at least frames ({frames}), got {most!r}")
+    if progress is not None and not callable(progress):
+        raise InvalidValueError("progress must be a function that takes a line of text")
+    if network is not None and not isinstance(network, Network):
+        raise InvalidValueError(f"expected a Network, got {network!r}")
+    if start is not None and not isinstance(start, StateHandle):
+        raise InvalidValueError(f"start must be a save state, got {start!r}")
+    made = infinite_lives(notebook)
+    if made is None:
+        return Reach(ReachOutcome.NO_CHEAT, None)
+    tested = try_cheat(adapter, engine, made, frames=TEST_FRAMES).cheat
+    if tested.status is not CheatStatus.WORKS:
+        return Reach(ReachOutcome.CHEAT_FAILED, tested)
+    places = _progress_places(notebook)
+    if not places and not adapter.capabilities.supports(Capability.SCREEN):
+        # "Further" is judged only by progress values, and without screens one can't be
+        # found (a scene change can't be seen): nothing is played (T-729).
+        return Reach(ReachOutcome.CANT_JUDGE, tested)
+    before = {s: int(p["max"]) for s, p in places.items()}
+    tell = progress if progress is not None else (lambda _: None)
+    limit = frames if most is None else most
+
+    def seen(played: int, recordings: Sequence[Recording]) -> bool:
+        """After a stretch: whether what it is after was seen (else it says how far it got)."""
+        if places:
+            found = any(
+                (h := _highest(recordings, p)) is not None and h > before[s]
+                for s, p in places.items()
+            )
+        else:
+            found = bool(_progress_found(notebook, recordings))
+        if not found:
+            tell(stretch_text(played, limit))
+        return found
+
+    practice = None
+    if network is not None:
+        learning = _Learning(network, start, store, seed, tell)
+        practice = _learn(adapter, engine, notebook, tested, frames, limit, learning, seen)
+        recordings, played = list(practice.recordings), practice.frames
+    else:
+        # T-733: with no progress value named, play on; otherwise exactly as before.
+        onward = _Onward(most, seen) if most is not None and not places else None
+        recordings = _play_with(adapter, engine, notebook, tested, frames, chunk, settings, onward)
+        played = sum(len(r) - 1 for r in recordings)
+    if not places:
+        # None named: look for one in this play (T-731).
+        return replace(_level_end(notebook, tested, played, recordings), practice=practice)
+    return _further(notebook, tested, before, places, played, recordings, practice)
+
+
+def _check_reach(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    notebook: Notebook,
+    frames: int,
+    chunk: int,
+    settings: PlayerSettings | None,
+) -> None:
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     if not isinstance(engine, CheatEngine):
@@ -173,35 +270,99 @@ def reach_further(
         caps.require(needed)
     if adapter.game_id() != notebook.game:
         raise InvalidValueError("that notebook belongs to another game")
-    made = infinite_lives(notebook)
-    if made is None:
-        return Reach(ReachOutcome.NO_CHEAT, None)
-    tested = try_cheat(adapter, engine, made, frames=TEST_FRAMES).cheat
-    if tested.status is not CheatStatus.WORKS:
-        return Reach(ReachOutcome.CHEAT_FAILED, tested)
-    places = _progress_places(notebook)
-    if not places:
-        if not caps.supports(Capability.SCREEN):
-            # "Further" is judged only by progress values, and without screens one can't be
-            # found (a scene change can't be seen): nothing is played (T-729).
-            return Reach(ReachOutcome.CANT_JUDGE, tested)
-        # None named: play all the same and look for one in this play (T-731).
-        recordings = _play_with(adapter, engine, notebook, tested, frames, chunk, settings)
-        return _level_end(notebook, tested, frames, recordings)
-    before = {s: int(p["max"]) for s, p in places.items()}
-    recordings = _play_with(adapter, engine, notebook, tested, frames, chunk, settings)
+
+
+def _further(
+    notebook: Notebook,
+    cheat: Cheat,
+    before: dict[str, int],
+    places: Mapping[str, Mapping[str, Any]],
+    played: int,
+    recordings: Sequence[Recording],
+    practice: Practice | None,
+) -> Reach:
+    """Record each named progress value that went higher than before, found with cheats."""
     after = {s: h for s, p in places.items() if (h := _highest(recordings, p)) is not None}
-    reach = Reach(ReachOutcome.NOTHING_NEW, tested, before, after, frames, tuple(recordings))
+    reach = Reach(
+        ReachOutcome.NOTHING_NEW,
+        cheat,
+        before,
+        after,
+        played,
+        tuple(recordings),
+        practice=practice,
+    )
     recorded = []
     for subject, (was, now) in sorted(reach.new.items()):
-        finding = _finding(subject, was, now, tested, frames).marked_with_cheats()
+        finding = _finding(subject, was, now, cheat, played).marked_with_cheats()
         notebook.record(finding)
         recorded.append(finding.subject)
     if not recorded:
         return reach
-    return Reach(
-        ReachOutcome.REACHED_NEW, tested, before, after, frames, tuple(recordings), tuple(recorded)
-    )
+    return replace(reach, outcome=ReachOutcome.REACHED_NEW, recorded=tuple(recorded))
+
+
+@dataclass(frozen=True, slots=True)
+class _Learning:
+    """How the network plays and learns in step 3 (T-734)."""
+
+    network: Network
+    start: StateHandle | None
+    store: GameStore | None
+    seed: int
+    tell: Callable[[str], None]
+
+
+def _learn(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    notebook: Notebook,
+    cheat: Cheat,
+    frames: int,
+    limit: int,
+    learning: _Learning,
+    seen: Callable[[int, Sequence[Recording]], bool],
+) -> Practice:
+    """The network plays on with the cheat and learns as it goes, in stretches of ``frames``,
+    one long attempt from ``start`` (T-734)."""
+    begin = adapter.save_state() if learning.start is None else learning.start
+    try:
+        return practise(
+            adapter,
+            engine,
+            notebook,
+            start=begin,
+            frames=limit,
+            cheat=cheat,
+            store=learning.store,
+            progress=learning.tell,
+            seed=learning.seed,
+            network=learning.network,
+            stretch=frames,
+            look=lambda env: _look(env, seen),
+            record=True,
+            episode_frames=limit,
+        )
+    finally:
+        if learning.start is None:
+            with contextlib.suppress(GoblinError):
+                adapter.release_state(begin)
+
+
+def _look(env: GameEnvironment, seen: Callable[[int, Sequence[Recording]], bool]) -> bool:
+    return seen(env.played, env.recordings)
+
+
+def _progress_found(notebook: Notebook, recordings: Sequence[Recording]) -> list[Progress]:
+    """Progress values in the play, found as step 2 finds them, leaving out any the lab has
+    shown isn't progress (T-731)."""
+    found = []
+    for progress in find_progress(recordings, _candidates(recordings)):
+        held = notebook.get(progress.subject)
+        if held is not None and held.contradicted:
+            continue
+        found.append(progress)
+    return found
 
 
 def _play_with(
@@ -212,12 +373,13 @@ def _play_with(
     frames: int,
     chunk: int,
     settings: PlayerSettings | None,
+    onward: _Onward | None = None,
 ) -> list[Recording]:
     """Play with the cheat on while recording; the game is put back and every cheat verified
-    off afterwards."""
+    off afterwards. With ``onward``, it plays on in stretches (see ``_play``)."""
     back = adapter.save_state()
     try:
-        recordings = _play(adapter, engine, notebook, cheat, frames, chunk, settings)
+        recordings = _play(adapter, engine, notebook, cheat, frames, chunk, settings, onward)
     except BaseException:
         with contextlib.suppress(GoblinError):
             engine.all_off()
@@ -248,10 +410,8 @@ def _level_end(
     and record each as found with cheats; never over one the lab has shown isn't (T-731)."""
     recorded: list[str] = []
     after: dict[str, int] = {}
-    for progress in find_progress(recordings, _candidates(recordings)):
-        held = notebook.get(progress.subject)
-        if held is not None and held.contradicted:
-            continue  # further play showed it isn't progress; seeing it rise doesn't undo that
+    # Further play may have shown one isn't progress; seeing it rise doesn't undo that.
+    for progress in _progress_found(notebook, recordings):
         c = progress.candidate
         place = {"region": c.region, "address": c.address, "size": c.size, "order": c.order}
         finding = notebook.record(progress.to_finding().marked_with_cheats())
@@ -319,6 +479,15 @@ def recheck_further(
     return FurtherCheck(frames, tuple(recordings), rejudged, reached)
 
 
+@dataclass(frozen=True, slots=True)
+class _Onward:
+    """Playing on in stretches (T-733): at most ``most`` frames, asking ``look(frames
+    played, recordings)`` after each stretch whether what it is after was seen."""
+
+    most: int
+    look: Callable[[int, Sequence[Recording]], bool]
+
+
 def _play(
     adapter: EmulatorAdapter,
     engine: CheatEngine | None,
@@ -327,28 +496,36 @@ def _play(
     frames: int,
     chunk: int,
     settings: PlayerSettings | None,
+    onward: _Onward | None = None,
 ) -> list[Recording]:
+    """Explore ``frames`` frames, recording. With ``onward``, it plays on in stretches of
+    ``frames`` with the same explorer until ``onward.look`` says what it is after was seen or
+    the next stretch would pass ``onward.most``."""
     caps = adapter.capabilities
     regions = [r.name for r in caps.regions if r.writable] or [r.name for r in caps.regions]
     screen = caps.supports(Capability.SCREEN)
-    recordings = []
+    recordings: list[Recording] = []
     played = 0
     # One explorer for the whole run: it remembers what it saw, and heads for the
     # least-visited ways when nothing in reach is new.
     chosen = replace(PlayerSettings() if settings is None else settings, revisits=True)
     explorer = explorer_for(adapter, notebook, settings=chosen)
-    while played < frames:
-        length = min(chunk, frames - played)
-        # Thinking ahead happens with every cheat off, and never writes.
-        steps = explore_inputs(adapter, notebook, length, explorer=explorer)
-        if engine is not None and cheat is not None:
-            engine.switch_on(cheat)
-        recorder = Recorder(adapter, regions, screen=screen, screen_every=4)
-        recorder.start()
-        for held in steps:
-            recorder.step(held)
-        if engine is not None:
-            engine.all_off()
-        recordings.append(recorder.recording)
-        played += length
-    return recordings
+    limit = frames
+    while True:
+        while played < limit:
+            length = min(chunk, limit - played)
+            # Thinking ahead happens with every cheat off, and never writes.
+            steps = explore_inputs(adapter, notebook, length, explorer=explorer)
+            if engine is not None and cheat is not None:
+                engine.switch_on(cheat)
+            recorder = Recorder(adapter, regions, screen=screen, screen_every=4)
+            recorder.start()
+            for held in steps:
+                recorder.step(held)
+            if engine is not None:
+                engine.all_off()
+            recordings.append(recorder.recording)
+            played += length
+        if onward is None or onward.look(played, recordings) or played + frames > onward.most:
+            return recordings
+        limit += frames

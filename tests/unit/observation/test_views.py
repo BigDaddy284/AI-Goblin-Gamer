@@ -567,7 +567,13 @@ def test_t11_a_65536_byte_area_showing_a_2048_byte_one_four_times_takes_under_a_
 # --- T7 (AC 7): the demonstration leaves the view out before it learns the controls ------------
 
 SMALL_DEMO = DemoSettings(
-    explore_frames=60, limit_frames=20, reach_frames=60, attempt_frames=60, tries=1
+    explore_frames=60,
+    limit_frames=20,
+    reach_frames=60,
+    attempt_frames=60,
+    tries=1,
+    practise_frames=200,  # T-734: the network's practice, kept short here
+    reach_most=60,  # T-734 (T-733): one stretch with infinite lives, as before
 )
 AC1_CLAIM = (
     "Large shows Small (2 times): left out, so each byte is watched once; 10 changing bytes of "

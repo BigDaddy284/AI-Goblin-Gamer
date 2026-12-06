@@ -42,6 +42,7 @@ from ai_goblin_gamer.player.demonstration import (
     StepOutcome,
     demonstrate,
 )
+from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, STOP
 from ai_goblin_gamer.ui.cards import Card
 from ai_goblin_gamer.ui.chart_view import ChartView
@@ -131,7 +132,7 @@ def rules_phase(finished: int, *, ended: bool = False, skipped: bool = False) ->
 class LabView(QWidget):
     """Start and stop the lab's demonstration and see what it is doing. Start and Stop only."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the view's parts, each a keyword after the worker
         self,
         worker: LabWorker | None = None,
         *,
@@ -142,9 +143,11 @@ class LabView(QWidget):
         settings: DemoSettings | None = None,
         clock: Callable[[], float] = time.monotonic,
         lay_out_sections: bool = True,
+        store: Callable[[], GameStore | None] | None = None,
     ) -> None:
         """``lay_out_sections``: False leaves the sections (``sections()``) for the owner to
-        place, and this view is then only Start, Stop and the lab's own lines."""
+        place, and this view is then only Start, Stop and the lab's own lines. ``store`` gives
+        the game's store, where the lab keeps its network between runs (T-734)."""
         super().__init__()
         if worker is not None and not isinstance(worker, LabWorker):
             raise InvalidValueError(f"expected a LabWorker or None, got {worker!r}")
@@ -158,6 +161,8 @@ class LabView(QWidget):
             )
         if kept is not None and not callable(kept):
             raise InvalidValueError("kept must be a function that gives the notebook kept")
+        if store is not None and not callable(store):
+            raise InvalidValueError("store must be a function that gives the game's store")
         if settings is not None and not isinstance(settings, DemoSettings):
             raise InvalidValueError(f"expected DemoSettings or None, got {settings!r}")
         if not callable(clock):
@@ -172,6 +177,7 @@ class LabView(QWidget):
         # Told each batch of findings the lab records, in order, with their game (T-712).
         self.on_findings = on_findings
         self.kept = kept  # gives what is kept for the game, for the lab to pick up from
+        self.store = store  # gives the game's store, where the network is kept (T-734)
         self.settings = settings
         self.adapter: EmulatorAdapter | None = None
         self.result: Demonstration | None = None
@@ -483,6 +489,7 @@ class LabView(QWidget):
         self.running = running
         self._start_recording(adapter)
         known = self._known()
+        store = self._store(adapter)
 
         def work(watch: Watch, say: Say, now: Say) -> Demonstration:
             def look(notebook: Notebook) -> None:  # after each step, on the worker thread
@@ -502,12 +509,20 @@ class LabView(QWidget):
                         decide=watch.decide,
                         known=known,
                         now=now,
+                        store=store,
                     )
             finally:
                 adapter.watch_frames(None)
 
         self.worker.start(running, adapter, work)
         return True
+
+    def _store(self, adapter: EmulatorAdapter) -> GameStore | None:
+        """The game's store, for the network (T-734): only when it is this game's."""
+        held = self.store() if self.store is not None else None
+        if held is None or held.game != adapter.game_id():
+            return None
+        return held
 
     def _known(self) -> Notebook | None:
         """A copy of what is kept for the game, for the lab to pick up from. Its own copy: the

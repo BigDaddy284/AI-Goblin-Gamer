@@ -8,11 +8,14 @@ from collections.abc import Iterator
 
 import numpy as np
 import pytest
-from charger_game import FIRE, LEFT, LEVEL, LIVES, RIGHT, START, Charger, X, lab_notebook, place
+from charger_game import LEFT, LEVEL, LIVES, RIGHT, START, Charger, X, lab_notebook
+from scroller_game import NO_DAMAGE
+from scroller_game import connected as scroller
+from scroller_game import lab_notebook as scroller_notebook
 
 from ai_goblin_gamer.challenges import Challenge, Finish, Rule, RuleKind
 from ai_goblin_gamer.cheats import CheatEngine
-from ai_goblin_gamer.core import Frame, InvalidValueError
+from ai_goblin_gamer.core import Button, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
 from ai_goblin_gamer.player import demonstration
 from ai_goblin_gamer.player import player as player_module
@@ -23,6 +26,7 @@ from ai_goblin_gamer.player.demonstration import (
     DemoSettings,
     DemoStep,
     StepOutcome,
+    demonstrate,
 )
 from ai_goblin_gamer.player.learning import (
     PRACTICE,
@@ -31,16 +35,16 @@ from ai_goblin_gamer.player.learning import (
     practise,
 )
 from ai_goblin_gamer.player.network import Network
-from ai_goblin_gamer.player.player import AttemptSettings, PlayerAI, attempt
+from ai_goblin_gamer.player.player import AttemptSettings, PlayerAI, PlayerSettings, attempt
 from ai_goblin_gamer.player.reaching import ReachOutcome, reach_further
 from ai_goblin_gamer.understanding import (
-    END_OF_LEVEL,
     Confidence,
     Evidence,
     EvidenceKind,
     Finding,
     Notebook,
 )
+from practice_adapter import PracticeAdapter
 
 # E1: practice long enough to learn the charging; up to four stretches with infinite lives.
 E1_SETTINGS = DemoSettings(
@@ -210,31 +214,59 @@ def record_of(game: Charger) -> FrameRecord:
     return FrameRecord(game.current_frame(), frozenset(), {"RAM": bytes(game.ram)})
 
 
+# Plan change (6 December): the network's move is played without a full search only under the
+# carry's conditions (A-029). So the first move of a run is always a full search, and these tests
+# turn carrying off, so that what the player does after it is the network's or a search.
+NO_CARRY = PlayerSettings(carry_on=False)
+
+
+def one_move(player: PlayerAI, game: Charger) -> frozenset[Button]:
+    """Play one whole move (8 frames) as the player chooses it; the buttons it began with."""
+    first = player(record_of(game))
+    held = frozenset(first or ())
+    game.set_buttons(held)
+    game.advance_frames(1)
+    while player.queue:
+        game.set_buttons(player(record_of(game)) or ())
+        game.advance_frames(1)
+    return held
+
+
 def test_e3_the_networks_move_is_played_when_its_line_breaks_nothing() -> None:
     game = charger()
     book = lab_notebook(game)
-    player = PlayerAI(game, book, NO_LIVES_LOST, policy=policy_for(game, book, "hold Right"))
+    net = policy_for(game, book, "hold Right")
+    player = PlayerAI(game, book, NO_LIVES_LOST, settings=NO_CARRY, policy=net)
+    one_move(player, game)
+    assert (player.thoughts, player.policy_moves) == (1, 0)  # the first move: a full search
+    assert player._last_best is not None
+    assert player._last_best > 0
+    at = game.ram[X]
     held = player(record_of(game))
     assert held == frozenset({RIGHT})
     assert player.queue == [frozenset({RIGHT})] * 7  # the rest of the 8-frame move
-    assert player.policy_moves == 1
-    assert player.thoughts == 0  # no full search
-    assert game.ram[X] == START  # imagining it put the game back
+    assert (player.thoughts, player.policy_moves) == (1, 1)  # no full search for it
+    assert player.carried == 1  # counted toward the next full search
+    assert game.ram[X] == at  # imagining it put the game back
 
 
 def test_e3_the_player_searches_when_the_networks_line_breaks_a_guard() -> None:
     game = charger()
     book = lab_notebook(game)
+    net = policy_for(game, book, "hold Left")
+    player = PlayerAI(game, book, NO_LIVES_LOST, settings=NO_CARRY, policy=net)
+    one_move(player, game)
+    assert (player.thoughts, player.policy_moves) == (1, 0)
     game.ram[X] = 30  # holding Left two moves on reaches the pit: a life is lost
-    player = PlayerAI(game, book, NO_LIVES_LOST, policy=policy_for(game, book, "hold Left"))
     held = player(record_of(game))
     assert player.policy_moves == 0
-    assert player.thoughts == 1  # it searched instead
+    assert player.thoughts == 2  # it searched instead
     assert LEFT not in (held or frozenset()) or RIGHT in (held or frozenset())
     assert game.ram[X] == 30
-    # the same network from a safe place: its move is played
-    game.ram[X] = START
-    player = PlayerAI(game, book, NO_LIVES_LOST, policy=policy_for(game, book, "hold Left"))
+    # the same network from a safe place, after a full search: its move is played
+    game = charger()
+    player = PlayerAI(game, book, NO_LIVES_LOST, settings=NO_CARRY, policy=net)
+    one_move(player, game)
     assert player(record_of(game)) == frozenset({LEFT})
     assert player.policy_moves == 1
 
@@ -242,8 +274,8 @@ def test_e3_the_player_searches_when_the_networks_line_breaks_a_guard() -> None:
 def test_e3_the_last_move_played_is_what_the_network_sees_next() -> None:
     game = charger()
     book = lab_notebook(game)
-    net = policy_for(game, book, "hold Fire")
-    player = PlayerAI(game, book, NO_LIVES_LOST, policy=net)
+    net = policy_for(game, book, "hold Right")
+    player = PlayerAI(game, book, NO_LIVES_LOST, settings=NO_CARRY, policy=net)
     seen: list[np.ndarray] = []
     real = net.best
 
@@ -252,16 +284,75 @@ def test_e3_the_last_move_played_is_what_the_network_sees_next() -> None:
         return real(x)
 
     net.best = best  # type: ignore[method-assign, assignment]
-    for _ in range(9):
-        held = player(record_of(game))
-        game.set_buttons(held or ())
-        game.advance_frames(1)
-    assert held == frozenset({FIRE})
-    fire = net.actions.index("hold Fire")
-    assert seen[0][-len(net.actions) :].tolist() == [0.0] * len(net.actions)
-    after = seen[1][-len(net.actions) :]
-    assert after[fire] == 1.0
-    assert after.sum() == 1.0
+    searched = one_move(player, game)  # a full search: the network isn't asked
+    assert seen == []
+    assert one_move(player, game) == frozenset({RIGHT})
+    assert one_move(player, game) == frozenset({RIGHT})
+    last = [x[-len(net.actions) :] for x in seen]
+    names = list(net.actions)
+    chosen = next(o.name for o in player.options if frozenset(o.steps[0]) == searched)
+    assert last[0].tolist() == [float(n == chosen) for n in names]  # the search's move
+    assert last[1].tolist() == [float(n == "hold Right") for n in names]  # the network's
+
+
+def test_e3_without_a_policy_nothing_is_asked_of_a_network() -> None:
+    game = charger()
+    book = lab_notebook(game)
+    player = PlayerAI(game, book, NO_LIVES_LOST, settings=NO_CARRY)
+    for _ in range(3):
+        one_move(player, game)
+    assert (player.thoughts, player.policy_moves) == (3, 0)
+
+
+# --- E7: a safe move that changes nothing can't be played for ever -----------------------------
+
+
+class Still(Charger):
+    """The charging game frozen: no button does anything; only a clock beside the position (at
+    RAM 0x0001) counts every frame, so every future sees something new, the same for each."""
+
+    def _tick(self) -> None:
+        self.ram[1] = (self.ram[1] + 1) % 256
+
+
+def still() -> tuple[Still, Notebook]:
+    game = Still()
+    game.connect()
+    book = lab_notebook(game)
+    # what the lab would believe had Right once moved the position: it explores beside it
+    held = Evidence(
+        EvidenceKind.EXPERIMENT,
+        "held Right",
+        trials=2,
+        details={"button": "Right", "touched": [["RAM", X]]},
+    )
+    book.record(Finding("control: Right", "Right moves RAM 0x0000", Confidence.HIGH, (held,)))
+    return game, book
+
+
+@pytest.mark.parametrize("carry_on", [False, True])
+def test_e7_a_full_search_at_least_every_carry_most_plus_one_moves(carry_on: bool) -> None:
+    game, book = still()
+    net = policy_for(game, book, "hold Fire")  # safe, and changes nothing
+    settings = PlayerSettings(carry_on=carry_on)
+    player = PlayerAI(game, book, NO_LIVES_LOST, settings=settings, policy=net)
+    kinds = ""  # S a full search, N the network's move, C a carried move
+    for _ in range(30):  # within the clock's 256 frames: every future still sees something new
+        before = (player.thoughts, player.policy_moves, player.carries)
+        one_move(player, game)
+        after = (player.thoughts, player.policy_moves, player.carries)
+        (kind,) = [k for k, b, a in zip("SNC", before, after, strict=True) if a == b + 1]
+        kinds += kind
+        assert game.ram[X] == START  # nothing moved
+    most = settings.carry_most
+    assert most == 8
+    runs = [len(r) for r in kinds.split("S")[1:]]
+    assert kinds[0] == "S"
+    assert max(runs) <= most  # a full search at least every carry_most + 1 moves
+    if carry_on:  # carried moves fill the room; carried and the network's count together
+        assert kinds == ("S" + "C" * most) * 3 + "SCC"
+    else:  # the network's move, as long as the bound lets it, then a full search
+        assert kinds == ("S" + "N" * most) * 3 + "SNN"
 
 
 def test_e3_a_policy_that_doesnt_fit_the_player_is_refused() -> None:
@@ -281,18 +372,18 @@ def test_e3_a_policy_that_doesnt_fit_the_player_is_refused() -> None:
 
 
 def test_e4_a_counted_attempt_with_the_network_has_cheats_off_no_writes_and_a_replay() -> None:
-    """A game where charging can start where play starts (the zone takes in the start), so the
-    network's most likely move, practised, finishes the level; the level end is what step 3
-    would have found (E1), given here as a finding."""
-    game = charger(zone=(START - 10, 130))
-    book = lab_notebook(game)
-    level = place(LEVEL, value_subject=LEVEL_VALUE, after=2)
-    seen = tuple(
-        Evidence(EvidenceKind.RECORDING, "seen", frames=(Frame(k),), details=level) for k in (1, 2)
-    )
-    book.record(Finding(END_OF_LEVEL, "a level ends", Confidence.HIGH, seen))
+    """The scripted side-scroller, whose level the player finishes without a network, with a
+    network set by hand to like "hold Right+Jump" best (no training, so the same on every
+    machine): its move is played where the carry's conditions let it (plan change of 6
+    December), and the counted run is as honest as without it."""
+    game = scroller()
+    book = scroller_notebook(game)
     engine = CheatEngine(game)
-    trained = practise(game, engine, book, start=game.save_state(), frames=20_000)
+    spec = GameEnvironment(game, book, start=game.save_state()).spec
+    net = Network(spec.names(), spec.actions, seed=0, spec={"observation": spec.to_data()})
+    net.params["wp"][:] = 0.0
+    net.params["bp"][:] = 0.0
+    net.params["bp"][spec.actions.index("hold Right+Jump")] = 1.0
     game.power_on()
     switched: list[object] = []
     engine.add_listener(switched.append)
@@ -315,16 +406,11 @@ def test_e4_a_counted_attempt_with_the_network_has_cheats_off_no_writes_and_a_re
         patch.setattr(PlayerAI, "__init__", init)
         patch.setattr(engine, "verify_off", verify_off)
         report = attempt(
-            game,
-            engine,
-            book,
-            NO_LIVES_LOST,
-            settings=AttemptSettings(tries=1),
-            policy=trained.network,
+            game, engine, book, NO_DAMAGE, settings=AttemptSettings(tries=1), policy=net
         )
     (player,) = players
-    assert player.policy is trained.network
-    assert player.policy_moves > 0  # the network chose moves
+    assert player.policy is net
+    assert player.policy_moves == 9  # the network chose moves (measured: 9 of them)
     assert switched == []  # no cheat was ever switched
     assert len(verified) >= 2  # verified off before the run, and again at its close
     assert engine.active == ()
@@ -334,3 +420,21 @@ def test_e4_a_counted_attempt_with_the_network_has_cheats_off_no_writes_and_a_re
     assert report.proven is run
     assert run.proof is not None
     assert run.proof.holds  # replayed from the clean start: the same verdict
+
+
+# --- E6: the practice game, every step, the default settings -----------------------------------
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6, 7, 13, 99])
+def test_e6_the_practice_game_does_all_seven_steps_at_the_default_settings(seed: int) -> None:
+    """Plan change (6 December): seed 2 failed step 3 when the network played it with a
+    progress value named; now that it plays there as on main, every seed is done. The practice
+    game is reached through its adapter only, as every lab test does."""
+    game = PracticeAdapter(seed)
+    game.connect()
+    demo = demonstrate(game, settings=DemoSettings())
+    assert demo.complete, demo.report()
+    assert [s.outcome for s in demo.steps] == [StepOutcome.DONE] * 7
+    assert demo.steps[2].lines[0].startswith("practised ")
+    assert demo.steps[2].lines[1] == "reached a part of the game not reached before"

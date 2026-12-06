@@ -142,6 +142,7 @@ class MainWindow(QMainWindow):
             on_result=self._lab_result,
             on_findings=self._lab_findings,
             kept=lambda: self.notebook,
+            store=lambda: self.store,  # T-734: the network is kept beside the notebook
             settings=demo_settings,
             lay_out_sections=False,  # they are panels of the Game tab
         )

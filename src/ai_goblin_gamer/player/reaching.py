@@ -14,9 +14,11 @@ it plays nothing beyond the cheat's test (T-729).
 With ``most`` (T-733, folded into T-734) it plays on in stretches of ``frames``, looking after
 each for what it is after (a progress value higher than before, or with none named one found),
 until it finds it or the next stretch would take it past ``most``. With a ``network`` (T-734)
-the network chooses the moves, drawn from its policy, and goes on learning as it plays
-(``practise`` with the cheat on), each stretch carrying on where the last one stopped, from the
-clean start ``start``.
+and no progress value named, the network chooses the moves, drawn from its policy, and goes on
+learning as it plays (``practise`` with the cheat on), each stretch carrying on where the last
+one stopped, from the clean start ``start``. With a progress value named it plays exactly as
+without a network (the planner's plan change of 6 December: the explorer found further on
+the practice game where the network, there, did not).
 """
 
 from __future__ import annotations
@@ -185,8 +187,9 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
 
     ``most``: play on in stretches of ``frames`` until what it is after is seen or the next
     stretch would pass ``most``; ``progress`` is told after each stretch that showed nothing.
-    ``network``: the network chooses and learns (see the module's docstring), from ``start``
-    (the moment it is called at when None), keeping it in ``store`` when given.
+    ``network``: with no progress value named, the network chooses and learns (see the
+    module's docstring), from ``start`` (the moment it is called at when None), keeping it in
+    ``store`` when given; with one named it is not used.
     """
     _check_reach(adapter, engine, notebook, frames, chunk, settings)
     if most is not None and _whole(most, "most") < frames:
@@ -226,7 +229,7 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
         return found
 
     practice = None
-    if network is not None:
+    if network is not None and not places:
         learning = _Learning(network, start, store, seed, tell)
         practice = _learn(adapter, engine, notebook, tested, frames, limit, learning, seen)
         recordings, played = list(practice.recordings), practice.frames

@@ -43,6 +43,7 @@ from ai_goblin_gamer.player.demonstration import (
     DemoStep,
     StepOutcome,
 )
+from ai_goblin_gamer.player.network import Network
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, PROVEN
 from ai_goblin_gamer.ui.avi import read_avi
@@ -366,17 +367,14 @@ def strip_shown(view: LabView, seen: Seen, result: Demonstration) -> None:
     assert below  # it finished a level: the stage it started in is done
     assert all(s.state is StageState.DONE for s in below)
     assert all(s.state is StageState.TO_COME for s in run.stages if s.value > current.value)
-    # Updated on purpose by T-734 (was 0, "no damage taken"): the run the network guides takes
-    # two hits on its way, which the challenge allows (no life lost); the strip counts what the
-    # referee counted.
-    assert run.health_lost == 2
+    assert run.health_lost == 0  # no damage taken, as the referee found
     assert run.lives_lost == 0
     assert run.progress is not None
     shown = view.run_strip
     assert shown.strip == seen.strips[-1] == ends[-1]  # the last counted run, at its end
     assert [state for _, state in shown.chip_texts()] == [s.state for s in run.stages]
     assert shown.route.text() == f"{run.progress}:"
-    assert shown.counters.text().startswith("Health lost 2")  # T-734: was "Health lost 0"
+    assert shown.counters.text().startswith("Health lost 0")
     column = view.layout()
     assert column is not None
     under = column.indexOf(view.run_strip)
@@ -397,7 +395,7 @@ def card_shown(view: LabView, result: Demonstration) -> None:
     assert card == end_card(run, result.notebook)
     assert card.title == f"You have mastered {run.challenge.name}"
     assert card.frames == len(run.inputs)  # the counted run's own time, not the cheated one's
-    assert card.hits == 2  # T-734 (was 0, "it passed without a hit"): two hits, as the strip
+    assert card.hits == 0  # it passed without a hit
     assert view.end_card.isVisible()
     column = view.layout()
     assert column is not None
@@ -869,6 +867,51 @@ def test_f1_t734_the_status_label_shows_the_practice_as_it_goes(
     assert count >= 1
     assert [int(m[1]) for m in told[:count] if m] == list(range(1, count + 1))
     assert said[first + 2 + count] == "step 3 of 7: scouting further with a cheat"
+
+
+def test_f2_t734_the_window_keeps_the_network_and_the_next_run_carries_on(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-734 F2 (plan change of 6 December): the window hands the lab the game's store, so a
+    second run loads the network the first one kept and its training carries on."""
+    game = PracticeAdapter(13)
+    window = MainWindow(adapter_factory=lambda: game, store_folder=tmp_path, demo_settings=SHORT)
+    try:
+        window.game_view.connect_emulator()
+        store = window.store
+        assert store is not None
+        view = window.lab_view
+        said: list[str] = []
+        heard = view._on_now
+
+        def on_now(text: str) -> None:
+            heard(text)
+            said.append(text)
+
+        monkeypatch.setattr(view, "_on_now", on_now)
+        assert not store.network_path.exists()
+        new = (
+            "step 3 of 7: practising with the network: practice: starting a new network (no "
+            "network is kept for this game yet)"
+        )
+        steps = []
+        for run in (1, 2):
+            said.clear()
+            assert view.start()
+            wait_until(qapp, lambda: not view.busy, LONG)
+            assert view.result is not None
+            assert "step 3 of 7: practising with the network" in said
+            assert (new in said) is (run == 1)  # the second run starts from the kept one
+            kept = store.load_network()
+            assert kept is not None
+            steps.append(Network.from_bytes(kept).adam.t)
+        assert steps[0] > 0
+        assert steps[1] > steps[0]  # Adam's steps went on counting from the kept network
+        assert sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".npz") == [
+            store.network_path.name
+        ]
+    finally:
+        window.close()
 
 
 # --- T-703: the rules panel says whether the challenge is being played, and what its marks mean -

@@ -722,14 +722,9 @@ PRACTISING = [
         )
     ),
 ]
-SCOUTING = [
-    f"step 3 of 7: scouting further with a cheat: {text}"
-    for text in (
-        "frame 1500 of up to 6000, no level end seen yet",
-        "frame 3000 of up to 6000, no level end seen yet",
-        "practice attempt 1: attempt score 19.86 (best 19.86, last 10 average 19.86)",
-    )
-]
+# Plan change (6 December): a progress value is named here, so scouting plays as on main and
+# says nothing more (the network plays step 3 only where none is named).
+SCOUTING: list[str] = []
 
 
 EVERY_NOW = [
@@ -744,9 +739,9 @@ EVERY_NOW = [
     *checking(LIMIT_CHECKS),  # T-719
     *running_out(RUN_OUTS),  # T-719
     "step 2 of 7: measuring what gets out of a hit",
-    # Updated on purpose by T-734: step 3 now practises with the network first (12 texts), and
-    # its scouting tells each stretch and each practice attempt (3 texts). Measured: the practice
-    # game, seed 13, WHOLE. Old: "scouting further with a cheat" came straight after the hit.
+    # Updated on purpose by T-734: step 3 now practises with the network first (12 texts); its
+    # scouting says what it said on main. Measured: the practice game, seed 13, WHOLE. Old:
+    # "scouting further with a cheat" came straight after the hit.
     *PRACTISING,
     "step 3 of 7: scouting further with a cheat",
     *SCOUTING,
@@ -1360,7 +1355,7 @@ T734_ADDED = {
         "it looks like the game's own score [high, 12 pieces of evidence]",
         "   practised 8 attempts: attempt score from S to S",
         "   reached a part of the game not reached before",
-        T734_ALL,
+        [GAME_SCORE, PRACTICE],  # scouting as on main (a progress value is named): no practice
     ),
     "scripted side-scroller": (  # step 2 not done: step 3 skipped, as on main
         T734_NONE_FOUND,
@@ -1453,17 +1448,17 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
 # 23ba4fe6d6552c70091666590e8e2da28548adc923ffd0e7a61b896354fba7fd and the frames 16234; the
 # frames are again 17746, as before T-729. The findings, and the other two, are unchanged.
 #
-# T-734 updates the seed-13 whole demonstration, measured on its branch and diffed against main
-# at b4a472e line by line and step by step: with what T-734 adds left out (``without_views``),
-# every step and finding is main's but the counted attempt, which the network now guides: it
-# passes at frame 466 with 366 inputs (was frame 510 with 410 inputs; steps 5, 6 and 7 say so).
-# The steps' digest was b27b2ecf6311abd11e2292750ca38ef5ca7b77b27d44afc292c3fc101780ce8f; the
-# findings' digest and count are unchanged. Frames by step: steps 1, 2, 4 and 7 the same; step 3
-# 55,968 to 52,604 (20,000 of practice, then two stretches of 1,500 with infinite lives, and the
-# checks without cheats), step 5 8,196 to 1,468, step 6 410 to 366: the frames were 122,499 and
-# are 112,363, and MAIN_REQUESTS_WHOLE's were advance_frames 122,499, current_frame 387,929,
-# game_id 9,381, load_state 9,498, read_memory 131,155, release_state 2,803, save_state 2,810,
-# screen 1,460, set_buttons 122,562, write_memory 20,662 (connect and power_on unchanged).
+# T-734 updates the seed-13 whole demonstration, measured on its branch (after the planner's plan
+# change of 6 December) and diffed against main at b4a472e line by line and step by step: with
+# what T-734 adds left out (``without_views``), every step and finding is main's, so the digests
+# and the count are main's. Step 2 names a progress value here, so step 3 plays with the cheat as
+# on main, after 20,000 frames of practice. Frames by step: steps 1, 2, 4, 6 and 7 the same; step
+# 3 55,968 to 75,968 (the practice); step 5 8,196 to 8,356 (the network's move imagined, 16
+# frames, before each of 10 full searches, never good enough to be played: the run is main's,
+# frame 510, 410 inputs). So the frames were 122,499 and are 142,659, and MAIN_REQUESTS_WHOLE's
+# were advance_frames 122,499, current_frame 387,929, game_id 9,381, load_state 9,498,
+# read_memory 131,155, release_state 2,803, save_state 2,810, set_buttons 122,562 (connect,
+# power_on, screen and write_memory unchanged).
 MAIN_ON = {
     "practice game, seed 99": (
         "25ddd99cbcaa63e6ea640e29ab10c1bee18e1e9ddaf7c802c051be62515910fd",  # T-731
@@ -1472,10 +1467,10 @@ MAIN_ON = {
         17746,  # T-731
     ),
     "practice game, seed 13, every step": (
-        "85c0badc0fd83976ec27a9f9140292e28efd81d5d534560a3d8d561c07dbd888",  # T-734
+        "b27b2ecf6311abd11e2292750ca38ef5ca7b77b27d44afc292c3fc101780ce8f",
         139,
         "4c1ee3af44cc9ff74866361a48af11c994d8d20761fe5f8042d69acc9b3ed5c1",  # T-729
-        112363,  # T-734
+        142659,  # T-734
     ),
     "scripted side-scroller": (
         "36cf5d787b28f0581820e1da2ea55c7ce2d94ab1568ab6c5585b6205f482dc32",
@@ -1485,18 +1480,18 @@ MAIN_ON = {
     ),
 }
 MAIN_REQUESTS_WHOLE = {  # T-734's, as said above (T-719's before)
-    "advance_frames": 97363,
+    "advance_frames": 127659,
     "connect": 1,
-    "current_frame": 304943,
-    "game_id": 5196,
-    "load_state": 5306,
+    "current_frame": 393440,
+    "game_id": 9412,
+    "load_state": 9537,
     "power_on": 1,
-    "read_memory": 102924,
-    "release_state": 1471,
-    "save_state": 1478,
-    "screen": 2220,
-    "set_buttons": 97427,
-    "write_memory": 24738,
+    "read_memory": 136363,
+    "release_state": 2824,
+    "save_state": 2831,
+    "screen": 1460,
+    "set_buttons": 127731,
+    "write_memory": 20662,
 }
 
 

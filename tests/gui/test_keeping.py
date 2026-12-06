@@ -15,7 +15,7 @@ from scroller_game import GAME, HEALTH, Scroller, finding, place
 from ai_goblin_gamer.adapters import ScreenImage
 from ai_goblin_gamer.challenges import load_counted_runs
 from ai_goblin_gamer.cheats import Cheat, CheatKind, load_cheats, save_cheats
-from ai_goblin_gamer.core import AdapterError, GameId, StorageError
+from ai_goblin_gamer.core import AdapterError, GameId, InvalidValueError, StorageError
 from ai_goblin_gamer.player.demonstration import (
     TITLES,
     Demonstration,
@@ -233,6 +233,7 @@ class Script:
         self.then = then  # another notebook the lab goes on to, and what it records in it
         self.stop: Callable[[], object] | None = None  # the window's Stop, for "stopped"
         self.known: list[Notebook | None] = []  # what it was handed, each time it was started
+        self.stores: list[object] = []  # T-734: the store it was handed, each time
 
     def __call__(
         self,
@@ -244,8 +245,10 @@ class Script:
         decide: Callable[[str], object],
         known: Notebook | None = None,
         now: Callable[[str], object] | None = None,
+        store: object = None,  # T-734: the window passes the game's store
     ) -> Demonstration:
         self.known.append(known)
+        self.stores.append(store)
         book = Notebook(self.game)
         look(book)  # as the lab does once step 1 is done
         for found in self.findings:
@@ -672,6 +675,39 @@ def test_the_lab_is_handed_a_copy_of_what_the_window_holds_for_the_game(
     assert known(window.notebook) == {"a": A, "b": B, "old": OLD}
     run(qapp, window)  # and each start is handed what the window holds then
     assert known(script.known[1]) == {"a": A, "b": B, "old": OLD}
+
+
+def test_t734_f2_the_lab_is_handed_the_games_own_store_for_its_network(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    windows: list[MainWindow],
+    tmp_path: Path,
+) -> None:
+    """T-734 F2: each start is handed the window's store for the game, where the network is
+    kept; a view with no window, or a store of another game, hands none."""
+    script = Script([A])
+    window = scripted(monkeypatch, windows, tmp_path, script)
+    run(qapp, window)
+    assert window.store is not None
+    assert script.stores == [window.store]
+    run(qapp, window)
+    assert script.stores == [window.store, window.store]
+    alone = LabView()
+    assert alone.store is None
+    game = Scroller()
+    game.connect()
+    alone.set_ready(game)
+    assert alone.start()
+    wait_until(qapp, lambda: not alone.busy)
+    assert script.stores[-1] is None
+    with GameStore(tmp_path / "other", OTHER) as other:
+        elsewhere = LabView(store=lambda: other)
+        elsewhere.set_ready(game)
+        assert elsewhere.start()
+        wait_until(qapp, lambda: not elsewhere.busy)
+        assert script.stores[-1] is None  # not this game's: not handed
+    with pytest.raises(InvalidValueError, match="store must be a function"):
+        LabView(store=window.store)  # type: ignore[arg-type]
 
 
 def test_with_nothing_kept_the_lab_is_handed_nothing(

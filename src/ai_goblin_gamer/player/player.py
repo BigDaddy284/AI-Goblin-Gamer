@@ -483,11 +483,14 @@ class PlayerAI:
     search's best (which must be above 0). At most ``carry_most`` moves are carried in a row,
     and a play rule's move is never carried. Otherwise it runs the full search.
 
-    With a ``policy`` (the network trained in practice, T-734), before each full search it
+    With a ``policy`` (the network trained in practice, T-734), when no move is carried it
     imagines the network's most likely move from this very state, as one line over the same
-    horizon with the same guards (as the carry check does), and plays that move when the line
-    breaks nothing; otherwise it searches as without one. Without a policy every choice is
-    exactly as before.
+    horizon with the same guards, and plays that move without a full search under the carry's
+    own conditions: the last full search's best was above 0, the line breaks nothing and scores
+    at least ``CARRY_SHARE`` of that best, and fewer than ``carry_most`` moves (carried or the
+    network's, counted together) have been played since the last full search. Otherwise it
+    searches as without one, so a move that is safe but goes nowhere can't be played for ever.
+    Without a policy every choice is exactly as before.
     """
 
     def __init__(
@@ -581,8 +584,16 @@ class PlayerAI:
 
     def _network_move(self) -> Option | None:
         """The network's most likely move, if imagining it over the same horizon, with the
-        same guards, from this very state breaks nothing (T-734)."""
-        if self.policy is None or self._sight is None:
+        same guards, from this very state breaks nothing and goes as well as a carried move
+        must, within the carry's bound (T-734)."""
+        best = self._last_best
+        if (
+            self.policy is None
+            or self._sight is None
+            or best is None
+            or best <= 0
+            or self.carried >= self.settings.carry_most
+        ):
             return None
         sight = self._sight
         seen = sight.observe(sight.read(self.adapter), self._last_action)
@@ -591,8 +602,9 @@ class PlayerAI:
         line = think_ahead(
             self.adapter, (option,), self._evaluate, depth=self.settings.depth, beam=1
         )
-        if line.choice is None:
-            return None  # its line breaks something: search instead
+        if line.choice is None or line.score is None or line.score < CARRY_SHARE * best:
+            return None  # its line breaks something or goes less well: search instead
+        self.carried += 1  # counted with the carried moves, toward a full search
         return option
 
     def _carry(self) -> Option | None:

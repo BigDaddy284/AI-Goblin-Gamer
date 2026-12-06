@@ -19,7 +19,6 @@ import numpy as np
 import numpy.typing as npt
 
 from ai_goblin_gamer.core import Frame, InvalidValueError
-from ai_goblin_gamer.observation.memory_changes import MemoryChanges
 from ai_goblin_gamer.observation.recording import Recording
 from ai_goblin_gamer.understanding.events import value_series
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
@@ -86,7 +85,7 @@ def _tellers(
     regions = set.intersection(*(set(r.regions) for r in recordings))
     tellers: list[_Teller] = []
     for region in sorted(regions):
-        values = [MemoryChanges(r, region).values for r in recordings]
+        values = [r.values(region) for r in recordings]
         every: npt.NDArray[np.uint8] = np.concatenate(values)
         before = np.stack([values[h.play][h.index - 1] for h in hits])
         for address in range(every.shape[1]):
@@ -129,7 +128,7 @@ def _finding(
         mine = [h for h in hits if h.play == play]
         if not mine:
             continue
-        values = MemoryChanges(recording, teller.region).values[:, teller.address]
+        values = recording.values(teller.region)[:, teller.address]
         at = [int(values[h.index - 1]) for h in mine]
         frames = tuple(Frame(recording.records[h.index].frame.number) for h in mine)
         evidence.append(

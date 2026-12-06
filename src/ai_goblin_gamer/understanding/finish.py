@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
-from collections.abc import Iterable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,7 +26,9 @@ from ai_goblin_gamer.understanding.events import (
     DEFAULT_RARE,
     DEFAULT_SCREEN_CUT,
     DEFAULT_WINDOW,
+    ValueTeller,
     candidate_series,
+    check_telling,
     value_series,
 )
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
@@ -183,15 +186,28 @@ def _progress(
 
 
 def find_progress(
-    recordings: Iterable[Recording], candidates: Iterable[Candidate]
+    recordings: Iterable[Recording],
+    candidates: Iterable[Candidate],
+    *,
+    progress: Callable[[str], None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> tuple[Progress, ...]:
-    """Progress values seen in every recording given, best first."""
+    """Progress values seen in every recording given, best first. ``progress``, when given,
+    is told "value V of N" at least every ``TELL_EVERY_S`` seconds of ``clock`` while the
+    values are gone through (T-729); if it raises, the search stops there."""
+    check_telling(progress, clock)
     chosen, values = _checked(recordings, candidates)
     cuts = [_cuts(r) for r in chosen]
     if not chosen or any(c is None for c in cuts):
         return ()  # without screens a scene change can't be seen
     seen = [c for c in cuts if c is not None]
-    found = [p for c in values if (p := _progress(chosen, seen, c)) is not None]
+    teller = ValueTeller(progress, clock, len(values))
+    found = []
+    for v, candidate in enumerate(values, 1):
+        teller.at(v)
+        found_one = _progress(chosen, seen, candidate)
+        if found_one is not None:
+            found.append(found_one)
     return tuple(sorted(found, key=_rank))
 
 

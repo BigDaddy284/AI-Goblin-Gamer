@@ -1105,23 +1105,34 @@ def test_t4_the_lines_form_area_by_area() -> None:
 # practice game (seed 13) with SMALL settings, which stops after step 3 with step 2 done. The
 # step texts and the findings (subject, a tab, claim; in the notebook's order) are kept as
 # SHA-256 digests of their lines joined with newlines; frames and requests as counted.
-MAIN_STEPS = "cf3b0d70ca6f00aaf2ae682b594c57cb0b6ff6943bdb053c27c9e8b6654ed164"
-MAIN_FINDINGS = "886ed3ac444d522b7977d37d92a5816c4e258ed337f71cbed3aae5ec7b2c0d38"
+#
+# Updated on purpose by T-729 (Parts D and F, the planner's plan of 6 December), measured on its
+# branch: step 3 says "can't judge how far it got: no progress value is named" instead of
+# "nothing further than before" and plays nothing beyond the cheat's test (Part F), and the lives
+# value found by running out says "(values seen 3)" instead of "(values seen 0, 1, 2, 3)", its
+# values coming only from the plays without the cheat (Part D). Nothing else changes. Main's
+# values were: steps cf3b0d70ca6f00aaf2ae682b594c57cb0b6ff6943bdb053c27c9e8b6654ed164, findings
+# 886ed3ac444d522b7977d37d92a5816c4e258ed337f71cbed3aae5ec7b2c0d38 (53), played 17746, requests
+# advance_frames 17746, current_frame 54377, game_id 764, load_state 846, read_memory 16969,
+# release_state 146, save_state 151, screen 444, set_buttons 17788, write_memory 3851 (connect
+# and power_on 1, unchanged). The same frames and requests hold for seed 99 (MAIN_ON).
+MAIN_STEPS = "3328586061036d678b8c4bd7157ed5ad22338a36dd41e66bd19567e215347751"  # T-729
+MAIN_FINDINGS = "9f0b43745caf38157a0b8b80291842693ec7b681d3cee2920e5d8dd3da526aef"  # T-729
 MAIN_FINDING_COUNT = 53
-MAIN_PLAYED = 17746
-MAIN_REQUESTS = {
-    "advance_frames": 17746,
+MAIN_PLAYED = 16234  # T-729
+MAIN_REQUESTS = {  # T-729
+    "advance_frames": 16234,
     "connect": 1,
-    "current_frame": 54377,
-    "game_id": 764,
-    "load_state": 846,
+    "current_frame": 49652,
+    "game_id": 578,
+    "load_state": 659,
     "power_on": 1,
-    "read_memory": 16969,
-    "release_state": 146,
-    "save_state": 151,
-    "screen": 444,
-    "set_buttons": 17788,
-    "write_memory": 3851,
+    "read_memory": 15271,
+    "release_state": 86,
+    "save_state": 91,
+    "screen": 428,
+    "set_buttons": 16274,
+    "write_memory": 3790,
 }
 
 
@@ -1236,17 +1247,27 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
 # sums them in their sorted order, so the alternatives are gone: the seed-13 whole demonstration
 # plays 122,499 frames (with the views' 70 more) and makes MAIN_REQUESTS_WHOLE's requests (with
 # the views' more) on Python 3.11 and 3.13 under every hash seed, the 3.13 values, unchanged.
+#
+# T-729 (Parts D and F) updates two, measured on its branch. Seed 99: step 3 says "can't judge
+# how far it got: no progress value is named" (was "nothing further than before") and plays
+# nothing beyond the cheat's test, and RAM 0x00A6's claim says "(values seen 3)" (was "0, 1, 2,
+# 3"): the steps' digest was a170ffbcc4cc83c580845e1e0b8b1859e3e8bb774bb7c2d2e36682887bf5c577,
+# the findings' 86204859f6e70ffdf8a17c6db6cc2a9b0d6b8457d65587b19d85282ed479d25d (53), the frames
+# 17746; the requests are MAIN_REQUESTS's, updated there. Seed 13, every step: the same steps and
+# frames; three value claims say only the values seen without the cheat (RAM 0x0068 "3", was "1,
+# 2, 3"; RAM 0x0168 and RAM 0x01E1 "1", was "0, 1"), so the findings' digest was T-719's
+# 84a646926894da9417b4948503c25cc597f847436561d809d128770dbe6ed887 (139).
 MAIN_ON = {
     "practice game, seed 99": (
-        "a170ffbcc4cc83c580845e1e0b8b1859e3e8bb774bb7c2d2e36682887bf5c577",
+        "23ba4fe6d6552c70091666590e8e2da28548adc923ffd0e7a61b896354fba7fd",  # T-729
         53,
-        "86204859f6e70ffdf8a17c6db6cc2a9b0d6b8457d65587b19d85282ed479d25d",
-        17746,
+        "33c110f7c77a73ac9b24c831c42c57d9994287bdbfe9ad4cdf194b54d74efd61",  # T-729
+        16234,  # T-729
     ),
     "practice game, seed 13, every step": (
         "b27b2ecf6311abd11e2292750ca38ef5ca7b77b27d44afc292c3fc101780ce8f",
         139,
-        "84a646926894da9417b4948503c25cc597f847436561d809d128770dbe6ed887",  # T-719
+        "4c1ee3af44cc9ff74866361a48af11c994d8d20761fe5f8042d69acc9b3ed5c1",  # T-729
         122499,  # T-719
     ),
     "scripted side-scroller": (
@@ -1736,14 +1757,14 @@ def test_t7_t719_the_now_texts_say_check_and_value_k_of_n() -> None:
     )
 
 
-# The one claim the planner accepted as changed (T-719's plan change, 5 December).
+# The one claim the planner accepted as changed (T-719's plan change, 5 December). Updated on
+# purpose by T-729 (Part D): the values seen are those of the plays without the cheat only; they
+# were "(values seen 0, 1, 2, 3)" in MAIN_0068 and "(values seen 1, 2, 3)" in T719_0068.
 MAIN_0068 = (
-    "RAM 0x0068\tit held still in play and went down only when RAM 0x0193 ran out "
-    "(values seen 0, 1, 2, 3)"
+    "RAM 0x0068\tit held still in play and went down only when RAM 0x0193 ran out (values seen 3)"
 )
 T719_0068 = (
-    "RAM 0x0068\tit held still in play and went down only when RAM 0x00E5 ran out "
-    "(values seen 1, 2, 3)"
+    "RAM 0x0068\tit held still in play and went down only when RAM 0x00E5 ran out (values seen 3)"
 )
 
 
@@ -1772,8 +1793,11 @@ def test_t8_t719_everything_recorded_is_as_with_mains_running_out_in_the_same_ru
         == MAIN_ON["practice game, seed 13, every step"][0]
     )
     assert len(findings_before) == 139
-    assert digest(findings_before) == (  # main's, measured at 9c88aa6 (T-704's T8)
-        "dc47cfc3790270ae70002d95fe63a84d82fc4d2a9fd09be8811db40a11122ea7"
+    # main's, measured at 9c88aa6 (T-704's T8), was
+    # dc47cfc3790270ae70002d95fe63a84d82fc4d2a9fd09be8811db40a11122ea7; T-729 (Part D) changes
+    # three value claims' "values seen" in it, as in MAIN_ON's note, measured on its branch.
+    assert digest(findings_before) == (
+        "0719c497ee45019c07293e9582a00db93fae1d3cd9adf65d770acde8914a79d4"
     )
     assert [same_ids(t) for t in said_after] == [same_ids(t) for t in said_before]
     assert set(findings_before) - set(findings_after) == {MAIN_0068}

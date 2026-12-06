@@ -579,9 +579,14 @@ def test_t8_the_search_tells_where_it_is_every_10_seconds_of_its_clock() -> None
     assert 10 < compared < MOST_KINDS
     assert told  # it told while it compared
     assert len(told) == (clock.read - 1) // 3  # once each 10 seconds (12 s) of its clock
-    pattern = re.compile(rf"looking for relationships, kind (\d+) of {compared}")
-    kinds = [int(m.group(1)) for m in map(pattern.fullmatch, told) if m is not None]
-    assert len(kinds) == len(told)  # every text says the kind and how many are compared
+    # T-729: comparing each value at its limit, the text says which value too.
+    values = len(candidates)
+    pattern = re.compile(
+        rf"looking for relationships, kind (\d+) of {compared}(, value (\d+) of {values})?"
+    )
+    matches = [m for m in map(pattern.fullmatch, told) if m is not None]
+    assert len(matches) == len(told)  # every text says the kind and how many are compared
+    kinds = [int(m.group(1)) for m in matches]
     assert all(1 <= k <= compared for k in kinds)
     # As causes first (kind 1 to N), then as effects of each value at its limit (1 to N again).
     restart = next(i for i in range(1, len(kinds)) if kinds[i] < kinds[i - 1])
@@ -589,6 +594,11 @@ def test_t8_the_search_tells_where_it_is_every_10_seconds_of_its_clock() -> None
     assert kinds[restart:] == sorted(kinds[restart:])
     assert kinds[0] == 1
     assert kinds[restart - 1] == compared
+    assert all(m.group(2) is None for m in matches[:restart])  # as causes: no value
+    at_limit = [(int(m.group(1)), int(m.group(3))) for m in matches[restart:] if m.group(2)]
+    assert len(at_limit) == len(matches) - restart  # at the limit: every text says the value
+    assert all(1 <= v <= values for _, v in at_limit)
+    assert at_limit == sorted(at_limit)  # kind by kind, value by value
 
 
 def test_t8_a_progress_that_raises_stops_the_search_and_bad_tellers_are_refused() -> None:

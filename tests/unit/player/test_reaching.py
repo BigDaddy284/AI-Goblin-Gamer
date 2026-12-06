@@ -13,6 +13,7 @@ from ai_goblin_gamer.cheats import (
     check_limits,
     find_running_out_costs,
     infinite_lives,
+    try_cheat,
 )
 from ai_goblin_gamer.core import (
     Button,
@@ -28,6 +29,7 @@ from ai_goblin_gamer.player import explore_inputs
 from ai_goblin_gamer.player.reaching import (
     LABEL,
     REACHED,
+    TEST_FRAMES,
     ReachOutcome,
     reach_further,
     recheck_further,
@@ -450,3 +452,62 @@ def test_practice_game_level_count_judged_again(seed: int) -> None:
     assert len(progress) >= 2
     for finding in progress:
         assert finding.contradicted == (finding.subject != f"progress: {named}"), finding.subject
+
+
+# --- T-729 Part F: step 3 says when it can't judge --------------------------------------------
+
+
+class Counting(Runner):
+    """The runner, counting every frame it plays."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.played = 0
+
+    def _do_advance_frames(self, count: int) -> None:
+        self.played += count
+        super()._do_advance_frames(count)
+
+
+def without_progress() -> Notebook:
+    """What ``notebook`` knew, lives named, but no "progress: ..." finding: no progress value
+    is named for reaching to judge "further" by."""
+    book = Notebook(GAME)
+    for finding in notebook():
+        if not finding.subject.startswith("progress: "):
+            book.record(finding)
+    assert book.get(f"progress: {NAMES[LEVEL]}") is None
+    assert infinite_lives(book) is not None  # lives is named: a cheat can be made
+    return book
+
+
+def test_f1_with_no_progress_value_it_cant_judge_and_plays_only_the_cheats_test() -> None:
+    # The cheat's test alone, on its own game: the frames and writes it costs.
+    alone = Counting()
+    alone.connect()
+    cheat = infinite_lives(without_progress())
+    assert cheat is not None
+    try_cheat(alone, CheatEngine(alone), cheat, frames=TEST_FRAMES)
+    game = Counting()
+    game.connect()
+    book = without_progress()
+    findings = len(book)
+    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100)
+    assert reach.outcome is ReachOutcome.CANT_JUDGE
+    assert reach.outcome.value == "can't judge how far it got: no progress value is named"
+    assert reach.cheat is not None
+    assert reach.cheat.status is CheatStatus.WORKS  # tested
+    assert reach.recordings == ()
+    assert reach.frames == 0
+    assert game.played == alone.played  # nothing played beyond the cheat's test
+    assert len(game.write_log) == len(alone.write_log)  # nothing written beyond it either
+    assert len(book) == findings  # nothing recorded
+
+
+def test_f1_with_a_progress_value_it_plays_as_before() -> None:
+    game = Counting()
+    game.connect()
+    reach = reach_further(game, CheatEngine(game), notebook(), frames=600, chunk=100)
+    assert reach.outcome is ReachOutcome.REACHED_NEW
+    assert reach.frames == 600
+    assert game.played >= 600 + TEST_FRAMES

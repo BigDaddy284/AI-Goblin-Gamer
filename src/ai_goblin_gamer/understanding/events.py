@@ -8,18 +8,22 @@ big changes are one kind, "many values change at once", so neither the kinds nor
 written about them grow with how many values moved (T-711). Nor does an ordinary occurrence's
 evidence line: it names the first ``MOST_TOGETHER`` changes and counts the rest; its details
 keep them all (T-712).
+
+While it goes through the values it can tell how far it has got ("value V of N"), at least
+every ``TELL_EVERY_S`` seconds of a clock it is given (T-729): what it finds never depends on
+that clock. ``ValueTeller`` does the telling for this stage and the stages that use it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 
 import numpy as np
 import numpy.typing as npt
 
 from ai_goblin_gamer.core import Frame, InvalidValueError
-from ai_goblin_gamer.observation.memory_changes import MemoryChanges
 from ai_goblin_gamer.observation.recording import Recording
 from ai_goblin_gamer.observation.screen_changes import ScreenChanges
 from ai_goblin_gamer.understanding.candidates import Candidate, CandidateKind
@@ -33,13 +37,41 @@ MOST_TOGETHER = 24  # more different values than this changing in one occurrence
 MANY = "many values"  # a big change's part: not a memory value, never a place (as the screen)
 AT_ONCE = "change at once"
 BIG_CHANGE: tuple[tuple[str, str], ...] = ((MANY, AT_ONCE),)
+TELL_EVERY_S = 10.0  # while going through values, how far it has got is told at least this often
+
+
+def check_telling(progress: object, clock: object) -> None:
+    """Refuse a ``progress`` that can't be told and a ``clock`` that can't be read."""
+    if progress is not None and not callable(progress):
+        raise InvalidValueError(f"progress must be callable, got {progress!r}")
+    if not callable(clock):
+        raise InvalidValueError(f"clock must be a function that gives seconds, got {clock!r}")
+
+
+class ValueTeller:
+    """Tells ``progress`` "value V of N" once ``TELL_EVERY_S`` seconds of ``clock`` have gone
+    by since it began or last told; with no ``progress`` it tells nothing and reads no clock."""
+
+    def __init__(
+        self, progress: Callable[[str], None] | None, clock: Callable[[], float], values: int
+    ) -> None:
+        self._progress, self._clock, self._values = progress, clock, values
+        self._last = clock() if progress is not None else 0.0
+
+    def at(self, value: int) -> None:
+        if self._progress is None:
+            return
+        now = self._clock()
+        if now - self._last >= TELL_EVERY_S:
+            self._last = now
+            self._progress(f"value {value} of {self._values}")
 
 
 def value_series(
     recording: Recording, region: str, address: int, size: int = 1, order: str | None = None
 ) -> npt.NDArray[np.int64]:
     """A value's number at every record of the recording (little end first unless "big")."""
-    values = MemoryChanges(recording, region).values
+    values = recording.values(region)  # made once for each recording and area (T-729)
     if address < 0 or size < 1 or address + size > values.shape[1]:
         raise InvalidValueError(f"{region} 0x{address:04X} is outside the recorded region")
     series: npt.NDArray[np.int64] = np.zeros(len(values), dtype=np.int64)
@@ -80,10 +112,12 @@ class Change:
 @dataclass(frozen=True, slots=True)
 class Occurrence:
     changes: tuple[Change, ...]
+    # The frames of its changes, in order: worked out once, when it is made (T-729).
+    frames: tuple[Frame, ...] = field(init=False, repr=False, compare=False)
 
-    @property
-    def frames(self) -> tuple[Frame, ...]:
-        return tuple(sorted({c.frame for c in self.changes}, key=lambda f: f.number))
+    def __post_init__(self) -> None:
+        frames = tuple(sorted({c.frame for c in self.changes}, key=lambda f: f.number))
+        object.__setattr__(self, "frames", frames)
 
     @property
     def values(self) -> int:
@@ -167,12 +201,13 @@ def _is_clock(candidate: Candidate) -> bool:
 
 
 def _value_changes(
-    recording: Recording, candidates: Sequence[Candidate], rare: float
+    recording: Recording, candidates: Sequence[Candidate], rare: float, teller: ValueTeller
 ) -> list[Change]:
     frames = [r.frame for r in recording.records]
     steps = len(frames) - 1
     found: list[Change] = []
-    for candidate in candidates:
+    for v, candidate in enumerate(candidates, 1):
+        teller.at(v)
         if _is_clock(candidate):
             continue
         series = candidate_series(recording, candidate)
@@ -200,8 +235,13 @@ def find_events(
     window: int = DEFAULT_WINDOW,
     rare: float = DEFAULT_RARE,
     screen_cut: float = DEFAULT_SCREEN_CUT,
+    progress: Callable[[str], None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> tuple[EventKind, ...]:
-    """Kinds of event in a recording, most often seen first."""
+    """Kinds of event in a recording, most often seen first. ``progress``, when given, is told
+    "value V of N" at least every ``TELL_EVERY_S`` seconds of ``clock`` while the values are
+    gone through; if it raises, the search stops there."""
+    check_telling(progress, clock)
     if isinstance(window, bool) or not isinstance(window, int) or window < 0:
         raise InvalidValueError(f"window must be a whole number of frames, got {window!r}")
     for value, name in ((rare, "rare"), (screen_cut, "screen_cut")):
@@ -213,7 +253,10 @@ def find_events(
             raise InvalidValueError(f"expected a Candidate, got {candidate!r}")
     if len(recording) < 2:
         return ()
-    changes = _value_changes(recording, chosen, rare) + _screen_changes(recording, screen_cut)
+    teller = ValueTeller(progress, clock, len(chosen))
+    changes = _value_changes(recording, chosen, rare, teller) + _screen_changes(
+        recording, screen_cut
+    )
     changes.sort(key=lambda c: (c.frame.number, c.subject))
     occurrences: list[list[Change]] = []
     for change in changes:

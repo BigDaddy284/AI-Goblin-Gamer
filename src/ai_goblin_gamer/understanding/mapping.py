@@ -194,6 +194,16 @@ def _quiet(_text: str) -> None:
     pass
 
 
+def _after(stage: str, tell: Tell) -> Tell:
+    """``tell`` with the stage before what a stage's search tells ("looking for events, value
+    V of N")."""
+
+    def told(text: str) -> None:
+        tell(f"{stage}, {text}")
+
+    return told
+
+
 def _given_plays(
     inputs: Sequence[Sequence[Iterable[Button]]] | None,
     settings: MappingSettings,
@@ -260,12 +270,20 @@ def _session(
     tell("looking for values that change")
     candidates = tuple(c for region in watched for c in find_candidates(plays[0].recording, region))
     tell("looking for events")
-    observations = [(p.recording, find_events(p.recording, candidates)) for p in plays]
+    observations = [
+        (
+            p.recording,
+            find_events(p.recording, candidates, progress=_after("looking for events", tell)),
+        )
+        for p in plays
+    ]
     events = observations[0][1]
     tell("looking for relationships")
     search = relationship_search(observations, candidates, progress=tell)
     tell("looking for progress")
-    progress = find_progress([p.recording for p in plays], candidates)
+    progress = find_progress(
+        [p.recording for p in plays], candidates, progress=_after("looking for progress", tell)
+    )
     explore.restore()
     tell("trying each button")
     controls = learn_controls(

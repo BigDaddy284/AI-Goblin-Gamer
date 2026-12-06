@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
+
+import numpy as np
+import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import (
@@ -44,6 +47,15 @@ class FrameRecord:
         object.__setattr__(self, "memory", MappingProxyType(dict(self.memory)))
 
 
+def _stacked(records: Sequence[FrameRecord], region: str) -> npt.NDArray[np.uint8]:
+    """The area's bytes at every record, one row per record (read-only)."""
+    values: npt.NDArray[np.uint8] = np.stack(
+        [np.frombuffer(r.memory[region], dtype=np.uint8) for r in records]
+    )
+    values.flags.writeable = False
+    return values
+
+
 @dataclass
 class Recording:
     """An unbroken run of frame records from one game."""
@@ -51,6 +63,9 @@ class Recording:
     game: GameId
     regions: tuple[str, ...]
     _records: list[FrameRecord] = field(default_factory=list, repr=False)
+    _values: dict[str, npt.NDArray[np.uint8]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @property
     def records(self) -> tuple[FrameRecord, ...]:
@@ -63,6 +78,21 @@ class Recording:
         """The inputs of every step after the baseline, in order."""
         return tuple(r.inputs for r in self._records[1:])
 
+    def values(self, region: str) -> npt.NDArray[np.uint8]:
+        """The area's bytes at every record, one row per record (T-729).
+
+        Made once and kept until a record is appended; the array is read-only, so every
+        caller can share it.
+        """
+        if region not in self.regions:
+            raise InvalidValueError(f"region {region!r} was not recorded")
+        if not self._records:
+            raise InvalidValueError("the recording is empty")
+        found = self._values.get(region)
+        if found is None:
+            found = self._values[region] = _stacked(self._records, region)
+        return found
+
     def _append(self, record: FrameRecord) -> None:
         if self._records:
             expected = self._records[-1].frame.advance(1)
@@ -72,6 +102,7 @@ class Recording:
                     f"{record.frame.number}; a recording must be unbroken"
                 )
         self._records.append(record)
+        self._values.clear()  # made again from every record when next asked
 
 
 class Recorder:

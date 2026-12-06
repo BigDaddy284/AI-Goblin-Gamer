@@ -11,6 +11,10 @@ On a game with a thousand values that is hours of play (T-722), so the search is
 (T-719): the holds are tried in ``run_out_order``, the values that changed least in play first
 (something spent changes seldom), each on the first ``RUN_OUT_FRAMES`` of the inputs, at most
 ``MOST_RUN_OUTS`` of them and for at most ``RUN_OUT_SECONDS``; what was left untried is recorded.
+
+A byte's fall is read as a signed step modulo 256 (T-729): from 0 to 255 is a fall of 1, from
+255 to 0 a rise of 1. A value found this way is said to take only the values seen in the plays
+without the cheat.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -48,6 +52,12 @@ from ai_goblin_gamer.understanding import (
 from ai_goblin_gamer.understanding.controls import INPUT_COPY
 from ai_goblin_gamer.understanding.countdowns import countdown_findings
 from ai_goblin_gamer.understanding.places import first_details, usable, value_places
+from ai_goblin_gamer.understanding.starting import _step
+
+# T-724's signed step, applied to whole arrays of bytes at once (its arithmetic is numpy's too).
+_signed_step = cast(
+    Callable[[npt.NDArray[np.int16], npt.NDArray[np.int16]], npt.NDArray[np.int16]], _step
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -122,12 +132,18 @@ def _bytes(recording: Recording, region: str) -> npt.NDArray[np.int16]:
     return np.array(rows, dtype=np.int16)
 
 
+def _steps(play: Recording, region: str) -> npt.NDArray[np.int16]:
+    """Each byte's change from one frame to the next, as a signed step modulo 256 (T-729):
+    from 0 to 255 is a fall of 1, from 255 to 0 a rise of 1. It is ``starting._step`` (T-724),
+    applied to every byte of every frame at once."""
+    values = _bytes(play, region)
+    steps: npt.NDArray[np.int16] = _signed_step(values[:-1], values[1:])
+    return steps
+
+
 def _down_bytes(plays: list[Recording], region: str) -> list[set[int]]:
     """For each play, the addresses that went down at least once."""
-    return [
-        set(np.flatnonzero((np.diff(_bytes(p, region), axis=0) < 0).any(axis=0)).tolist())
-        for p in plays
-    ]
+    return [set(np.flatnonzero((_steps(p, region) < 0).any(axis=0)).tolist()) for p in plays]
 
 
 def _spent_bytes(plays: list[Recording], region: str) -> list[set[int]]:
@@ -137,7 +153,7 @@ def _spent_bytes(plays: list[Recording], region: str) -> list[set[int]]:
     """
     spent = []
     for play in plays:
-        steps = np.diff(_bytes(play, region), axis=0)
+        steps = _steps(play, region)
         moved = steps != 0
         first = np.argmax(moved, axis=0)
         falls = moved.any(axis=0) & (steps[first, np.arange(steps.shape[1])] < 0)
@@ -319,7 +335,9 @@ def _try(
     _contradict_watched(notebook, subject, low, costs, len(with_))
     for (region, address), name in zip(costs_at, costs, strict=True):
         if name not in places:
-            notebook.record(_value_finding(name, region, address, with_, without, subject))
+            value = _value_finding(name, region, address, with_, without, subject)
+            if value is not None:
+                notebook.record(value)
     if not costs:
         return RunOut(subject, cheat, RunOutOutcome.NOTHING, (), "nothing went down only with it")
     finding = _finding(subject, low, costs, len(steps), repeats, experiment.start.id)
@@ -388,11 +406,33 @@ def _value_finding(
     with_: list[Recording],
     without: list[Recording],
     because: str,
-) -> Finding:
-    """A byte play never moved, seen going down only when ``because`` ran out."""
-    seen = sorted(
-        {int(v) for p in (*with_, *without) for v in _bytes(p, region)[:, address].tolist()}
-    )
+) -> Finding | None:
+    """A byte play never moved, seen going down only when ``because`` ran out.
+
+    The values it is said to take come only from the plays without the cheat (T-729): what
+    it showed while a cheat held something else is no measure of its range. The plays with the
+    cheat are still counted in the first evidence's trials, and the values it fell through in
+    them are kept apart as ``fell_through`` (sorted), never used for its range: they tell a
+    count from a switch when it held still in plain play (``roles.is_count``), with the most
+    changes in any one play of each kind (``changes_without``, ``changes_fell``). With no play
+    without the cheat no finding is made (None)."""
+    if not without:
+        LOG.info(
+            "running out: %s went down only with %s held, but no play without the cheat was "
+            "seen, so it is not recorded",
+            name,
+            because,
+        )
+        return None
+    seen = sorted({int(v) for p in without for v in _bytes(p, region)[:, address].tolist()})
+    # What it fell through while ``because`` was held: kept apart, never its range (T-729).
+    fell = sorted({int(v) for p in with_ for v in _bytes(p, region)[:, address].tolist()})
+
+    def most_changes(plays: list[Recording]) -> int:  # in any one play
+        return max(
+            (int((np.diff(_bytes(p, region)[:, address]) != 0).sum()) for p in plays), default=0
+        )
+
     details = {
         "kind": "bounded value",
         "region": region,
@@ -403,6 +443,9 @@ def _value_finding(
         "max": seen[-1],
         "distinct": len(seen),
         "values": tuple(seen),
+        "fell_through": tuple(fell),
+        "changes_without": most_changes(without),
+        "changes_fell": most_changes(with_),
     }
     return Finding(
         name,

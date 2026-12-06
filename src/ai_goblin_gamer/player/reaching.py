@@ -4,7 +4,9 @@ The lab makes an infinite-lives cheat from its own lives value, tests it, and pl
 so a game over can't send it back to the start. The player still thinks ahead before each
 stretch of play, but always with every cheat off: thinking never writes memory. Only the real
 play, the one recorded, has the cheat on. Like a scouting run it is labelled, never counts,
-and everything it shows is marked found with cheats.
+and everything it shows is marked found with cheats. How far it got is judged only by the
+lab's progress values: with none named, it says it can't judge, and plays nothing beyond the
+cheat's test (T-729).
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ class ReachOutcome(Enum):
     NOTHING_NEW = "nothing further than before"
     NO_CHEAT = "no infinite-lives cheat: lives isn't named"
     CHEAT_FAILED = "the infinite-lives cheat didn't hold"
+    CANT_JUDGE = "can't judge how far it got: no progress value is named"
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +173,10 @@ def reach_further(
     if tested.status is not CheatStatus.WORKS:
         return Reach(ReachOutcome.CHEAT_FAILED, tested)
     places = _progress_places(notebook)
+    if not places:
+        # "Further" is judged only by progress values: without one, playing on can't show
+        # anything, so nothing is played (T-729).
+        return Reach(ReachOutcome.CANT_JUDGE, tested)
     before = {s: int(p["max"]) for s, p in places.items()}
     back = adapter.save_state()
     try:

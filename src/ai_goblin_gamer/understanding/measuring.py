@@ -4,17 +4,24 @@ From each saved moment the lab plays each action twice and follows one value fra
 frame: how much it changed, how many frames until it first changed, and whether it went down
 or up. Moments that play differently twice are left out, never turned into numbers. Every
 result is a finding whose evidence is the experiments themselves.
+
+Asked to (``still``, T-729), it also notices a game that stood still: over the last
+``STILL_FRAMES`` frames an action played, it counts the bytes of the watched value's whole
+memory area that changed from one frame to the next, and an action whose count is less than
+``STILL_SHARE`` of doing nothing's from the same moment made the game stand still (a pause, say).
+Doing nothing is never marked, and nothing is marked when doing nothing changes no byte.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.core import Button, Capability, InvalidValueError
 from ai_goblin_gamer.observation.experiments import Experiment, consistent
+from ai_goblin_gamer.observation.recording import Recording
 from ai_goblin_gamer.understanding.events import value_series
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
 from ai_goblin_gamer.understanding.notebook import Notebook
@@ -22,6 +29,8 @@ from ai_goblin_gamer.understanding.roles import Role, role_place
 
 MEASURE = "measure"
 MEASURED = "measured: "  # the start of each measurement's subject
+STILL_FRAMES = 10  # the last frames an action played, over which changing bytes are counted
+STILL_SHARE = 0.25  # fewer changing bytes than this share of doing nothing's: the game stood still
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +91,11 @@ class MomentResult:
     went_down: bool
     went_up: bool
     with_cheats: bool
+    stood_still: bool = False  # the game stood still while it played (T-729; ``still`` only)
+    # Asked to look (``still``): bytes of the area that changed over the last frames played,
+    # and the same count for doing nothing from the same moment; None when not asked.
+    changing: int | None = None
+    changing_idle: int | None = None
 
     @property
     def change(self) -> int:
@@ -191,9 +205,16 @@ def _action(name: object, steps: object) -> tuple[frozenset[Button], ...]:
     return tuple(held)
 
 
+def changing_bytes(recording: Recording, region: str, frames: int = STILL_FRAMES) -> int:
+    """How many bytes of the area changed from one frame to the next over the last ``frames``
+    frames of the recording, each byte counted once."""
+    values = recording.values(region)[-(frames + 1) :]
+    return int((values[1:] != values[:-1]).any(axis=0).sum())
+
+
 def _moment(
     adapter: EmulatorAdapter, watched: Watched, moment: StateHandle, steps: tuple[Any, ...]
-) -> MomentResult | None:
+) -> tuple[MomentResult, Recording] | None:
     dirty = not adapter.state_history(moment).clean
     experiment = Experiment(adapter, [watched.region], screen=False, start=moment, keep=False)
     trials = tuple(experiment.run(steps, "measure") for _ in range(2))
@@ -204,7 +225,7 @@ def _moment(
     )
     before = int(series[0])
     changed = [i for i in range(1, len(series)) if int(series[i]) != before]
-    return MomentResult(
+    result = MomentResult(
         moment.id,
         before,
         int(series[-1]),
@@ -213,6 +234,23 @@ def _moment(
         bool((series[1:] > series[:-1]).any()),
         dirty or any(t.written_to for t in trials),
     )
+    return result, trials[0].recording
+
+
+def _idle_count(
+    adapter: EmulatorAdapter, watched: Watched, moment: StateHandle, frames: int
+) -> int:
+    """Doing nothing's count of changing bytes from ``moment`` over ``frames`` frames."""
+    experiment = Experiment(adapter, [watched.region], screen=False, start=moment, keep=False)
+    played = experiment.run([frozenset[Button]()] * frames, "measure: doing nothing")
+    return changing_bytes(played.recording, watched.region)
+
+
+def _looked(result: MomentResult, changing: int, idle: int, *, doing_nothing: bool) -> MomentResult:
+    """The result with the counts, marked when the game stood still (never for doing
+    nothing, nor when doing nothing changes no byte)."""
+    still = not doing_nothing and idle > 0 and changing < STILL_SHARE * idle
+    return replace(result, stood_still=still, changing=changing, changing_idle=idle)
 
 
 def _finding(
@@ -272,26 +310,42 @@ def run_lab_test(
     *,
     follow: int = 0,
     question: str | None = None,
+    still: bool = False,
 ) -> LabTest:
     """Play each action from each moment and measure the watched value; record findings.
 
-    The game is put back where it was. The lab never writes memory here.
+    With ``still``, each moment's result also says whether the game stood still while the
+    action played (see the module's notes). The game is put back where it was. The lab never
+    writes memory here.
     """
     prepared = _check(adapter, notebook, watched, moments, actions, follow)
     if question is not None and (not isinstance(question, str) or not question.strip()):
         raise InvalidValueError("a lab test's question must be non-empty text")
+    if not isinstance(still, bool):
+        raise InvalidValueError(f"still must be True or False, got {still!r}")
     here = adapter.save_state()
     results = []
+    idle: dict[tuple[str, int], int] = {}  # doing nothing's count, by moment and frames
     try:
         for name, held in prepared.items():
             steps = held + (frozenset(),) * follow
+            doing_nothing = not any(steps)
             measured, unsteady = [], []
             for moment in moments:
-                result = _moment(adapter, watched, moment, steps)
-                if result is None:
+                played = _moment(adapter, watched, moment, steps)
+                if played is None:
                     unsteady.append(moment.id)
-                else:
-                    measured.append(result)
+                    continue
+                result, recording = played
+                if still:
+                    changing = changing_bytes(recording, watched.region)
+                    key = (moment.id, len(steps))
+                    if doing_nothing:
+                        idle.setdefault(key, changing)
+                    elif key not in idle:
+                        idle[key] = _idle_count(adapter, watched, moment, len(steps))
+                    result = _looked(result, changing, idle[key], doing_nothing=doing_nothing)
+                measured.append(result)
             finding = (
                 notebook.record(_finding(name, watched, len(steps), measured)) if measured else None
             )

@@ -1,0 +1,28 @@
+"""T-729 Part G: the version is 0.1.0rc12, and the Windows build's zip is named for it (G1)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from importlib.metadata import version
+
+from assemble import release_name
+
+from ai_goblin_gamer import __version__
+
+
+def test_g1_the_version_is_0_1_0rc12() -> None:
+    assert __version__ == "0.1.0rc12"
+    assert release_name(__version__) == "AI-Goblin-Gamer-0.1.0rc12"
+    said = subprocess.run(
+        [sys.executable, "-m", "ai_goblin_gamer", "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    assert said.stdout.strip() == "ai-goblin-gamer 0.1.0rc12"
+
+
+def test_g1_the_installed_metadata_says_so_too() -> None:
+    assert version("ai-goblin-gamer") == "0.1.0rc12"

@@ -5,11 +5,18 @@ relationships: when a value X at its lowest is followed by another value Y going
 spent to protect Y; when it is followed by the progress value dropping back to its start, the
 game started over. Chains of such links give health, lives and continues. Position comes
 from the lab's own control experiments instead (see ``positions``).
+
+Health, lives and continues are counts. A switch is never named one of them (T-729): a value
+seen at fewer than two values, at only the two ends of a byte (0 and 255), or at only two
+values going back and forth (more than one change). The role then says "not sure" and why.
+The values judged are those seen in play without cheats when it moved there; when it held
+still there, those it fell through while another value was held at its limit
+(``fell_through``).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -44,6 +51,99 @@ _SHAPES: dict[tuple[int, bool], tuple[Role, ...]] = {
     (3, False): (Role.HEALTH, Role.LIVES, Role.CONTINUES),
     (3, True): (Role.HEALTH, Role.LIVES, Role.CONTINUES),
 }
+
+
+COUNTED = (Role.HEALTH, Role.LIVES, Role.CONTINUES)
+BYTE_ENDS = frozenset({0, 255})  # a value seen only at both ends of a byte is a switch
+
+
+def is_count(values_seen: Iterable[int], changes: int | None = None) -> bool:
+    """False for a switch: fewer than 2 different values seen; or exactly 2 that are the two
+    ends of a byte (0 and 255); or exactly 2 and more than one change (it went back and
+    forth). True otherwise, also for 2 values with one change or ``changes`` not known (a
+    count may move once in a short play)."""
+    distinct = set(values_seen)
+    if len(distinct) < 2:
+        return False
+    if len(distinct) == 2:
+        if distinct == BYTE_ENDS:
+            return False
+        if changes is not None and changes > 1:
+            return False
+    return True
+
+
+def _numbers(listed: object) -> list[int] | None:
+    if not isinstance(listed, list | tuple) or not all(
+        isinstance(v, int) and not isinstance(v, bool) for v in listed
+    ):
+        return None
+    return list(listed)
+
+
+def _number(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+@dataclass(frozen=True, slots=True)
+class _Judged:
+    """What a value is judged by: the values, how many changes, and whether they are what it
+    fell through while another value was held at its limit."""
+
+    values: list[int]
+    changes: int | None
+    fell: bool
+
+
+def _values_seen(place: Mapping[str, Any]) -> _Judged | None:
+    """What to judge a value by, from its finding's details: the values seen in play without
+    cheats ("values") and their changes ("changes", else "changes_without") when it moved
+    there (two values or more); when it held still there, those it fell through while another
+    value was held at its limit ("fell_through", "changes_fell"), if listed. None when no
+    values are listed (then it is judged as before T-729)."""
+    values = _numbers(place.get("values"))
+    if values is None:
+        return None
+    if len(set(values)) >= 2:
+        changes = _number(place.get("changes"))
+        if changes is None:
+            changes = _number(place.get("changes_without"))
+        return _Judged(values, changes, fell=False)
+    fell = _numbers(place.get("fell_through"))
+    if fell is None:
+        return _Judged(values, None, fell=False)
+    return _Judged(fell, _number(place.get("changes_fell")), fell=True)
+
+
+def _not_a_count(role: Role, value: str, judged: _Judged) -> Finding:
+    seen, fell = judged.values, judged.fell
+    distinct = sorted(set(seen))
+    if len(distinct) == 2:
+        how = f"only switches between {distinct[0]} and {distinct[1]}"
+    elif distinct:
+        how = f"only took the value {distinct[0]}"
+    else:
+        how = "was never seen at any value"
+    where = (
+        "while another value was held at its limit (it held still in play without cheats)"
+        if fell
+        else "in play without cheats"
+    )
+    search = Evidence(
+        EvidenceKind.RECORDING,
+        f"{value} {how} {where}"
+        + ("" if judged.changes is None else f", changing {judged.changes} time(s)")
+        + "; a count is seen at more than two values, or at two (not both ends of a byte) "
+        "changing once",
+        supports=False,
+        details={"named": value, "values": tuple(distinct), "changes": judged.changes},
+    )
+    return Finding(
+        role.subject,
+        f"not sure: {value} {how}, so it is not counted as {role.value}",
+        Confidence.UNKNOWN,
+        (search,),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +303,7 @@ def name_values(notebook: Notebook) -> tuple[Finding, ...]:
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     places = value_places(notebook)
     named: dict[Role, Finding] = {}
+    unsure: dict[Role, Finding] = {}  # a switch that a chain would have named (T-729)
     # Where chains compete for a role, the best-supported one names it first: a chain resting
     # on checked experiments before one resting only on watching.
     chains = sorted(
@@ -218,12 +319,21 @@ def name_values(notebook: Notebook) -> tuple[Finding, ...]:
         if shape is None:
             continue  # a shape the lab can't name with any certainty
         for role, value in zip(shape, values, strict=True):
-            if role not in named:
-                named[role] = _role_finding(role, value, chain, places[value])
+            if role in named:
+                continue
+            judged = _values_seen(places[value])
+            if (
+                role in COUNTED
+                and judged is not None
+                and not is_count(judged.values, judged.changes)
+            ):
+                unsure.setdefault(role, _not_a_count(role, value, judged))
+                continue
+            named[role] = _role_finding(role, value, chain, places[value])
     position = _position(notebook, places)
     if position is not None:
         named[Role.POSITION] = position
-    return tuple(named.get(role) or _not_found(role) for role in Role)
+    return tuple(named.get(role) or unsure.get(role) or _not_found(role) for role in Role)
 
 
 def _position(notebook: Notebook, places: Mapping[str, Mapping[str, Any]]) -> Finding | None:

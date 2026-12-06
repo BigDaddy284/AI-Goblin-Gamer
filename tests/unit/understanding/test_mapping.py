@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import logging
+import re
 from pathlib import Path
 
 import pytest
@@ -313,11 +314,12 @@ def test_t712_t8_the_relationship_stage_tells_where_it_is_through_map_games_prog
         heard.index("looking for relationships") + 1 : heard.index("looking for progress")
     ]
     assert between  # told while it compared
-    assert all(
-        text.startswith("looking for relationships, kind ")
-        and text.endswith(f" of {report.compared}")
-        for text in between
+    # T-729: comparing each value at its limit, the text says which value too.
+    pattern = re.compile(
+        rf"looking for relationships, kind \d+ of {report.compared}"
+        rf"(, value \d+ of {len(report.candidates)})?"
     )
+    assert all(pattern.fullmatch(text) for text in between)
     assert [h for h in heard if h not in between] == STAGES  # the stages as before
     assert report.relationships == before.relationships
     assert [(f.subject, f.claim, f.confidence) for f in notebook] == [

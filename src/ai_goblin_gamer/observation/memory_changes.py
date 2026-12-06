@@ -48,15 +48,8 @@ class MemoryChanges:
     """
 
     def __init__(self, recording: Recording, region: str) -> None:
-        if region not in recording.regions:
-            raise InvalidValueError(f"region {region!r} was not recorded")
-        records = recording.records
-        if not records:
-            raise InvalidValueError("the recording is empty")
         self.region = region
-        self.values: npt.NDArray[np.uint8] = np.stack(
-            [np.frombuffer(r.memory[region], dtype=np.uint8) for r in records]
-        )
+        self.values: npt.NDArray[np.uint8] = recording.values(region)  # refuses as it did
         self._changed: npt.NDArray[np.bool_] = self.values[1:] != self.values[:-1]
 
     @property

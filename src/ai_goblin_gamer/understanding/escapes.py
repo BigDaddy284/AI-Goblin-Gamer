@@ -5,7 +5,9 @@ start, and each time the hit value (health, or lives if no health is named) went
 moment a few frames before is a moment of danger. From each, the lab plays each action
 (nothing, and each button held) twice through a lab test and counts the moments the value did
 not go down: the action got out of the hit. Moments that play differently twice are left
-out. Nothing is written to memory, and the game is put back where it was.
+out. A moment where the action made the game stand still (a pause, say: far fewer bytes
+changing than with nothing held, T-729) is not counted as getting out, and the finding says
+so. Nothing is written to memory, and the game is put back where it was.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from ai_goblin_gamer.understanding.findings import Confidence, Evidence, Evidenc
 from ai_goblin_gamer.understanding.measuring import (
     ActionResult,
     LabTest,
+    MomentResult,
     Watched,
     run_lab_test,
     watch_role,
@@ -173,25 +176,37 @@ class Escapes:
 
 
 def escaped(result: ActionResult) -> int:
-    """How many of an action's measured moments the value didn't go down."""
+    """How many of an action's measured moments the value didn't go down, the game not
+    standing still (a moment where it stood still is not counted, T-729)."""
     if not isinstance(result, ActionResult):
         raise InvalidValueError(f"expected an ActionResult, got {result!r}")
-    return sum(not m.went_down for m in result.moments)
+    return sum(not m.went_down and not m.stood_still for m in result.moments)
+
+
+def _stood_still(m: MomentResult) -> str:
+    return (
+        f"; the game stood still ({m.changing} bytes changing against {m.changing_idle} with "
+        "nothing held): not counted as getting out"
+    )
 
 
 def _finding(result: ActionResult, role: Role, watched: Watched, lead: int) -> Finding:
     n, got = len(result.moments), escaped(result)
+    still = sum(m.stood_still for m in result.moments)
     claim = (
         f"from {n} moment{'s' * (n != 1)} {lead} frames before a hit, {result.action} got out "
         f"of it {got} of {n} times ({round(100 * got / n)}%), out meaning {role.value} didn't "
         f"go down within {result.frames} frames"
     )
+    if still:
+        claim += f" ({still} moment{'s' * (still != 1)} where the game stood still not counted)"
     evidence = tuple(
         Evidence(
             EvidenceKind.EXPERIMENT,
             f"from save state {m.state}, {result.action} played twice the same way: "
             f"{watched.subject} went from {m.before} to {m.after}"
-            + ("" if m.went_down else " and never went down"),
+            + ("" if m.went_down else " and never went down")
+            + (_stood_still(m) if m.stood_still else ""),
             trials=2,
             state=m.state,
             with_cheats=m.with_cheats,
@@ -207,7 +222,16 @@ def _finding(result: ActionResult, role: Role, watched: Watched, lead: int) -> F
                 "frames": result.frames,
                 "before": m.before,
                 "after": m.after,
-                "escaped": not m.went_down,
+                "escaped": not m.went_down and not m.stood_still,
+                **(
+                    {
+                        "stood_still": True,
+                        "changing": m.changing,
+                        "changing_idle": m.changing_idle,
+                    }
+                    if m.stood_still
+                    else {}
+                ),
             },
         )
         for m in result.moments
@@ -268,6 +292,7 @@ def measure_escapes(
         moments,
         actions,
         question=f"what gets out of a hit {lead} frames before it comes",
+        still=True,
     )
     findings = tuple(
         notebook.record(_finding(result, role, watched, lead))

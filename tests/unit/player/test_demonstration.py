@@ -1145,16 +1145,45 @@ VIEWS_PLAYED = 70
 NO_VIEWS_LINE = "   no memory area shows another's bytes"
 
 
+# T-724: the "how play starts" claim says where a held button raises a value another lowers.
+PLAY_SIGN = re.compile(r"; there a held button raises a value another lowers \([^()]*\)$")
+
+
+def before_t724(finding: Finding) -> str:
+    """A finding's claim as it was before T-724: the play start's without the sign of play."""
+    if finding.subject != PLAY_START:
+        return finding.claim
+    return PLAY_SIGN.sub("", finding.claim)
+
+
 def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
     """The step texts without T-704's line in step 2, and the findings (subject, a tab, claim)
-    without T-704's finding: what the demonstration said and recorded before T-704."""
+    without T-704's finding: what the demonstration said and recorded before T-704.
+
+    Updated on purpose by T-724: the play start's claim is taken without the sign of play it
+    now adds (``before_t724``), so the findings are compared with main's digests; the tests
+    that compare them check the sign itself (``t724_sign``)."""
     assert demo.notebook is not None
     texts = [s.text() for s in demo.steps]
     lines = texts[1].split("\n")
     assert lines[2] == NO_VIEWS_LINE  # after the way-in line
     texts[1] = "\n".join(lines[:2] + lines[3:])
-    findings = [f"{f.subject}\t{f.claim}" for f in demo.notebook if f.subject != VIEWS]
+    findings = [f"{f.subject}\t{before_t724(f)}" for f in demo.notebook if f.subject != VIEWS]
     return texts, findings
+
+
+RIGHT_UP_LEFT_DOWN = "; there a held button raises a value another lowers (Right up, Left down)"
+
+
+def t724_sign(demo: Demonstration) -> str:
+    """The sign of play the play start's claim ends with (T-724): it must be there."""
+    assert demo.notebook is not None
+    start = demo.notebook.get(PLAY_START)
+    assert start is not None
+    found = PLAY_SIGN.search(start.claim)
+    assert found is not None, start.claim
+    assert start.confidence is Confidence.CONFIRMED
+    return found.group()
 
 
 def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
@@ -1168,6 +1197,7 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
     demo = demonstrate(game, settings=SMALL)
     assert demo.notebook is not None
     texts, findings = without_views(demo)
+    assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
     assert [s.number for s in demo.steps] == list(range(1, 8))
     assert digest(texts) == MAIN_STEPS
     assert len(findings) == MAIN_FINDING_COUNT
@@ -1265,6 +1295,7 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     assert views.claim == "no memory area shows another's bytes"
     assert views.confidence is Confidence.CONFIRMED
     said, findings = without_views(demo)
+    assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
     assert digest([same_ids(t) for t in said]) == steps
     assert len(findings) == count
     assert digest(findings) == findings_digest
@@ -1724,6 +1755,7 @@ def test_t8_t719_everything_recorded_is_as_with_mains_running_out_in_the_same_ru
     assert after.complete
     said_before, findings_before = without_views(before)
     said_after, findings_after = without_views(after)
+    assert t724_sign(before) == t724_sign(after) == RIGHT_UP_LEFT_DOWN  # T-724
     assert (
         digest([same_ids(t) for t in said_before])
         == MAIN_ON["practice game, seed 13, every step"][0]

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import random
 from dataclasses import replace
+from typing import Any
 
 import pytest
+from scroller_game import Scroller
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
@@ -17,6 +19,9 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     MemoryRegion,
 )
+from ai_goblin_gamer.observation.memory_changes import ByteChange
+from ai_goblin_gamer.player import demonstration
+from ai_goblin_gamer.player.demonstration import demonstrate
 from ai_goblin_gamer.understanding import (
     Confidence,
     ControlEffect,
@@ -24,6 +29,7 @@ from ai_goblin_gamer.understanding import (
     EvidenceKind,
     Finding,
     Judgement,
+    Notebook,
     Press,
     Verdict,
     learn_controls,
@@ -32,6 +38,7 @@ from ai_goblin_gamer.understanding import (
 from ai_goblin_gamer.understanding.starting import (
     PLAY_START,
     PlayStart,
+    StartPress,
     reach_play,
     retrace_play,
 )
@@ -196,13 +203,29 @@ def test_two_screens_in_a_row_take_two_presses_in_order() -> None:
 
 def test_presses_that_lead_nowhere_better_are_taken_back() -> None:
     # One press is allowed: Start leads to another opening screen, where no more buttons
-    # respond than before, so the game is put back where it started.
+    # respond than before, so the search would put the game back where it started.
+    #
+    # Updated on purpose by T-724 (AC 6, the planner's accepted exception): that moment doesn't
+    # show play, so the lab looks further, and from the screen after Start, Select and 300
+    # frames of nothing lead to play. Was: no presses, frame 0, screen 0. Now: Start tapped,
+    # then Select tapped (rested 270), frame 370, in play.
     adapter = game(START, SELECT)
     start = reach_play(adapter, steps=1)
-    assert start.presses == ()
-    assert adapter.ram[SCREEN] == 0
-    assert start.reached == Frame(0)
+    assert [(p.button, p.press, p.rested) for p in start.presses] == [
+        (START, Press.TAP, 0),
+        (SELECT, Press.TAP, 270),
+    ]
+    assert adapter.ram[SCREEN] == 2
+    assert start.reached == Frame(370)
+    assert start.opposed == (("RAM", POS, "Right", "Left"),)
     assert adapter.states == {}
+    # Without looking further, as before T-724: the game is put back where it started.
+    plain = game(START, SELECT)
+    before = reach_play(plain, steps=1, extra=0)
+    assert before.presses == ()
+    assert plain.ram[SCREEN] == 0
+    assert before.reached == Frame(0)
+    assert plain.states == {}
 
 
 def test_a_menu_whose_buttons_act_once_is_not_play() -> None:
@@ -323,8 +346,13 @@ def test_when_nothing_ever_answers_the_game_is_put_back(monkeypatch: pytest.Monk
     assert not start.found
     assert (start.waited, start.presses) == (0, ())
     assert adapter.frame == 7 == start.reached.number
-    assert len(learned) == 5  # at once, then after 100, 200, 300 and 400 frames: 500 is too long
-    assert learned == [7, 107, 207, 307, 407]
+    # At once, then after 100, 200, 300 and 400 frames: 500 is too long. Updated on purpose by
+    # T-724 (AC 6, the planner's accepted exception): nothing shows play, so the lab looks
+    # further, from frame 7, and judges two more moments: a press followed by 300 frames of
+    # nothing (frame 327; every other press leads to the same moment) and 300 frames of nothing
+    # (frame 307; 600 is past the patience). Was: [7, 107, 207, 307, 407]. The way in is as before.
+    assert len(learned) == 7
+    assert learned == [7, 107, 207, 307, 407, 327, 307]
     assert adapter.states == {}
     assert "waited" not in start.to_finding().evidence[0].details
 
@@ -410,7 +438,10 @@ def test_patience_is_the_most_frames_waited(monkeypatch: pytest.MonkeyPatch) -> 
     adapter = game(START, dead=True)
     learned = count_learning(monkeypatch)
     reach_play(adapter, wait=100, patience=400)
-    assert learned == [0, 100, 200, 300, 400]  # 400 frames of waiting is still within it
+    # 400 frames of waiting is still within it. Updated on purpose by T-724 (AC 6, the
+    # planner's accepted exception): looking further judges a press and its 300 frames of
+    # nothing (frame 320) and 300 frames of nothing (frame 300). Was: [0, 100, 200, 300, 400].
+    assert learned == [0, 100, 200, 300, 400, 320, 300]
 
 
 class WithCartridge(Opening):
@@ -582,12 +613,21 @@ def test_a_screen_other_buttons_answer_is_followed_before_a_bigger_change_on_thi
 
 
 def test_one_press_is_said_as_one_press(caplog: pytest.LogCaptureFixture) -> None:
+    # Updated on purpose by T-724 (AC 6, the planner's accepted exception): with steps=1 the
+    # lab now looks further and reaches play (Start, then Start and 300 frames of nothing,
+    # frame 370), so the line about one press is said without looking further (extra=0), as
+    # before. Was: reach_play(game(START, START), steps=1), ending at frame 0.
+    adapter = game(START, START)
     with caplog.at_level("INFO", logger="ai_goblin_gamer"):
-        reach_play(game(START, START), steps=1)
+        reach_play(adapter, steps=1, extra=0)
     assert caplog.records[-1].getMessage() == (
         "Reaching play: no moment was found where a button steers the game, after 1 press "
         "(Start tapped); back at frame 0, where these buttons do something: Start"
     )
+    looked = game(START, START)
+    start = reach_play(looked, steps=1)
+    assert [(p.button, p.rested) for p in start.presses] == [(START, 0), (START, 270)]
+    assert (start.reached, looked.ram[SCREEN]) == (Frame(370), 2)
 
 
 # --- T-628e: following a way into play found before -------------------------------------------
@@ -727,3 +767,663 @@ def test_a_retrace_is_only_added_to_the_finding_of_that_very_way() -> None:
     seen = Evidence(EvidenceKind.MEMORY_CHANGE, "nothing answered")
     with pytest.raises(InvalidValueError, match="another way into play"):
         way.again(Finding(PLAY_START, unfound.describe(), Confidence.UNKNOWN, (seen,)))
+
+
+# --- T-724: the way into play doesn't stop on a menu ------------------------------------------
+
+MODE, CURSOR, OPTION, COUNT, PLACE, PAD = range(6)
+TITLE_BUTTONS = (LEFT, RIGHT, SELECT, START)
+
+
+class Title(EmulatorAdapter):
+    """A title menu (written for T-724, no game's facts): holding Right keeps moving a cursor
+    up, so Right steers there, and no button lowers it; Select changes an option; Start begins
+    a countdown of ``delay`` frames to play (pressed again, the countdown begins again). In
+    play Left and Right move a place down and up; with ``mirror`` Left moves it up too. With
+    ``upper``, tapping Select in play leads to a mode where every button held keeps moving a
+    byte of its own up (four steer, none lowers anything)."""
+
+    def __init__(
+        self,
+        *,
+        delay: int = 200,
+        mirror: bool = False,
+        in_play: bool = False,
+        upper: bool = False,
+    ) -> None:
+        super().__init__()
+        self.delay, self.mirror, self.in_play, self.upper = delay, mirror, in_play, upper
+        self.ram = bytearray(8)
+        self.frame = 0
+        self.advanced = 0  # every frame played, whatever played it
+        self.held: frozenset[Button] = frozenset()
+        self.states: dict[str, tuple[bytes, int]] = {}
+        self.made = 0
+        self._do_power_on()
+
+    def _do_connect(self) -> Capabilities:
+        return Capabilities(frozenset(Capability), (MemoryRegion("RAM", 8, True),), TITLE_BUTTONS)
+
+    def _do_disconnect(self) -> None:
+        pass
+
+    def _do_game_id(self) -> GameId:
+        return GameId("TEST", "crc32", "00000724")
+
+    def _do_current_frame(self) -> Frame:
+        return Frame(self.frame)
+
+    def _do_advance_frames(self, count: int) -> None:
+        for _ in range(count):
+            self._tick()
+            self.frame += 1
+            self.advanced += 1
+
+    def _tick(self) -> None:
+        ram = self.ram
+        mask = sum(1 << TITLE_BUTTONS.index(b) for b in self.held)
+        new = mask & ~ram[PAD]
+        ram[PAD] = mask  # the game's copy of the pad: every button changes it
+        if ram[MODE] == 0:
+            if ram[COUNT]:
+                ram[COUNT] -= 1
+                if ram[COUNT] == 0:
+                    ram[MODE], ram[PLACE] = 1, 128
+                    return
+            if RIGHT in self.held:
+                ram[CURSOR] = (ram[CURSOR] + 1) % 256
+            if new & (1 << TITLE_BUTTONS.index(SELECT)):
+                ram[OPTION] ^= 1
+            if new & (1 << TITLE_BUTTONS.index(START)):
+                ram[COUNT] = self.delay
+            return
+        if ram[MODE] == 2:
+            for address, button in zip((6, 7, CURSOR, OPTION), TITLE_BUTTONS, strict=True):
+                if button in self.held:
+                    ram[address] = (ram[address] + 1) % 256
+            return
+        if self.upper and new & (1 << TITLE_BUTTONS.index(SELECT)):
+            ram[MODE] = 2
+            return
+        if RIGHT in self.held:
+            ram[PLACE] = (ram[PLACE] + 1) % 256
+        if LEFT in self.held:
+            ram[PLACE] = (ram[PLACE] + (1 if self.mirror else 255)) % 256
+
+    def _do_set_speed(self, percent: int) -> None:
+        pass
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        return bytes(self.ram[address : address + length])
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        self.ram[address : address + len(data)] = data
+
+    def _do_screen(self) -> ScreenImage:
+        return ScreenImage(1, 1, bytes(3))
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        self.held = pressed
+
+    def _do_save_state(self) -> StateHandle:
+        self.made += 1
+        handle = StateHandle(f"t{self.made}")
+        self.states[handle.id] = (bytes(self.ram), self.frame)
+        return handle
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        ram, self.frame = self.states[handle.id]
+        self.ram[:] = ram
+
+    def _do_release_state(self, handle: StateHandle) -> None:
+        del self.states[handle.id]
+
+    def _do_power_on(self) -> None:
+        self.ram[:] = bytes(8)
+        if self.in_play:
+            self.ram[MODE], self.ram[PLACE] = 1, 128
+        self.frame = 0
+
+
+def title(**options: Any) -> Title:
+    adapter = Title(**options)
+    adapter.connect()
+    return adapter
+
+
+def effect(
+    button: Button,
+    press: Press,
+    *changes: tuple[int, int, int],
+    repeatable: bool = True,
+    set_aside: tuple[tuple[str, int], ...] = (),
+) -> ControlEffect:
+    """A control effect written out by hand: each change is (address, idle, pressed) in RAM."""
+    memory = tuple(ByteChange("RAM", address, idle, pressed) for address, idle, pressed in changes)
+    touched = tuple(sorted({("RAM", address) for address, _, _ in changes}))
+    return ControlEffect(
+        button,
+        press,
+        Frame(0),
+        "s0",
+        20,
+        2,
+        repeatable,
+        memory,
+        touched,
+        0.0,
+        0 if changes else None,
+        set_aside,
+    )
+
+
+A = Button("A")
+B = Button("B")
+
+
+def test_t1_t724_a_byte_one_held_button_raises_and_another_lowers_counts() -> None:
+    effects = (
+        effect(RIGHT, Press.TAP, (4, 128, 129)),
+        effect(RIGHT, Press.HOLD, (4, 128, 148)),
+        effect(LEFT, Press.TAP, (4, 128, 127)),
+        effect(LEFT, Press.HOLD, (4, 128, 108)),
+        effect(A, Press.HOLD, (6, 0, 1)),
+    )
+    assert starting.opposed(effects) == (("RAM", 4, "Right", "Left"),)
+    # Two buttons raise it: one entry for each pair, sorted.
+    more = (*effects, effect(B, Press.HOLD, (4, 128, 140)))
+    assert starting.opposed(more) == (("RAM", 4, "B", "Left"), ("RAM", 4, "Right", "Left"))
+
+
+def test_t1_t724_a_byte_only_raised_doesnt_count() -> None:
+    effects = (
+        effect(RIGHT, Press.HOLD, (1, 0, 20)),
+        effect(A, Press.HOLD, (1, 0, 3)),
+        effect(LEFT, Press.HOLD, (2, 0, 1)),
+    )
+    assert starting.opposed(effects) == ()
+
+
+def test_t1_t724_a_byte_the_same_button_raises_and_lowers_doesnt_count() -> None:
+    # Tapped it raises the byte, held it lowers it: only held presses count, so it is lowered
+    # and nothing raises it.
+    effects = (
+        effect(SELECT, Press.TAP, (2, 5, 6)),
+        effect(SELECT, Press.HOLD, (2, 5, 4)),
+        effect(A, Press.HOLD, (6, 0, 1)),
+    )
+    assert starting.opposed(effects) == ()
+
+
+def test_t1_t724_common_and_set_aside_bytes_dont_count() -> None:
+    # Byte 5 every button changes (a copy of the pad); byte 7 changed on its own.
+    effects = (
+        effect(RIGHT, Press.HOLD, (5, 0, 2), (7, 9, 10), set_aside=(("RAM", 7),)),
+        effect(LEFT, Press.HOLD, (5, 3, 1), (7, 9, 8), set_aside=(("RAM", 7),)),
+        effect(A, Press.HOLD, (5, 0, 4), set_aside=(("RAM", 7),)),
+    )
+    assert starting.opposed(effects) == ()
+    # The same moves without the pad copy and with nothing set aside do count.
+    plain = (
+        effect(RIGHT, Press.HOLD, (7, 9, 10)),
+        effect(LEFT, Press.HOLD, (7, 9, 8)),
+        effect(A, Press.HOLD, (6, 0, 4)),
+    )
+    assert starting.opposed(plain) == (("RAM", 7, "Right", "Left"),)
+
+
+def test_t1_t724_a_byte_that_wraps_is_read_the_right_way() -> None:
+    # Held Left takes the byte from 0 to 216: 40 down, not 216 up; held Right from 250 to 14
+    # is 20 up. (Amendment of 6 December: signed steps modulo 256.)
+    effects = (
+        effect(LEFT, Press.TAP, (4, 0, 254)),
+        effect(LEFT, Press.HOLD, (4, 0, 216)),
+        effect(RIGHT, Press.TAP, (4, 0, 2)),
+        effect(RIGHT, Press.HOLD, (4, 0, 40)),
+        effect(A, Press.HOLD, (6, 0, 1)),
+    )
+    assert starting.opposed(effects) == (("RAM", 4, "Right", "Left"),)
+    over = (
+        effect(RIGHT, Press.HOLD, (3, 250, 14)),
+        effect(LEFT, Press.HOLD, (3, 250, 230)),
+        effect(A, Press.HOLD, (6, 0, 1)),
+    )
+    assert starting.opposed(over) == (("RAM", 3, "Right", "Left"),)
+    # Read without the modulo, 0 to 216 would be "up" and nothing would lower the byte.
+    assert starting._step(0, 216) == -40
+    assert starting._step(250, 14) == 20
+    assert starting._step(5, 5) == 0
+    assert starting._step(0, 128) == -128
+
+
+def test_t1_t724_a_menu_choice_moved_once_per_press_doesnt_count() -> None:
+    # Left lowers a choice and Right raises it, once per press: held, each does no more to it
+    # than tapped, so neither steers it.
+    effects = (
+        effect(LEFT, Press.TAP, (2, 3, 2)),
+        effect(LEFT, Press.HOLD, (2, 3, 2)),
+        effect(RIGHT, Press.TAP, (2, 3, 4)),
+        effect(RIGHT, Press.HOLD, (2, 3, 4)),
+        effect(A, Press.HOLD, (6, 0, 1)),
+    )
+    assert starting.opposed(effects) == ()
+    # Only one of the two steers it (Right keeps moving it while held): still not counted.
+    one = (
+        effect(LEFT, Press.TAP, (2, 3, 2)),
+        effect(LEFT, Press.HOLD, (2, 3, 2)),
+        effect(RIGHT, Press.TAP, (2, 3, 4)),
+        effect(RIGHT, Press.HOLD, (2, 3, 23)),
+        effect(A, Press.HOLD, (6, 0, 1)),
+    )
+    assert starting.opposed(one) == ()
+    # A tap that leaves the byte as doing nothing does, and a hold that moves it, steers it.
+    both = (
+        effect(LEFT, Press.TAP),
+        effect(LEFT, Press.HOLD, (2, 3, 1)),
+        effect(RIGHT, Press.TAP),
+        effect(RIGHT, Press.HOLD, (2, 3, 5)),
+        effect(A, Press.HOLD, (6, 0, 1)),
+    )
+    assert starting.opposed(both) == (("RAM", 2, "Right", "Left"),)
+
+
+def test_t1_t724_a_hold_that_didnt_repeat_doesnt_count() -> None:
+    effects = (
+        effect(RIGHT, Press.HOLD, (4, 128, 148), repeatable=False),
+        effect(LEFT, Press.HOLD, (4, 128, 108)),
+        effect(A, Press.HOLD, (6, 0, 1)),
+    )
+    assert starting.opposed(effects) == ()
+    with pytest.raises(InvalidValueError):
+        starting.opposed(["a held button"])  # type: ignore[list-item]
+
+
+TITLE_CLAIM = (
+    "Start tapped: afterwards 2 buttons steer the game (Left, Right), where 1 did before; "
+    "there a held button raises a value another lowers (Right up, Left down)"
+)
+
+
+def test_t2_t724_past_a_title_menu_into_play(caplog: pytest.LogCaptureFixture) -> None:
+    adapter = title()
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        start = reach_play(adapter)
+    # Start tapped, then 30 frames of nothing and 270 more: play began 200 frames after the tap.
+    assert [(p.button, p.press, p.rested, p.responsive_after) for p in start.presses] == [
+        (START, Press.TAP, 270, ("Left", "Right"))
+    ]
+    assert (start.waited, start.responsive_before) == (0, ("Right",))
+    assert start.opposed == (("RAM", 4, "Right", "Left"),)
+    assert start.shows_play
+    assert start.reached == Frame(320) == adapter.current_frame()
+    assert adapter.ram[MODE] == 1
+    assert adapter.states == {}
+    assert adapter.history.clean
+    finding = start.to_finding()
+    assert finding.claim == TITLE_CLAIM
+    assert finding.confidence is Confidence.CONFIRMED
+    assert [list(place) for place in finding.evidence[0].details["opposed"]] == [
+        ["RAM", 4, "Right", "Left"]
+    ]
+    assert PlayStart.from_finding(finding) == start
+    there = bytes(adapter.ram), adapter.frame
+    adapter.power_on()
+    for held in start.steps():
+        adapter.set_buttons(held)
+        adapter.advance_frames(1)
+    assert (bytes(adapter.ram), adapter.frame) == there  # the way recorded leads there
+    lines = [r.getMessage() for r in caplog.records]
+    assert (
+        "Reaching play: no moment so far shows play (a held button that raises a value another "
+        "lowers); looking further from 1 moment, with 300 frames of nothing after each press, "
+        "for up to 30000 frames"
+    ) in lines
+    assert lines[-1] == (
+        "Reaching play: looked further from frame 0: pressed Start (tapped), then 300 frames of "
+        "nothing; at frame 320 these steer: Left, Right; it shows play: RAM 0x0004 (Right up, "
+        "Left down)"
+    )
+    assert (
+        "Reaching play: looked further from frame 0: pressed Right (held), then 300 frames of "
+        "nothing; at frame 320 these steer: Right; no held button raises a value another lowers "
+        "there"
+    ) in lines
+
+
+def test_t2_t724_without_looking_further_it_ends_on_the_menu() -> None:
+    # main's rule: no press makes more buttons steer, so the search ends where it began.
+    adapter = title()
+    start = reach_play(adapter, extra=0)
+    assert (start.presses, start.waited, start.reached) == ((), 0, Frame(0))
+    assert start.responsive == ("Right",)
+    assert start.opposed == ()
+    assert adapter.ram[MODE] == 0
+    finding = start.to_finding()
+    assert finding.claim == (
+        "no press made more buttons steer; 1 already steer the game (Right); not sure: no "
+        "moment was found where one held button raises a value another lowers; the lab "
+        "stopped at the moment where most buttons steer"
+    )
+    assert finding.confidence is Confidence.UNKNOWN
+
+
+def test_t2_t724_a_moment_that_shows_play_is_put_before_one_where_more_buttons_steer() -> None:
+    # Start leads to play at once: three steer (Left and Right move the place down and up;
+    # Select held leads on to a mode that moves a byte). Select there leads to a mode where all
+    # four steer and none lowers anything. The search presses both (more steer after Select),
+    # and ends where play shows, not where most buttons steer.
+    adapter = title(delay=10, upper=True)
+    start = reach_play(adapter)
+    assert [(p.button, p.press, p.rested) for p in start.presses] == [(START, Press.TAP, 0)]
+    assert start.responsive == ("Left", "Right", "Select")
+    assert start.opposed == (("RAM", 4, "Right", "Left"),)
+    assert start.reached == Frame(50)
+    assert adapter.ram[MODE] == 1
+    assert adapter.states == {}
+
+
+def played_further(
+    monkeypatch: pytest.MonkeyPatch, adapter: Title, **options: Any
+) -> tuple[PlayStart, int]:
+    """The way in, and the frames played outside the trials that judge moments."""
+    inside: list[int] = []
+
+    def counted(adapter: EmulatorAdapter, *, frames: int) -> tuple[ControlEffect, ...]:
+        assert isinstance(adapter, Title)
+        before = adapter.advanced
+        effects = learn_controls(adapter, frames=frames)
+        inside.append(adapter.advanced - before)
+        return effects
+
+    monkeypatch.setattr(starting, "learn_controls", counted)
+    start = reach_play(adapter, **options)
+    return start, adapter.advanced - sum(inside)
+
+
+NOT_SURE = (
+    "; not sure: no moment was found where one held button raises a value another lowers; the "
+    "lab stopped at the moment where most buttons steer"
+)
+
+
+@pytest.mark.parametrize(
+    ("extra", "further"),
+    [
+        # Each press there costs 20 + 100 frames: Left (tap, hold), Right (tap, hold), Select
+        # (tap, hold), Start (tap, hold); then waits of 100 frames up to 300.
+        (700, 600),  # five presses; a sixth would make 720
+        (1000, 960),  # every press; a wait would make 1060
+        (30_000, 1260),  # everything: eight presses and three waits
+    ],
+)
+def test_t3_t724_a_game_that_never_shows_play_stops_after_extra_frames(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, extra: int, further: int
+) -> None:
+    # In "play" Left and Right both move the place up: two buttons steer, none lowers anything.
+    options = {"frames": 20, "long_settle": 100, "patience": 300}
+    _, plain = played_further(monkeypatch, title(delay=80, mirror=True), extra=0, **options)
+    adapter = title(delay=80, mirror=True)
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        start, played = played_further(monkeypatch, adapter, extra=extra, **options)
+    # Outside the trials, the search before looking further played the same frames both times.
+    assert played - plain == further
+    assert further <= extra
+    assert start.opposed == ()
+    finding = start.to_finding()
+    assert finding.claim.endswith(NOT_SURE)
+    assert finding.confidence in (Confidence.MEDIUM, Confidence.UNKNOWN)
+    assert adapter.states == {}
+    if extra == 700:  # Start was never tried: the start is where most buttons steer
+        assert (start.presses, start.reached, start.responsive) == ((), Frame(0), ("Right",))
+        assert finding.confidence is Confidence.UNKNOWN
+        back = 0
+    else:  # after Start, 100 frames of nothing: two buttons steer there
+        assert [(p.button, p.press, p.rested) for p in start.presses] == [(START, Press.TAP, 70)]
+        assert start.responsive == ("Left", "Right")
+        assert start.reached == Frame(120) == adapter.current_frame()
+        assert finding.claim == (
+            "Start tapped: afterwards 2 buttons steer the game (Left, Right), where 1 did before"
+            + NOT_SURE
+        )
+        assert finding.confidence is Confidence.MEDIUM
+        back = 120
+    steering = "Right" if extra == 700 else "Left, Right"
+    assert caplog.records[-1].getMessage() == (
+        f"Reaching play: no moment was found where a held button raises a value another "
+        f"lowers, after {further} frames of looking further; back at frame {back}, where these "
+        f"steer: {steering}"
+    )
+
+
+def counted_frames(adapter: EmulatorAdapter) -> list[int]:
+    """Counts every frame the adapter plays from now on (a list of one number)."""
+    played = [0]
+    advance = adapter._do_advance_frames
+
+    def counted(count: int) -> None:
+        played[0] += count
+        advance(count)
+
+    adapter._do_advance_frames = counted  # type: ignore[method-assign]
+    return played
+
+
+@pytest.mark.parametrize(
+    ("which", "played", "steering"),
+    [
+        # Measured on main at cee818c, before T-724 changed anything.
+        ("title in play", 2250, ("Left", "Right")),
+        ("opening in play", 2750, ("Jump", "Left", "Right")),
+    ],
+)
+def test_t4_t724_already_in_play_nothing_more_is_played(
+    monkeypatch: pytest.MonkeyPatch, which: str, played: int, steering: tuple[str, ...]
+) -> None:
+    adapter: Title | Opening = title(in_play=True) if which == "title in play" else game()
+    frames = counted_frames(adapter)
+    learned = count_learning(monkeypatch)
+    start = reach_play(adapter)
+    assert frames == [played]
+    assert learned == [0, 50, 50, 50, 50]  # as on main
+    assert (start.presses, start.reached, start.responsive) == ((), Frame(0), steering)
+    assert start.opposed == (("RAM", 4 if which == "title in play" else POS, "Right", "Left"),)
+    assert start.to_finding().claim.endswith(
+        "; there a held button raises a value another lowers (Right up, Left down)"
+    )
+
+
+def kept_finding(way: PlayStart, *, before_t724: bool = False) -> Finding:
+    """The way's finding, as this task writes it or as one written before it (no sign)."""
+    finding = way.to_finding()
+    if not before_t724:
+        return finding
+    (evidence,) = finding.evidence
+    details = {k: v for k, v in evidence.details.items() if k != "opposed"}
+    return replace(finding, evidence=(replace(evidence, details=details),))
+
+
+def test_t5_t724_a_kept_way_that_still_shows_play_is_followed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    way = reach_play(title())
+    kept = PlayStart.from_finding(kept_finding(way))
+    assert kept == way
+    assert kept is not None
+    assert kept.opposed == (("RAM", 4, "Right", "Left"),)
+    adapter = title()
+    learned = count_learning(monkeypatch)
+    assert retrace_play(adapter, kept)
+    assert adapter.current_frame() == Frame(320)
+    assert adapter.ram[MODE] == 1
+    assert learned == [320]  # the controls learned once, where the way led
+    assert adapter.states == {}
+    # One written before T-724 holds no sign: followed all the same, since it shows play.
+    older = PlayStart.from_finding(kept_finding(way, before_t724=True))
+    assert older is not None
+    assert older.opposed == ()
+    again = title()
+    assert retrace_play(again, older)
+    assert again.current_frame() == Frame(320)
+
+
+def test_t5_t724_a_kept_way_that_no_longer_shows_play_is_not_followed() -> None:
+    way = reach_play(title())
+    # Here, in play, Left moves the place up too: the same buttons steer, none lowers it.
+    adapter = title(mirror=True)
+    assert not retrace_play(adapter, way)
+    assert (bytes(adapter.ram), adapter.frame, adapter.held, adapter.states) == (
+        bytes(8),
+        0,
+        frozenset(),
+        {},
+    )
+
+
+def test_t5_t724_a_way_kept_before_t724_that_ends_on_the_menu_is_not_followed() -> None:
+    # As the user's second game's notebook holds: a way found by main's rule, ending on the
+    # title screen (here: Select tapped, then 30 frames of nothing).
+    adapter = title()
+    adapter.set_buttons([SELECT])
+    adapter.advance_frames(1)
+    adapter.set_buttons([])
+    adapter.advance_frames(49)
+    effects = learn_controls(adapter, frames=20)
+    menu = PlayStart(
+        Frame(0),
+        ("Right",),
+        (StartPress(SELECT, Press.TAP, starting._responsive(effects)),),
+        Frame(50),
+        20,
+        30,
+    )
+    assert menu.responsive == ("Right",)
+    kept = PlayStart.from_finding(kept_finding(menu, before_t724=True))
+    assert kept == menu
+    adapter.power_on()
+    assert not retrace_play(adapter, kept)
+    assert (adapter.frame, adapter.ram[MODE], adapter.states) == (0, 0, {})
+
+
+# T-724 T6 (AC 6): measured on main at cee818c, before T-724 changed anything: the presses
+# (button, press, rested), the frames waited, the frame reached and every frame played.
+MAIN_WAYS = {
+    "practice game, seed 13": (
+        (("Start", "tapped", 0), ("Right", "held", 0)),
+        0,
+        100,
+        4690,
+    ),
+    "practice game, seed 99": (
+        (("Start", "tapped", 0), ("Right", "held", 0)),
+        0,
+        100,
+        4690,
+    ),
+    "scripted side-scroller": ((("Start", "tapped", 0), ("Right", "held", 0)), 0, 100, 3730),
+    "opening: Start": ((("Start", "tapped", 0),), 0, 50, 3790),
+    "opening: Start, Select": ((("Start", "tapped", 0), ("Select", "tapped", 0)), 0, 100, 4830),
+    "opening: Start, boot 300": ((("Start", "tapped", 0),), 360, 410, 5470),
+    "opening: Start, fade 200": ((("Start", "tapped", 240),), 0, 290, 5150),
+    "opening: Start, a menu": ((("Start", "tapped", 0),), 0, 50, 5110),
+    "opening: three menus": ((("Start", "tapped", 0),) * 3, 0, 150, 9830),
+}
+
+
+def main_way_game(which: str) -> EmulatorAdapter:
+    if which.startswith("practice game"):
+        practice = PracticeAdapter(int(which.rsplit(" ", 1)[1]))
+        practice.connect()
+        practice.power_on()
+        return practice
+    if which == "scripted side-scroller":
+        scroller = Scroller()
+        scroller.connect()
+        scroller.power_on()
+        return scroller
+    return {
+        "opening: Start": lambda: game(START),
+        "opening: Start, Select": lambda: game(START, SELECT),
+        "opening: Start, boot 300": lambda: game(START, boot=300),
+        "opening: Start, fade 200": lambda: game(START, fade=200),
+        "opening: Start, a menu": lambda: game(START, menu=True),
+        "opening: three menus": lambda: game(START, START, START, menu=True, every_menu=True),
+    }[which]()
+
+
+@pytest.mark.parametrize("which", list(MAIN_WAYS))
+def test_t6_t724_the_way_in_is_as_on_main(which: str) -> None:
+    presses, waited, reached, played = MAIN_WAYS[which]
+    adapter = main_way_game(which)
+    frames = counted_frames(adapter)
+    start = reach_play(adapter)
+    assert tuple((p.button.name, p.press.value, p.rested) for p in start.presses) == presses
+    assert (start.waited, start.reached.number) == (waited, reached)
+    assert frames == [played]
+    assert start.shows_play  # and now it says so
+    assert start.to_finding().confidence is Confidence.CONFIRMED
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"extra": -1},
+        {"extra": True},
+        {"extra": 1.5},
+        {"long_settle": 0},
+        {"long_settle": False},
+        {"long_settle": 30},  # no longer than the settle
+        {"long_settle": 100, "settle": 100},
+        {"long_settle": "300"},
+    ],
+)
+def test_t7_t724_bad_extra_and_long_settle_refused(bad: dict[str, object]) -> None:
+    adapter = title()
+    with pytest.raises(InvalidValueError):
+        reach_play(adapter, **bad)  # type: ignore[arg-type]
+    assert (adapter.frame, adapter.states) == (0, {})
+
+
+class StepTwoSaidError(Exception):
+    """The test has seen what it came for: step 2 was said."""
+
+
+def test_t5_t724_the_demonstration_searches_again_past_a_kept_menu_way(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The user's second game's case: the notebook kept a way (found before T-724) that ends
+    # on the title screen. It is not followed; the search is made, and it reaches play.
+    caplog.set_level("INFO", logger="ai_goblin_gamer")
+    adapter = title()
+    menu = PlayStart(
+        Frame(0), ("Right",), (StartPress(SELECT, Press.TAP, ("Right",)),), Frame(50), 20, 30
+    )
+    known = Notebook(adapter.game_id())
+    known.record(kept_finding(menu, before_t724=True))
+    searched: list[int] = []
+
+    def noted(adapter: EmulatorAdapter) -> PlayStart:
+        searched.append(adapter.current_frame().number)
+        return reach_play(adapter)
+
+    monkeypatch.setattr(demonstration, "reach_play", noted)
+    said: list[str] = []
+    books: list[Notebook] = []
+
+    def look(book: Notebook) -> None:
+        books.append(book)
+        if len(said) == 2:
+            raise StepTwoSaidError
+
+    with pytest.raises(StepTwoSaidError):
+        demonstrate(adapter, known=known, say=said.append, look=look)
+    assert searched == [0]  # searched for, from power-on
+    assert (
+        "Reaching play: the way into play kept from before no longer leads there; searching again"
+    ) in caplog.text
+    assert "kept from before" not in said[1]
+    assert "pressed 1 button(s) to reach play (frame 320)" in said[1]
+    start = books[-1].get(PLAY_START)
+    assert start is not None
+    assert start.claim == TITLE_CLAIM
+    assert start.confidence is Confidence.CONFIRMED
+    assert books[-1].started_empty  # nothing kept was used

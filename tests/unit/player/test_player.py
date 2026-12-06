@@ -8,6 +8,10 @@ finishes the level. A noise byte changes every frame whatever is pressed.
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -55,6 +59,7 @@ from ai_goblin_gamer.player import (
     attempt,
     moves,
 )
+from ai_goblin_gamer.player.player import REVISIT_SHARE
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
     Condition,
@@ -341,3 +346,82 @@ def test_a_watcher_that_isnt_a_function_is_refused(bad: dict[str, object]) -> No
     game = connected()
     with pytest.raises(InvalidValueError):
         attempt(game, CheatEngine(game), lab_notebook(game), NO_DAMAGE, **bad)  # type: ignore[arg-type]
+
+
+# --- T-713: novelty is the same whatever the hash seed -----------------------------------------
+
+ROOT = Path(__file__).resolve().parents[3]
+PATHS = ("practice", "tests/contract", "tests/bizhawk", "tests/helpers", "packaging")  # as pytest
+HASH_SEEDS = ("0", "1", "2", "3")
+
+# Run in a fresh Python: a player that explores 256 bytes has seen 13 moments, the k-th of them
+# k times; a future through all 13 reaches their 3,328 situations, each seen before. Its novelty
+# (what each seen situation adds, 1 / (1 + times seen), summed over them, averaged and weighted;
+# nothing new), exactly, as the hex of the float. Before T-713, on Python 3.11, it differed in
+# its last bits from one hash seed to another (0x1.62b529884d529p-4 with PYTHONHASHSEED=0,
+# ...d534p-4 with 1).
+NOVELTY = """
+import json
+from dataclasses import replace
+
+from scroller_game import NO_DAMAGE, connected, lab_notebook
+
+from ai_goblin_gamer.core import Frame
+from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.player import PlayerAI, PlayerSettings, aims_for
+
+SIZE = 256
+game = connected()
+notebook = lab_notebook(game)
+aims = replace(
+    aims_for(NO_DAMAGE, notebook),
+    guards=(),
+    keep=(),
+    progress=None,
+    stages=(),
+    explore=tuple(("RAM", a) for a in range(SIZE)),
+)
+player = PlayerAI(game, notebook, NO_DAMAGE, settings=PlayerSettings(revisits=True), aims=aims)
+
+
+def moment(k):
+    ram = bytes((a * 7 + k) % 256 for a in range(SIZE))
+    return FrameRecord(Frame(k), frozenset(), {"RAM": ram})
+
+
+for k in range(1, 14):
+    for _ in range(k):
+        player._see(moment(k))
+future = [moment(0), *(moment(k) for k in range(1, 14))]
+print(json.dumps({"novelty": player._novelty(future).hex(), "seen": len(player.seen)}))
+"""
+
+
+def novelty_with_hash_seed(seed: str) -> dict[str, object]:
+    env = dict(os.environ)
+    env["PYTHONHASHSEED"] = seed
+    env["PYTHONPATH"] = os.pathsep.join(
+        [*(str(ROOT / p) for p in PATHS), *filter(None, [env.get("PYTHONPATH")])]
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", NOVELTY],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=env,
+        cwd=ROOT,
+    )
+    assert done.returncode == 0, done.stderr
+    said: dict[str, object] = json.loads(done.stdout.strip().splitlines()[-1])
+    return said
+
+
+def test_t713_novelty_is_the_same_under_every_hash_seed() -> None:
+    """T-713 T2 (AC 2): the same situations seen and reached, built into a set whose order
+    follows the hash seed (PYTHONHASHSEED 0, 1, 2 and 3): the same novelty, to the last bit."""
+    said = [novelty_with_hash_seed(seed) for seed in HASH_SEEDS]
+    assert said[0]["seen"] == 13 * 256
+    assert 0 < float.fromhex(str(said[0]["novelty"])) < REVISIT_SHARE  # nothing new
+    for seed, other in zip(HASH_SEEDS[1:], said[1:], strict=True):
+        assert other == said[0], f"PYTHONHASHSEED={seed}"

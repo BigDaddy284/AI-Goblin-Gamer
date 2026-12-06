@@ -1227,6 +1227,15 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
 # (read_memory 161,655 to 131,155, current_frame 494,679 to 387,929, write_memory 35,912 to
 # 20,662, set_buttons 153,062 to 122,562, advance_frames as the frames; the rest unchanged).
 # Measured on T-719's branch with Python 3.13, and with 3.11 at PYTHONHASHSEED 0 and 1.
+#
+# T-713 found why the frames depended on the hash seed: the explorer summed what each situation
+# it had seen before adds in the order of a set, which follows the hash seed; a sum of fractions
+# in another order can differ in its last bit, and that was enough to change which of two equally
+# good futures it kept (in step 3, scouting and checking again; on 3.11 it played 121,929,
+# 122,569 or 123,209 frames with the views' frames, the last the one CI got on cee818c). It now
+# sums them in their sorted order, so the alternatives are gone: the seed-13 whole demonstration
+# plays 122,499 frames (with the views' 70 more) and makes MAIN_REQUESTS_WHOLE's requests (with
+# the views' more) on Python 3.11 and 3.13 under every hash seed, the 3.13 values, unchanged.
 MAIN_ON = {
     "practice game, seed 99": (
         "a170ffbcc4cc83c580845e1e0b8b1859e3e8bb774bb7c2d2e36682887bf5c577",
@@ -1306,7 +1315,9 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
         return
     assert demo.complete
     assert isinstance(game, Counted)
-    assert sum(frames) in (played + VIEWS_PLAYED, 121859 + VIEWS_PLAYED)  # T-719: was 152359
+    # T-713: one value, on every Python and under every hash seed (see the comment above MAIN_ON)
+    assert sum(frames) == played + VIEWS_PLAYED
+    assert dict(game.requests) == dict(Counter(MAIN_REQUESTS_WHOLE) + Counter(VIEWS_REQUESTS))
     # without T-704's work, in this same run: the frames and requests it adds and nothing else
     plain = Counted(13)
     plain.connect()

@@ -631,10 +631,15 @@ class PlayerAI:
         on, situations seen before add a little, less the more often they have been (all of
         them together less than one new one), so when nothing in reach is new the least-visited
         way still wins: a long exploration doesn't stand still where everything has been seen.
+
+        The situations are summed in their own sorted order (T-713): a set's order changes with
+        the hash seed, and a sum of fractions in another order can differ in its last bit, which
+        was enough to change which of two equally good futures was kept.
         """
-        reached: set[tuple[str, int, int, int, tuple[int, ...]]] = set()
+        found: set[tuple[str, int, int, int, tuple[int, ...]]] = set()
         for record in records[1:]:
-            reached.update(self._situation(record))
+            found.update(self._situation(record))
+        reached = sorted(found)  # (region, address, value, next value, stage): names each one
         new = sum(1 for k in reached if k not in self.seen)
         if not self.settings.revisits:
             return new

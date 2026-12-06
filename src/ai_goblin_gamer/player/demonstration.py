@@ -27,7 +27,12 @@ from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueEr
 from ai_goblin_gamer.observation.views import find_views
 from ai_goblin_gamer.player.exploring import explore_inputs
 from ai_goblin_gamer.player.player import AttemptSettings, attempt
-from ai_goblin_gamer.player.reaching import ReachOutcome, reach_further, recheck_further
+from ai_goblin_gamer.player.reaching import (
+    PROGRESS,
+    ReachOutcome,
+    reach_further,
+    recheck_further,
+)
 from ai_goblin_gamer.player.showing import replay_with_cheat
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
@@ -40,6 +45,7 @@ from ai_goblin_gamer.understanding import (
     PlayStart,
     Role,
     changes_by_region,
+    find_stop_buttons,
     learn_controls,
     learn_together,
     map_game,
@@ -354,6 +360,18 @@ def _learn_together(state: _Run) -> str:
     return f"buttons held together: {together.claim()}"
 
 
+def _find_stop_buttons(state: _Run) -> str:
+    """Find the buttons that stop the game, at the moment play starts, with the memory the lab
+    thinks ahead with (T-731 Part B): step 2's line on it. No move the lab plays holds one."""
+    adapter, book = state.adapter, state.notebook
+    assert book is not None
+    caps = adapter.capabilities
+    watched = [r.name for r in caps.regions if r.writable] or [r.name for r in caps.regions]
+    finding = book.record(find_stop_buttons(adapter, watched).to_finding())
+    LOG.info("Buttons that stop the game: %s", finding.claim)
+    return f"buttons that stop the game: {finding.claim}"
+
+
 def _leave_out_views(state: _Run) -> str:
     """Find the memory areas that only show other areas' bytes and leave them out of everything
     the lab watches from here on (T-704): step 2's line on it."""
@@ -396,6 +414,7 @@ def _map(state: _Run) -> bool:
     for effect in effects:
         book.record(effect.to_finding())
     LOG.info("%s", by_region_line(effects))  # a measurement for the log only (T-706)
+    stopping = _find_stop_buttons(state)
     held = _learn_together(state)
     state.plays = [_explore(state, play) for play in range(1, EXPLORE_PLAYS + 1)]
     state.now(NOW_NAMING)
@@ -445,6 +464,7 @@ def _map(state: _Run) -> bool:
         way_in,
         views,
         held,
+        stopping,
         _role_line(book, Role.LIVES.subject, "lives"),
         _role_line(book, Role.HEALTH.subject, "health"),
         _role_line(book, Role.POSITION.subject, "position"),
@@ -483,6 +503,8 @@ def _reach(state: _Run) -> bool:
         lines.append(f"cheat: {reach.cheat.description} ({reach.cheat.status.value})")
     for value, (was, now) in sorted(reach.new.items()):
         lines.append(f"{value} reached {now}; before, the highest seen was {was}")
+    if not reach.before:  # no progress value was named: any recorded was found in this play
+        lines.extend(_found_line(book, subject) for subject in reach.recorded)
     if reach.outcome is not ReachOutcome.REACHED_NEW:
         return state.add(StepOutcome.NOT_DONE, *lines)
     rejudge_end_of_level(book, reach.recordings, with_cheats=True)
@@ -491,6 +513,18 @@ def _reach(state: _Run) -> bool:
     lines.append("what that showed, checked again with a long play and no cheats:")
     lines.append(_role_line(book, END_OF_LEVEL, "progress"))
     return state.add(StepOutcome.DONE, *lines)
+
+
+def _found_line(book: Notebook, subject: str) -> str:
+    """Step 3's line on a progress value found in its own play with infinite lives (T-731)."""
+    finding = book.get(subject)
+    assert finding is not None  # just recorded
+    times = sum(1 for e in finding.evidence if e.supports)
+    value = subject.removeprefix(PROGRESS)
+    return (
+        f"found with infinite lives: {value} goes up with a scene change "
+        f"({times} time{'s' * (times != 1)})"
+    )
 
 
 def _cheats_off(state: _Run) -> bool:

@@ -113,6 +113,12 @@ from ai_goblin_gamer.understanding.starting import (
     reach_play,
     retrace_play,
 )
+from ai_goblin_gamer.understanding.stopping import (
+    STOP_BUTTONS,
+    StopButtons,
+    find_stop_buttons,
+    stop_buttons,
+)
 from ai_goblin_gamer.understanding.together import TOGETHER, Held, Together, learn_together
 from ai_goblin_gamer.understanding.views import NO_VIEWS, VIEWS, view_claim, views_finding
 
@@ -136,6 +142,7 @@ __all__ = [
     "SETTINGS",
     "STAGE",
     "STAGES",
+    "STOP_BUTTONS",
     "TOGETHER",
     "VIEWS",
     "ActionResult",
@@ -178,6 +185,7 @@ __all__ = [
     "RuleCheck",
     "RuleCheckOutcome",
     "StartPress",
+    "StopButtons",
     "Together",
     "Verdict",
     "Watched",
@@ -198,6 +206,7 @@ __all__ = [
     "find_relationships",
     "find_settings",
     "find_stages",
+    "find_stop_buttons",
     "finding_from_record",
     "finding_to_record",
     "hit_value",
@@ -216,6 +225,7 @@ __all__ = [
     "retrace_play",
     "role_place",
     "run_lab_test",
+    "stop_buttons",
     "tap_steps",
     "value_places",
     "value_series",

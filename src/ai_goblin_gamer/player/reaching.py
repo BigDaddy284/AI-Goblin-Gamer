@@ -5,8 +5,11 @@ so a game over can't send it back to the start. The player still thinks ahead be
 stretch of play, but always with every cheat off: thinking never writes memory. Only the real
 play, the one recorded, has the cheat on. Like a scouting run it is labelled, never counts,
 and everything it shows is marked found with cheats. How far it got is judged only by the
-lab's progress values: with none named, it says it can't judge, and plays nothing beyond the
-cheat's test (T-729).
+lab's progress values. With none named, it plays all the same and looks in its own play for a
+value that goes up with a scene change, as step 2 does (T-731): one found is reaching somewhere
+new, recorded as found with cheats; with none found it says no level end was seen. Only an
+emulator without screens, where a scene change can't be seen, leaves it unable to judge: then
+it plays nothing beyond the cheat's test (T-729).
 """
 
 from __future__ import annotations
@@ -24,12 +27,15 @@ from ai_goblin_gamer.observation.recording import Recorder, Recording
 from ai_goblin_gamer.player.exploring import explore_inputs, explorer_for
 from ai_goblin_gamer.player.player import PlayerSettings
 from ai_goblin_gamer.understanding import (
+    Candidate,
     Confidence,
     Evidence,
     EvidenceKind,
     Finding,
     Notebook,
     Rejudged,
+    find_candidates,
+    find_progress,
     rejudge_end_of_level,
 )
 from ai_goblin_gamer.understanding.places import usable, value_places
@@ -49,6 +55,7 @@ class ReachOutcome(Enum):
     NO_CHEAT = "no infinite-lives cheat: lives isn't named"
     CHEAT_FAILED = "the infinite-lives cheat didn't hold"
     CANT_JUDGE = "can't judge how far it got: no progress value is named"
+    NO_LEVEL_END = "no level end seen, even with infinite lives"
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,23 +181,15 @@ def reach_further(
         return Reach(ReachOutcome.CHEAT_FAILED, tested)
     places = _progress_places(notebook)
     if not places:
-        # "Further" is judged only by progress values: without one, playing on can't show
-        # anything, so nothing is played (T-729).
-        return Reach(ReachOutcome.CANT_JUDGE, tested)
+        if not caps.supports(Capability.SCREEN):
+            # "Further" is judged only by progress values, and without screens one can't be
+            # found (a scene change can't be seen): nothing is played (T-729).
+            return Reach(ReachOutcome.CANT_JUDGE, tested)
+        # None named: play all the same and look for one in this play (T-731).
+        recordings = _play_with(adapter, engine, notebook, tested, frames, chunk, settings)
+        return _level_end(notebook, tested, frames, recordings)
     before = {s: int(p["max"]) for s, p in places.items()}
-    back = adapter.save_state()
-    try:
-        recordings = _play(adapter, engine, notebook, tested, frames, chunk, settings)
-    except BaseException:
-        with contextlib.suppress(GoblinError):
-            engine.all_off()
-            adapter.load_state(back)
-            adapter.release_state(back)
-        raise
-    proof = engine.all_off()
-    adapter.load_state(back)
-    adapter.release_state(back)
-    engine.verify_off(proof)
+    recordings = _play_with(adapter, engine, notebook, tested, frames, chunk, settings)
     after = {s: h for s, p in places.items() if (h := _highest(recordings, p)) is not None}
     reach = Reach(ReachOutcome.NOTHING_NEW, tested, before, after, frames, tuple(recordings))
     recorded = []
@@ -203,6 +202,66 @@ def reach_further(
     return Reach(
         ReachOutcome.REACHED_NEW, tested, before, after, frames, tuple(recordings), tuple(recorded)
     )
+
+
+def _play_with(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    notebook: Notebook,
+    cheat: Cheat,
+    frames: int,
+    chunk: int,
+    settings: PlayerSettings | None,
+) -> list[Recording]:
+    """Play with the cheat on while recording; the game is put back and every cheat verified
+    off afterwards."""
+    back = adapter.save_state()
+    try:
+        recordings = _play(adapter, engine, notebook, cheat, frames, chunk, settings)
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            engine.all_off()
+            adapter.load_state(back)
+            adapter.release_state(back)
+        raise
+    proof = engine.all_off()
+    adapter.load_state(back)
+    adapter.release_state(back)
+    engine.verify_off(proof)
+    return recordings
+
+
+def _candidates(recordings: Sequence[Recording]) -> tuple[Candidate, ...]:
+    """Candidate values from each recording of the play, one per place (the first one met)."""
+    merged: dict[tuple[str, int, int, str | None], Candidate] = {}
+    for recording in recordings:
+        for region in recording.regions:
+            for c in find_candidates(recording, region):
+                merged.setdefault((c.region, c.address, c.size, c.order), c)
+    return tuple(merged.values())
+
+
+def _level_end(
+    notebook: Notebook, cheat: Cheat, frames: int, recordings: Sequence[Recording]
+) -> Reach:
+    """Look in a play with infinite lives for progress values, found as step 2 finds them,
+    and record each as found with cheats; never over one the lab has shown isn't (T-731)."""
+    recorded: list[str] = []
+    after: dict[str, int] = {}
+    for progress in find_progress(recordings, _candidates(recordings)):
+        held = notebook.get(progress.subject)
+        if held is not None and held.contradicted:
+            continue  # further play showed it isn't progress; seeing it rise doesn't undo that
+        c = progress.candidate
+        place = {"region": c.region, "address": c.address, "size": c.size, "order": c.order}
+        finding = notebook.record(progress.to_finding().marked_with_cheats())
+        recorded.append(finding.subject)
+        if (highest := _highest(recordings, place)) is not None:
+            after[c.subject] = highest
+    played = tuple(recordings)
+    if not recorded:
+        return Reach(ReachOutcome.NO_LEVEL_END, cheat, frames=frames, recordings=played)
+    return Reach(ReachOutcome.REACHED_NEW, cheat, {}, after, frames, played, tuple(recorded))
 
 
 @dataclass(frozen=True, slots=True)

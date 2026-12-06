@@ -28,6 +28,7 @@ from ai_goblin_gamer.understanding.measuring import (
 )
 from ai_goblin_gamer.understanding.notebook import Notebook
 from ai_goblin_gamer.understanding.roles import Role
+from ai_goblin_gamer.understanding.stopping import stop_buttons
 
 ESCAPES = "escapes: "
 ESCAPE = "escape"  # the check named in each piece of evidence
@@ -283,8 +284,10 @@ def measure_escapes(
     if not moments:
         return Escapes(watched, lead, frames, 0, None, (), "no hit in the lab's own plays")
     actions = {NOTHING: [frozenset[Button]()] * frames}
+    stopping = stop_buttons(notebook)  # never tried: holding one stops the game (T-731)
     for button in adapter.capabilities.buttons:
-        actions[hold(button)] = [frozenset({button})] * frames
+        if button.name not in stopping:
+            actions[hold(button)] = [frozenset({button})] * frames
     test = run_lab_test(
         adapter,
         notebook,

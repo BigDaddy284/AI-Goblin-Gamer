@@ -53,6 +53,7 @@ from ai_goblin_gamer.understanding import (
     RuleBook,
     Together,
     Watched,
+    stop_buttons,
     watch_role,
     watched_at,
 )
@@ -114,8 +115,12 @@ def moves(
     *,
     pairs: bool = True,
     together: Together | None = None,
+    leave_out: Iterable[str] = (),
 ) -> tuple[Option, ...]:
     """Nothing, each button held, and (optionally) buttons held together.
+
+    No move holds a button named in ``leave_out``: the buttons the lab found to stop the game
+    (T-731 Part B), which a player holding them would learn nothing from.
 
     Without anything learned about the buttons, that is each pair. With ``together`` (T-630):
     each pair except those of two buttons that each did something alone and together played out
@@ -124,9 +129,13 @@ def moves(
     stays: what was learned is of one moment, and such a button may only have been of no use
     there.
     """
-    pressable = tuple(buttons)
-    if not all(isinstance(b, Button) for b in pressable):
+    given = tuple(buttons)
+    if not all(isinstance(b, Button) for b in given):
         raise InvalidValueError("moves are made from Buttons")
+    left_out = frozenset(leave_out)
+    if not all(isinstance(name, str) for name in left_out):
+        raise InvalidValueError("leave_out names buttons")
+    pressable = tuple(b for b in given if b.name not in left_out)
     if together is not None and not isinstance(together, Together):
         raise InvalidValueError("what buttons do together must be a Together")
     options = [Option.hold("nothing", (), frames)]
@@ -498,7 +507,9 @@ class PlayerAI:
             self.settings.move_frames,
             pairs=self.settings.pairs,
             together=learned_together(notebook),
+            leave_out=stop_buttons(notebook),
         )
+        self.left_out = stop_buttons(notebook)  # never held by any move (T-731 Part B)
         self._explored = frozenset(self.aims.explore)
         self.seen: Counter[tuple[str, int, int, int, tuple[int, ...]]] = (
             Counter()
@@ -595,6 +606,8 @@ class PlayerAI:
             except InvalidValueError:
                 continue  # its condition is on memory this run doesn't record
             steps = rule.actions[rule.prefer]
+            if any(b in self.left_out for step in steps for b in step):
+                continue  # it would hold a button that stops the game
             if all(b in names for step in steps for b in step):
                 held = tuple(frozenset(names[b] for b in step) for step in steps)
                 extra.append(Option(f"{rule.id}: {rule.prefer}", held))

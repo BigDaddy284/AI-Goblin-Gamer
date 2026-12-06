@@ -481,15 +481,27 @@ def without_progress() -> Notebook:
     return book
 
 
+class Blind(Counting):
+    """The counting runner on an emulator that gives no screens (T-731)."""
+
+    def _do_connect(self) -> Capabilities:
+        caps = super()._do_connect()
+        return Capabilities(caps.supported - {Capability.SCREEN}, caps.regions, caps.buttons)
+
+
 def test_f1_with_no_progress_value_it_cant_judge_and_plays_only_the_cheats_test() -> None:
+    # Updated on purpose by T-731 (AC 4): with no progress value named, reaching now plays and
+    # looks for one (see the T-731 tests below), unless the emulator gives no screens, where a
+    # scene change can't be seen. So this test's game gives none; everything else is as T-729.
     # The cheat's test alone, on its own game: the frames and writes it costs.
-    alone = Counting()
+    alone = Blind()
     alone.connect()
     cheat = infinite_lives(without_progress())
     assert cheat is not None
     try_cheat(alone, CheatEngine(alone), cheat, frames=TEST_FRAMES)
-    game = Counting()
+    game = Blind()
     game.connect()
+    assert not game.capabilities.supports(Capability.SCREEN)
     book = without_progress()
     findings = len(book)
     reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100)
@@ -511,3 +523,97 @@ def test_f1_with_a_progress_value_it_plays_as_before() -> None:
     assert reach.outcome is ReachOutcome.REACHED_NEW
     assert reach.frames == 600
     assert game.played >= 600 + TEST_FRAMES
+
+
+# --- T-731: with no progress value named, step 3 looks for one in its own play -----------------
+
+
+def test_t731_with_no_progress_value_and_screens_it_plays_and_finds_the_level_count() -> None:
+    """AC 1 on the runner: with screens and no progress value named, it plays its frames with
+    infinite lives and finds the level count going up with the scene, found with cheats."""
+    game = Counting()
+    game.connect()
+    book = without_progress()
+    findings = {f.subject: f for f in book}
+    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100)
+    assert reach.outcome is ReachOutcome.REACHED_NEW
+    assert reach.recorded == (f"progress: {NAMES[LEVEL]}",)
+    assert reach.before == {}
+    assert reach.after == {NAMES[LEVEL]: 2}
+    assert reach.frames == 600
+    assert game.played >= 600 + TEST_FRAMES
+    found = book.get(f"progress: {NAMES[LEVEL]}")
+    assert found is not None
+    assert found.found_with_cheats
+    assert found.claim == (
+        "goes up only when the screen changes scene (2 times), otherwise holds still, and only "
+        "drops back to its start (0 times): it looks like progress"
+    )
+    assert {f.subject: f for f in book if f.subject != found.subject} == findings
+
+
+def ruled_out() -> Finding:
+    """A progress finding about the level count, found with cheats (as an earlier step 3 records
+    one), that further play showed isn't progress. Seen only with cheats, it names no progress
+    value for reaching to judge "further" by."""
+    seen = Evidence(
+        EvidenceKind.RECORDING,
+        "went up with a scene change",
+        frames=(Frame(250),),
+        details={"kind": "progress", "region": "RAM", "address": LEVEL, "size": 1, "order": None},
+    )
+    against = Evidence(
+        EvidenceKind.RECORDING,
+        "watched further: it went up without the scene changing, so it isn't progress",
+        supports=False,
+    )
+    return (
+        Finding(
+            f"progress: {NAMES[LEVEL]}",
+            "goes up only when the screen changes scene",
+            Confidence.MEDIUM,
+            (seen,),
+        )
+        .marked_with_cheats()
+        .with_evidence(against)
+    )
+
+
+def test_t731_ac6_a_progress_finding_shown_wrong_is_never_replaced() -> None:
+    """AC 6: the same play finds the level count again (as above), but the notebook holds a
+    finding about it that is contradicted: it is kept as it is, and nothing is recorded."""
+    game = Counting()
+    game.connect()
+    book = without_progress()
+    held = book.record(ruled_out())
+    assert held.contradicted
+    assert held.found_with_cheats
+    findings = list(book)
+    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100)
+    assert book.get(held.subject) == held
+    assert list(book) == findings
+    assert reach.recorded == ()
+    assert reach.outcome is ReachOutcome.NO_LEVEL_END
+    assert reach.frames == 600
+
+
+def test_t731_ac4_without_screens_it_cant_judge_and_with_them_it_plays() -> None:
+    """AC 4: the same notebook (no progress value named) on the same game: without screens,
+    CANT_JUDGE having played only the cheat's test; with them, it plays its frames."""
+    blind, seeing = Blind(), Counting()
+    for game in (blind, seeing):
+        game.connect()
+    alone = Blind()
+    alone.connect()
+    cheat = infinite_lives(without_progress())
+    assert cheat is not None
+    try_cheat(alone, CheatEngine(alone), cheat, frames=TEST_FRAMES)
+    without = reach_further(blind, CheatEngine(blind), without_progress(), frames=600, chunk=100)
+    assert without.outcome is ReachOutcome.CANT_JUDGE
+    assert (without.frames, without.recordings, blind.played) == (0, (), alone.played)
+    assert len(blind.write_log) == len(alone.write_log)
+    seen = reach_further(seeing, CheatEngine(seeing), without_progress(), frames=600, chunk=100)
+    assert seen.outcome is not ReachOutcome.CANT_JUDGE
+    assert seen.frames == 600
+    assert sum(len(r) - 1 for r in seen.recordings) == 600
+    assert seeing.played >= alone.played + 600

@@ -33,7 +33,7 @@ from ai_goblin_gamer.understanding.events import (
 )
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
 from ai_goblin_gamer.understanding.notebook import Notebook
-from ai_goblin_gamer.understanding.places import first_details, usable, value_places
+from ai_goblin_gamer.understanding.places import first_details, value_places
 
 END_OF_LEVEL = "finish: end of level"
 
@@ -293,10 +293,18 @@ class Rejudged:
     recorded: tuple[str, ...] = ()
 
 
+def _judged(finding: Finding) -> bool:
+    """A progress value judged again: the lab's own, at medium or above. One seen only with
+    cheats is judged too (T-731: step 3 may find one in its own play with infinite lives), so
+    further play with cheats can choose the end-of-level signal from it, marked found with
+    cheats, and play without them can check it again (DESIGN.md §3.4)."""
+    return not finding.imported and finding.confidence >= Confidence.MEDIUM
+
+
 def _progress_values(notebook: Notebook) -> dict[str, tuple[Finding, Mapping[str, Any]]]:
     found = {}
     for finding in notebook:
-        if not finding.subject.startswith(PROGRESS) or not usable(finding):
+        if not finding.subject.startswith(PROGRESS) or not _judged(finding):
             continue
         details = first_details(finding)
         if details is None or not isinstance(details.get("address"), int):
@@ -432,7 +440,13 @@ def _record_judgements(
     for value, (finding, place) in sorted(values.items()):
         more = list(against.get(value, ()))
         if value not in against:
-            more += [_rise_evidence(value, place, r, cheats) for r in rises.get(value, ())]
+            # A rise the finding already holds (step 3 found the value in these very
+            # recordings, T-731) is one sighting, never counted twice.
+            more += [
+                e
+                for r in rises.get(value, ())
+                if (e := _rise_evidence(value, place, r, cheats)) not in finding.evidence
+            ]
         if more:
             notebook.record(finding.with_evidence(*more))
             recorded.append(finding.subject)

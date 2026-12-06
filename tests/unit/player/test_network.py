@@ -59,7 +59,8 @@ def test_a1_every_gradient_matches_central_differences(hidden: tuple[int, ...]) 
             numeric[index] = (up - down) / (2 * eps)
         scale = np.maximum(np.abs(numeric), np.abs(grads[name]))
         relative = np.abs(numeric - grads[name]) / np.maximum(scale, 1e-3)
-        assert relative.max() < 1e-6, (name, relative.max())
+        worst = float(np.max(relative))
+        assert worst < 1e-6, (name, worst)
 
 
 def test_a1_backward_needs_a_forward_and_matching_shapes() -> None:

@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-741 (the play sign checked faster, the running-out search reaching further, 0.1.0rc17). T-739 merged at c2b878a after the check thread's PASS (0.1.0rc16).
+- **Current task:** none in build; waiting for the user's runs of 0.1.0rc17. T-741 merged at d933f19 after the check thread's PASS.
 - **Last approved checkpoint:** `main` after T-512b2b
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -215,7 +215,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-738 | The user's run of 0.1.0rc15 on the first game read: step 2 as before; step 3 stopped at once: "no memory region named 'System Bus'": the play sign recorded on the way in names bytes of System Bus too, which is left out as a view afterwards | 7 | Done | – | documents only |
 | T-739 | The play sign's bytes in a memory area left out as a view are not read; then version 0.1.0rc16 | 7 | Done | c2b878a | 3556 passed, 5 skipped (Linux 3.11 and 3.13); CI green on c2b878a; check PASS |
 | T-740 | The user's run of 0.1.0rc15 on the second game read: play reached for the first time (frame 370), but checking the play sign took 34 minutes; step 2 found no lives or health: the running-out search tried 40 of 3,160 holds | 7 | Done | – | documents only |
-| T-741 | The play sign checked with one hold per button; the running-out search reaches further (plays without a cheat once, the play sign's areas first, 300 holds in 20 minutes); then version 0.1.0rc17 | 7 | Done (check pending) | – | 3589 passed, 5 skipped (build thread, Linux, 3.11 and 3.13); check pending |
+| T-741 | The play sign checked with one hold per button; the running-out search reaches further (plays without a cheat once, the play sign's areas first, 300 holds in 20 minutes); then version 0.1.0rc17 | 7 | Done | d933f19 | 3589 passed, 5 skipped (Linux 3.11 and 3.13); CI green on d933f19; check PASS |
 | T-737 | The user's run of 0.1.0rc14 on the second game read: the way into play ends with a box drawn over the game, and the play sign it found is that box's cursor, not a character; "no button stops the game" was measured from there; no lives or health found | 7 | Done | – | documents only |
 | T-723 | An area that holds changing bytes of its own is never left out as a view (0.1.0rc10, second game: RAM was left out) | 7 | Done | a0c50cf | 3201 passed, 5 skipped (check thread on a044c6e, 3.11 and 3.13; rebased onto c6c41d7 with every file but this tracker identical); CI green; check thread PASS on round 1 |
 | T-724 | The way into play doesn't stop on a menu: play is where a held button moves a value up and another moves it down; a kept way is reused only if it still leads there | 7 | Done | ddf6c54 | 3237 passed, 5 skipped (check thread, 3.11 and 3.13); CI green; check thread PASS on round 1; `extra` counts the frames played to reach moments, not the trials that judge them (planner's reading, 6 December: on a game that never shows play the further search plays about 3 × `extra` frames in all) |
@@ -2506,6 +2506,7 @@ T-707a: the launcher can start several EmuHawks with the game named on their com
   - **Gates.** Whole suite on Linux: Python 3.13 (pytest 9.1.1) 3,589 passed, 5 skipped (the Windows-only ones and the one needing a user without full rights), and Python 3.11 (pytest 9.2.0, a fresh environment) the same, 3,589 passed, 5 skipped. `ruff check .` and `ruff format --check .` clean; `mypy` clean on 3.11 (NumPy 2.4.6, mypy 2.4.1) and with `--python-version 3.13` (mypy 2.3.1). Nothing outside the expected changes but the existing tests named above.
 
 ### Notes for later tasks (planner)
+- T-739's check: nothing tests that `usable_sign` keeps the sign's order. T-741's check: two mutations survive: `_same_moment` compared on the frame only (no test has the same frame with different memory), and the without-plays' own repeat check ignored (the noisy test breaks the with-plays too). Add tests for both in a later task.
 - **From T-736's check:** practice's "unless lives already fell at that step" (no double -5 penalty) has no test; a mutation adding the double penalty survives. Wants a direct test.
 - **From T-734's check:** the two carry conditions on the network's move ("last best above 0", "line at least CARRY_SHARE of it") are caught only by the seed-13 whole-demonstration digest; each wants a direct test. On the practice game with seed 2 practice gets worse (0.15 to -0.50 over 21 attempts): harmless now, worth a look when tuning PPO.
 - **T-707c, the user's decision of 4 December 2026:** a helper EmuHawk gets the main emulator's moment as a save state passed through a file in the lab's own folder (never the game file, never the emulator's own save files).

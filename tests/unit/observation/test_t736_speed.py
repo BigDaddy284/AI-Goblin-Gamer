@@ -11,6 +11,7 @@ from __future__ import annotations
 import itertools
 import random
 from collections import Counter
+from collections.abc import Callable
 from types import MappingProxyType
 
 import pytest
@@ -18,7 +19,14 @@ from charger_game import FIRE, LEFT, RIGHT, Charger, lab_notebook
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, WriteRecord
 from ai_goblin_gamer.adapters.base import History
-from ai_goblin_gamer.core import AdapterError, Button, Frame, GameId, InvalidValueError
+from ai_goblin_gamer.core import (
+    AdapterError,
+    Button,
+    Frame,
+    GameId,
+    InvalidValueError,
+    NotConnectedError,
+)
 from ai_goblin_gamer.observation.recording import FrameRecord, Recorder, Recording
 from ai_goblin_gamer.observation.screen_changes import (
     FRACTIONS_AT_ONCE,
@@ -79,10 +87,12 @@ def test_hold_records_what_stepping_frame_by_frame_records(screen_every: int) ->
         assert last == by_hold.recording.records[-1]
     assert as_seen(by_hold.recording) == as_seen(by_step.recording)
     assert len(by_hold.recording) == 1 + 4 * len(PLAN)
-    # the buttons set and the frame checked once an action, not once a frame
+    # the buttons set once an action, not once a frame; the frame checked once an action,
+    # against the frame the adapter kept from the last advance, so not asked again (T-736's
+    # fourth plan change: was 3 * len(PLAN), when the hold asked it at the start)
     assert held.asked["set_buttons"] == len(PLAN)
     assert stepped.asked["set_buttons"] == 4 * len(PLAN)
-    assert stepped.asked["current_frame"] - held.asked["current_frame"] == 3 * len(PLAN)
+    assert stepped.asked["current_frame"] - held.asked["current_frame"] == 4 * len(PLAN)
 
 
 def test_hold_refuses_bad_frames_and_a_recorder_not_started() -> None:
@@ -288,3 +298,143 @@ def test_the_progress_search_after_each_stretch_finds_what_it_found_before() -> 
     assert [finish._cuts(r) for r in recordings] == afresh_cuts
     assert found_now == [p.subject for p in reaching._progress_found(book, recordings[:3])]
     assert again  # the level count is found: the search had something to find
+
+
+# --- the frame kept until the game moves on (T-736, AC 6 as the fourth plan change has it) -----
+
+
+class Asked(Charger):
+    """The charger, counting how often the frame is asked of it (the request itself)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.frames_asked = 0
+        self.fail_next = ""
+
+    def _do_current_frame(self) -> Frame:
+        self.frames_asked += 1
+        return super()._do_current_frame()
+
+    def _do_advance_frames(self, count: int) -> None:
+        if self.fail_next == "advance":
+            self.frame += 1  # one frame ran, then the emulator failed
+            raise RuntimeError("gone")
+        super()._do_advance_frames(count)
+
+    def _do_load_state(self, handle: object) -> None:
+        if self.fail_next == "load":
+            raise RuntimeError("gone")
+        super()._do_load_state(handle)  # type: ignore[arg-type]
+
+
+def asked() -> Asked:
+    game = Asked()
+    game.connect()
+    return game
+
+
+def test_a_write_and_a_hold_use_the_frame_kept_until_the_game_moves_on() -> None:
+    game = asked()
+    assert game.known_frame is None  # nothing asked yet
+    assert [game.current_frame().number for _ in range(2)] == [0, 0]
+    assert game.frames_asked == 2  # asking the frame always asks the emulator
+    assert game.known_frame == Frame(0)
+    # nothing that leaves the game where it is forgets it, and a write logs it without asking
+    game.read_memory("RAM", 0, 4)
+    game.set_buttons([RIGHT])
+    game.screen()
+    handle = game.save_state()
+    game.release_state(handle)
+    assert game.write_memory("RAM", 5, b"\x07", source="test").frame == Frame(0)
+    assert game.frames_asked == 2
+    # an advance asks once, and the frame it gives is the one kept
+    assert game.advance_frames(3) == Frame(3)
+    assert game.frames_asked == 3
+    assert game.known_frame == Frame(3)
+    assert game.write_memory("RAM", 5, b"\x08", source="test").frame == Frame(3)
+    assert game.frames_asked == 3
+    # a hold checks its start against the frame kept: one ask a frame, the advance's
+    recorder = Recorder(game)
+    recorder.start()
+    asks = game.frames_asked
+    recorder.hold([RIGHT], 4)
+    assert game.frames_asked == asks + 4
+    assert [r.frame.number for r in recorder.recording.records] == [3, 4, 5, 6, 7]
+
+
+def test_each_frame_of_an_advance_with_hooks_writes_at_the_frame_the_game_is_at() -> None:
+    game = asked()
+    at: list[int] = []
+
+    def hook() -> None:
+        at.append(game.frame)  # where the emulator really is
+        game.write_memory("RAM", 5, b"\x01", source="hook")
+
+    game.add_frame_hook(hook)
+    game.current_frame()
+    assert game.advance_frames(1) == Frame(1)
+    assert game.frames_asked == 2  # the advance's own: the hook's write used the frame kept
+    assert game.advance_frames(3) == Frame(4)
+    assert [r.frame.number for r in game.write_log.records] == at == [0, 1, 2, 3]
+
+
+def test_a_load_power_on_or_connection_forgets_the_frame_and_a_write_asks_it() -> None:
+    game = asked()
+    handle = game.save_state()
+    game.advance_frames(5)
+
+    def reconnect() -> None:
+        game.disconnect()
+        game.connect()
+
+    moves: list[Callable[[], None]] = [lambda: game.load_state(handle), game.power_on, reconnect]
+    for move in moves:
+        game.advance_frames(2)
+        assert game.known_frame is not None
+        move()
+        assert game.known_frame is None
+        asks = game.frames_asked
+        assert game.write_memory("RAM", 5, b"\x02", source="test").frame == Frame(game.frame)
+        assert game.frames_asked == asks + 1
+        assert game.known_frame == Frame(game.frame)
+
+
+def test_a_hold_after_a_load_asks_the_frame_and_still_sees_a_jump() -> None:
+    game = asked()
+    handle = game.save_state()
+    recorder = Recorder(game)
+    recorder.start()
+    recorder.hold([RIGHT], 2)
+    game.load_state(handle)  # behind the recorder's back: the frame isn't known
+    asks = game.frames_asked
+    with pytest.raises(AdapterError, match="jumped"):
+        recorder.hold([RIGHT], 2)
+    assert game.frames_asked == asks + 1  # asked, and found where the recording isn't
+    assert len(recorder.recording) == 3
+
+
+@pytest.mark.parametrize("failing", ["advance", "load"])
+def test_after_a_failed_advance_or_load_the_frame_is_not_kept(failing: str) -> None:
+    game = asked()
+    handle = game.save_state()
+    game.advance_frames(2)
+    game.fail_next = failing
+    fail = (
+        (lambda: game.advance_frames(1))
+        if failing == "advance"
+        else (lambda: game.load_state(handle))
+    )
+    with pytest.raises(AdapterError):
+        fail()
+    game.fail_next = ""
+    assert game.known_frame is None
+    record = game.write_memory("RAM", 5, b"\x03", source="test")
+    # asked: where the emulator is (a frame ran before the advance failed; the load failed
+    # before it moved anything)
+    assert record.frame == Frame(3 if failing == "advance" else 2)
+
+
+def test_the_frame_kept_needs_a_connection() -> None:
+    game = Asked()
+    with pytest.raises(NotConnectedError):
+        game.known_frame  # noqa: B018

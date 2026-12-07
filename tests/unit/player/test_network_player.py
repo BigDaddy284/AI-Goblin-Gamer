@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 
 import numpy as np
@@ -450,64 +451,144 @@ def test_e4_a_counted_attempt_with_the_network_has_cheats_off_no_writes_and_a_re
     assert run.proof.holds  # replayed from the clean start: the same verdict
 
 
-# --- T-736 (AC 6): step 3 with the network plays at no less than half practice's speed --------
+# --- T-736 (AC 6, fourth plan change): step 3 with the network asks the frame at most once per
+# frame played, and at most 4 times practice's requests per frame --------------------------------
 
-SPEED_RUNS = 2  # each seed's step 3 is run this many times; each part's best time is taken
+REQUESTS_PER_FRAME_RATIO = 4.0  # the plan's bound: play's requests per frame / practice's
+ASKED = (  # every request the lab can make of an emulator once connected
+    "_do_game_id",
+    "_do_current_frame",
+    "_do_advance_frames",
+    "_do_set_speed",
+    "_do_read_memory",
+    "_do_write_memory",
+    "_do_screen",
+    "_do_set_buttons",
+    "_do_save_state",
+    "_do_load_state",
+    "_do_release_state",
+    "_do_power_on",
+)
 
 
-def step_3_speeds(seed: int) -> tuple[int, float, int, float]:
-    """E1's step 3 with ``seed``: the frames practice played and the seconds it took, and the
-    frames the network played with infinite lives (its play on, in stretches) and the seconds
-    that took, progress searches after each stretch included."""
+class CountedCharger(Charger):
+    """E1's emulator, counting every request made of it while a part (``part``) is named:
+    ``requests[(part, request)]``."""
+
+    def __init__(self, **options: bool) -> None:
+        super().__init__(**options)  # type: ignore[arg-type]
+        self.part = ""
+        self.requests: Counter[tuple[str, str]] = Counter()
+        self.run: Counter[str] = Counter()  # the frames the emulator ran, by part
+
+    def _do_advance_frames(self, count: int) -> None:
+        if self.part:
+            self.run[self.part] += count
+        super()._do_advance_frames(count)
+
+
+def _counting(name: str) -> Callable[..., object]:
+    asked = getattr(CountedCharger, name)
+
+    def counted(self: CountedCharger, *args: object) -> object:
+        if self.part:
+            self.requests[(self.part, name.removeprefix("_do_"))] += 1
+        return asked(self, *args)
+
+    return counted
+
+
+for _name in ASKED:
+    setattr(CountedCharger, _name, _counting(_name))
+
+
+def step_3_counted(
+    seed: int,
+) -> tuple[dict[str, int], dict[str, Counter[str]], dict[str, float], Counter[str]]:
+    """E1's step 3 with ``seed``: by part (``practice``, then ``play``, the network's play with
+    infinite lives in stretches, progress searches after each stretch included), the frames
+    played, the requests made of the emulator by kind, the seconds taken, and every frame the
+    emulator ran (looks at whether the game is in play included)."""
+    game = CountedCharger(**E1_GAME)
+    game.connect()
     seconds: dict[str, float] = {}
 
-    def timed(name: str, run: Callable[..., object]) -> Callable[..., object]:
-        def timing(*args: object, **kwargs: object) -> object:
-            began = time.perf_counter()
+    def counted(name: str, run: Callable[..., object]) -> Callable[..., object]:
+        def counting(*args: object, **kwargs: object) -> object:
+            game.part, began = name, time.perf_counter()
             try:
                 return run(*args, **kwargs)
             finally:
-                seconds[name] = time.perf_counter() - began
+                seconds[name], game.part = time.perf_counter() - began, ""
 
-        return timing
+        return counting
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
-            demonstration, "practise", timed("practice", functools.partial(practise, seed=seed))
+            demonstration, "practise", counted("practice", functools.partial(practise, seed=seed))
         )
         patch.setattr(demonstration, "reach_further", functools.partial(reach_further, seed=seed))
-        patch.setattr(reaching, "_learn", timed("play", reaching._learn))
-        step, _, book = step_3(charger(**E1_GAME), E1_SETTINGS)
+        patch.setattr(reaching, "_learn", counted("play", reaching._learn))
+        step, _, book = step_3(game, E1_SETTINGS)
     assert step.outcome is StepOutcome.DONE, step.text()  # E1's outcome, as in its own test
     practice, play = book.get(PRACTICE), book.get(PRACTICE_WITH_CHEATS)
     assert practice is not None
     assert play is not None
-    return (
-        practice.evidence[0].details["frames"],
-        seconds["practice"],
-        play.evidence[0].details["frames"],
-        seconds["play"],
-    )
+    frames = {
+        "practice": practice.evidence[0].details["frames"],
+        "play": play.evidence[0].details["frames"],
+    }
+    requests: dict[str, Counter[str]] = {"practice": Counter(), "play": Counter()}
+    for (part, name), count in game.requests.items():
+        requests[part][name] += count
+    return frames, requests, seconds, game.run
 
 
 @pytest.mark.slow
-def test_ac6_step_3_plays_at_no_less_than_half_practices_frames_per_second() -> None:
-    """T-736 (AC 6), on E1's emulator with seeds 0, 1 and 2: the frames per second of step 3's
-    play with the network and infinite lives (recording every frame, the cheat writing every
-    frame, the progress search after each stretch) are at least half of practice's. Each seed
-    is run ``SPEED_RUNS`` times and each part's best time kept (the frames played are the same
-    each time); the frames and seconds of the three seeds are added up."""
-    totals = [0.0, 0.0, 0.0, 0.0]
+def test_ac6_step_3_asks_the_frame_once_per_frame_and_at_most_4_times_practices_requests() -> None:
+    """T-736 (AC 6, as the fourth plan change has it), on E1's emulator with seeds 0, 1 and 2:
+    in step 3's play with the network and infinite lives (recording every frame, the cheat
+    writing every frame, the progress search after each stretch), the frame is asked of the
+    emulator at most once per frame it runs (the frame ``advance_frames`` gives is used), and
+    the play makes at most ``REQUESTS_PER_FRAME_RATIO`` times as many requests per frame played
+    as practice does there; the frames and requests of the three seeds are added up, and E1's
+    outcome is unchanged (each seed's step 3 DONE). The requests by kind and the frames per
+    second of both are printed for the report; the speeds are not tested."""
+    frames = {"practice": 0, "play": 0}
+    asked = {"practice": 0, "play": 0}
+    seconds = {"practice": 0.0, "play": 0.0}
+    kinds: dict[str, Counter[str]] = {"practice": Counter(), "play": Counter()}
+    run: Counter[str] = Counter()
     for seed in (0, 1, 2):
-        runs = [step_3_speeds(seed) for _ in range(SPEED_RUNS)]
-        assert len({(r[0], r[2]) for r in runs}) == 1  # the same frames every time
-        frames, _, played, _ = runs[0]
-        totals[0] += frames
-        totals[1] += min(r[1] for r in runs)
-        totals[2] += played
-        totals[3] += min(r[3] for r in runs)
-    practice_fps, play_fps = totals[0] / totals[1], totals[2] / totals[3]
-    assert play_fps >= practice_fps / 2, (round(practice_fps), round(play_fps))
+        played, requests, took, ran = step_3_counted(seed)
+        for part in frames:
+            assert played[part] > 0
+            frames[part] += played[part]
+            asked[part] += sum(requests[part].values())
+            seconds[part] += took[part]
+            kinds[part] += requests[part]
+        run += ran
+        # the frame asked at most once for each frame the play ran (the looks at whether the
+        # game is in play are frames it ran too: 6,800 for seed 0, 6,000 of them its play's),
+        # the frame each advance gives used by the writes and holds that follow it; and once
+        # after each state loaded, where the frame isn't known until asked (measured: seed 0
+        # asked 6,841 times, with 42 loads; 14,361 times before the frame was kept)
+        allowed = ran["play"] + requests["play"]["load_state"]
+        assert requests["play"]["current_frame"] <= allowed, (seed, requests["play"], ran)
+    per_frame = {part: asked[part] / frames[part] for part in frames}
+    print(
+        "frames",
+        frames,
+        "frames run",
+        dict(run),
+        "requests",
+        {part: dict(kinds[part]) for part in kinds},
+        "requests per frame",
+        per_frame,
+        "frames per second",
+        {part: round(frames[part] / seconds[part]) for part in frames},
+    )
+    assert per_frame["play"] <= REQUESTS_PER_FRAME_RATIO * per_frame["practice"], per_frame
 
 
 # --- E6: the practice game, every step, the default settings -----------------------------------

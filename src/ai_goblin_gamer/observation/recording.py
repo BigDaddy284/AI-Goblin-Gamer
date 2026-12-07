@@ -206,14 +206,18 @@ class Recorder:
     def hold(self, buttons: Iterable[Button], frames: int) -> FrameRecord:
         """Hold ``buttons`` for ``frames`` frames, recording each: as ``step`` that many times
         with the same buttons, but the buttons are set and the frame checked once, at the
-        start (T-736, step 3's speed). The last record is returned."""
+        start, against the frame the adapter last gave if nothing has moved the game since
+        (T-736, step 3's speed). The last record is returned."""
         if self._recording is None:
             raise InvalidValueError("call start() before hold()")
         if isinstance(frames, bool) or not isinstance(frames, int) or frames < 1:
             raise InvalidValueError(f"frames must be a positive integer, got {frames!r}")
         held = frozenset(buttons)
         last = self._recording._records[-1].frame
-        current = self._adapter.current_frame()
+        # the frame the adapter last gave, where nothing has moved the game since (T-736)
+        current = self._adapter.known_frame
+        if current is None:
+            current = self._adapter.current_frame()
         if current != last:
             raise AdapterError(
                 f"the emulator is at frame {current.number}, but the recording is at "

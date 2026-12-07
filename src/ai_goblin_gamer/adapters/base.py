@@ -207,6 +207,10 @@ class EmulatorAdapter(ABC):
         self._state_loads = 0
         self._patience = 0.0
         self._left_out: tuple[str, ...] = ()
+        # The frame the emulator last said the game is at, kept until something that can move
+        # the game on is asked of it (an advance, a load, a power-on, a connection): a write
+        # logged and a recording carrying on use it instead of asking again (T-736).
+        self._known_frame: Frame | None = None
 
     # --- connection -----------------------------------------------------------------------
 
@@ -232,6 +236,7 @@ class EmulatorAdapter(ABC):
     def connect(self) -> Capabilities:
         if self._capabilities is not None:
             raise AdapterError("already connected")
+        self._known_frame = None
         caps = self._call(self._do_connect)
         if not isinstance(caps, Capabilities):
             self._call(self._do_disconnect)
@@ -252,6 +257,7 @@ class EmulatorAdapter(ABC):
             return
         self._capabilities = None
         self._left_out = ()
+        self._known_frame = None
         self._call(self._do_disconnect)
 
     @property
@@ -308,22 +314,35 @@ class EmulatorAdapter(ABC):
         return game
 
     def current_frame(self) -> Frame:
+        """The frame the game is at, asked of the emulator (and kept: ``known_frame``)."""
         self.capabilities  # noqa: B018 - connection check
         frame = self._call(self._do_current_frame)
         if not isinstance(frame, Frame):
             raise AdapterError(f"emulator reported an invalid frame: {frame!r}")
+        self._known_frame = frame
         return frame
+
+    @property
+    def known_frame(self) -> Frame | None:
+        """The frame the emulator last said the game is at (the one ``advance_frames`` or
+        ``current_frame`` gave), or None once anything that can move the game on has been
+        asked of it since (an advance, a load, a power-on, a connection). Lets a caller that
+        needs the frame where nothing has moved use it instead of asking again (T-736)."""
+        self.capabilities  # noqa: B018 - connection check
+        return self._known_frame
 
     def advance_frames(self, count: int = 1) -> Frame:
         """Advance ``count`` frames. With frame hooks, each frame runs its hooks first."""
         self._require(Capability.FRAME_ADVANCE)
         count = _require_positive_int(count, "frame count")
         if not self._frame_hooks:
+            self._known_frame = None
             self._call(self._do_advance_frames, count)
         else:
             for _ in range(count):
                 for hook in tuple(self._frame_hooks):
                     hook()
+                self._known_frame = None
                 self._call(self._do_advance_frames, 1)
         frame = self.current_frame()
         if self._watcher is not None:
@@ -408,7 +427,8 @@ class EmulatorAdapter(ABC):
         if not mem.writable:
             raise InvalidValueError(f"memory region {region!r} is not writable")
         mem.check_range(address, len(payload))
-        record = WriteRecord._checked(self.current_frame(), mem.name, address, payload, source)
+        frame = self._known_frame if self._known_frame is not None else self.current_frame()
+        record = WriteRecord._checked(frame, mem.name, address, payload, source)
         self._write_log._append(record)
         self._new_writes.append(record)  # added to the history when it is asked for
         self._call(self._do_write_memory, region, address, payload)
@@ -474,6 +494,7 @@ class EmulatorAdapter(ABC):
     def load_state(self, handle: StateHandle) -> None:
         self._require(Capability.SAVE_STATES)
         target = self._known_state(handle)
+        self._known_frame = None
         try:
             self._call(lambda: self._do_load_state(handle))
         except BaseException:
@@ -514,6 +535,7 @@ class EmulatorAdapter(ABC):
         Frame hooks keep running; anything they write afterwards is logged as always.
         """
         self._require(Capability.POWER_ON)
+        self._known_frame = None
         try:
             self._call(self._do_power_on)
         except BaseException:

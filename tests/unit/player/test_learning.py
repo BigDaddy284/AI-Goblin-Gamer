@@ -324,13 +324,13 @@ def test_d1_with_a_cheat_on_a_fall_of_lives_doesnt_end_the_attempt_but_its_lengt
     env.sign = ()
     env.step(0)
     assert engine.any_on
-    monkeypatch.setattr(game, "_do_advance_frames", lambda _count: 1 / 0)
-    with pytest.raises(AdapterError):
-        env.step(0)
+    with monkeypatch.context() as broken:  # undone on leaving: the game plays again
+        broken.setattr(game, "_do_advance_frames", lambda _count: 1 / 0)
+        with pytest.raises(AdapterError):
+            env.step(0)
     assert not engine.any_on
     assert verified == [False] * 4
     # the end of practice (``finish``): off and verified off
-    del game._do_advance_frames  # the game plays again
     env.reset()
     env.step(0)
     assert engine.any_on

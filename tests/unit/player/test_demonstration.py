@@ -1452,10 +1452,21 @@ PART_F_REQUESTS = {
 }
 
 
+# Updated on purpose by T-736 (AC 6 as the fourth plan change has it, the planner's word of 7
+# December): the adapter keeps the frame the last advance gave until something can move the game
+# on (``EmulatorAdapter.known_frame``), and a write logged and a hold's start use it instead of
+# asking again. Measured on its branch with SMALL (the practice game, seed 99), before and after
+# that change: everything said, recorded and played is the same, and current_frame is asked
+# 34,801 times instead of 42,383.
+T736_FRAME_KEPT = {"current_frame": 34801 - 42383}
+
+
 def with_t736(requests: Mapping[str, int]) -> dict[str, int]:
-    """``requests`` with T-736's changes (SMALL) made, Part F's replays included."""
+    """``requests`` with T-736's changes (SMALL) made, Part F's replays and the frame kept
+    (``T736_FRAME_KEPT``) included."""
     changes = Counter(PART_F_REQUESTS)
     changes.update(T736_REQUESTS)  # update keeps the negative changes too
+    changes.update(T736_FRAME_KEPT)
     names = set(requests) | set(changes)
     return {k: requests.get(k, 0) + changes.get(k, 0) for k in sorted(names)}
 
@@ -1594,7 +1605,10 @@ MAIN_ON = {
 MAIN_REQUESTS_WHOLE = {  # T-736's, as said above (T-734's and T-719's before)
     "advance_frames": 132699,
     "connect": 1,
-    "current_frame": 286512,
+    # T-736 (AC 6, fourth plan change): was 286,512; the frame the last advance gave is used by
+    # writes and holds instead of asked again (T736_FRAME_KEPT; measured with WHOLE, seed 13:
+    # 263,772 asked in all instead of 288,369, everything else the same)
+    "current_frame": 286512 - (288369 - 263772),
     "game_id": 9409,
     "load_state": 9679,
     "power_on": 1,

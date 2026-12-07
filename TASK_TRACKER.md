@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-746 (a fall is a small step; spent values most falls first; five lives tries; 0.1.0rc19; T-745: the second game's rc18 run read).
+- **Current task:** none in build; waiting for the user's runs of 0.1.0rc19. T-746 merged at 9c12ac4 after the check thread's PASS (the planner accepted the two T-736 lives tests changed for LIVES_TRIES 5: each keeps its old case with tries=3).
 - **Last approved checkpoint:** `main` after T-512b2b
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -220,7 +220,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-743 | Other lives values from the failed lives test's own play; practice says how its game part went; then version 0.1.0rc18 | 7 | Done | efe2a20 | 3619 passed, 5 skipped (Linux 3.13; new and version tests also 3.11); CI green on efe2a20; check PASS |
 | T-744 | The user's run of 0.1.0rc18 on the first game read: practice's game part rose from 6.10 to 17.50; the spent list was mostly noise (jumps from 0 read as falls modulo 256, screen memory, 4-byte numbers), and its first two values failed the lives test | 7 | Done | – | documents only |
 | T-745 | The user's run of 0.1.0rc18 on the second game read: play reached in 3 minutes (was 36); the running-out search tried 216 of 3,153 holds; its holds that cost something made 6 to 61 values go down at once, most of them bytes jumping from 0 to 128 or more (read as falls modulo 256), so no health was named | 7 | Done | – | documents only |
-| T-746 | A fall is a small step: jumps read as falls no longer count as costs or as spent; spent values most falls first; five lives tries; then version 0.1.0rc19 | 7 | Done (check pending) | branch `t-746-small-falls` | 3639 passed, 5 skipped (Linux 3.13; new, changed and version tests also 3.11) |
+| T-746 | A fall is a small step: jumps read as falls no longer count as costs or as spent; spent values most falls first; five lives tries; then version 0.1.0rc19 | 7 | Done | 9c12ac4 | 3639 passed, 5 skipped (Linux 3.13; new and changed tests also 3.11); CI green on 9c12ac4; check PASS |
 | T-737 | The user's run of 0.1.0rc14 on the second game read: the way into play ends with a box drawn over the game, and the play sign it found is that box's cursor, not a character; "no button stops the game" was measured from there; no lives or health found | 7 | Done | – | documents only |
 | T-723 | An area that holds changing bytes of its own is never left out as a view (0.1.0rc10, second game: RAM was left out) | 7 | Done | a0c50cf | 3201 passed, 5 skipped (check thread on a044c6e, 3.11 and 3.13; rebased onto c6c41d7 with every file but this tracker identical); CI green; check thread PASS on round 1 |
 | T-724 | The way into play doesn't stop on a menu: play is where a held button moves a value up and another moves it down; a kept way is reused only if it still leads there | 7 | Done | ddf6c54 | 3237 passed, 5 skipped (check thread, 3.11 and 3.13); CI green; check thread PASS on round 1; `extra` counts the frames played to reach moments, not the trials that judge them (planner's reading, 6 December: on a game that never shows play the further search plays about 3 × `extra` frames in all) |

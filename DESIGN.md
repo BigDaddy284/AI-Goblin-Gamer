@@ -72,6 +72,8 @@ The lab finds and names the game's important values and things:
 
 **Measuring.** The lab measures what matters for winning, by experiment: how much damage each action does, how far an action reaches, how long it takes, which actions get the player out of danger and how often.
 
+**Setbacks (user decision, 7 December 2026).** The lab doesn't look for lives as such. It watches its own play for the moments it loses control of what it steers (a death, a crash), often with being sent back; when control never comes back, the go has ended. The values that drop at every such moment and at no other time are what a setback takes; the one at its lowest when the go ends is what ends it. It proves each by loading a state from just before a setback and playing so as to avoid it: no setback, no drop.
+
 It does this with **controlled experiments**:
 1. Save the game's state.
 2. Make one change, such as pressing a button or walking into an enemy.
@@ -288,12 +290,14 @@ Each phase is split into small, independently tested tasks in `TASK_TRACKER.md`.
 On the practice game, then on a simple real game the user owns:
 
 1. Connect to the emulator.
-2. Map lives, health (or the game's equivalent), position and progress, with confidence and evidence.
-3. Make an infinite-lives cheat, test it, and use it to reach a part of the game not reached before.
+2. Map what the game gives and takes, with confidence and evidence: what gets better when play goes well (score, progress), what gets worse at a setback (lives, health, time, place in a race: whatever this game has), what ends a go, and position.
+3. Make a cheat that holds what a setback takes (infinite lives, where the game has lives), test it, and use it to reach a part of the game not reached before.
 4. Turn all cheats off and verify they are off.
-5. Run the challenge "finish the first level without losing a life, no cheats" from a clean start.
+5. Run the challenge "finish the first level without a setback, no cheats" ("without losing a life" where the game has lives) from a clean start.
 6. Show the verdict, and show the same challenge fail if a cheat is switched on.
 7. Replay the passing run's inputs from the clean start and get the same verdict.
+
+Changed on 7 December 2026 with the user's approval: the first demonstration no longer assumes the game has lives. A racing game has none; the lab finds what this game gives, takes and ends a go with, and its challenges come from that.
 
 The long-term demonstration is the reference video: a game the lab has never seen, beaten on its hardest setting with no hits taken and no cheats, explained on screen as it goes.
 

@@ -47,7 +47,7 @@ The scaffold is created by task T-001; until then these are the agreed targets (
 - Type check: `mypy`
 - Version smoke test: `python -m <package> --version`
 
-CI must be green on both Windows and Linux. Real-emulator (BizHawk) checks cannot run in CI; they are written manual checks run on the user's PC (T-118).
+CI must be green on both Windows and Linux. Real-emulator (BizHawk) checks cannot run in CI; they are written manual checks run on the user's PC (T-118). From T-747 a test emulator on our side plays real games for the threads (`pip install -e .[dev,headless]`); EmuHawk itself is still only on the user's PC.
 
 ## 2b. Architecture at a glance
 
@@ -69,6 +69,7 @@ The lab must learn everything from the game itself (DESIGN.md §2). This binds t
 - At runtime the lab may connect only to the emulator on the local machine. Any other connection is a defect, and a test must prove the lab makes none.
 - The reference video (`REFERENCE_VIDEO.md`) shows the kind of behaviour wanted. Use it for features and presentation only; nothing about the game in it may go into code, tests or data.
 - Researching general technical matters (emulator scripting APIs, libraries, algorithms) is allowed. Researching any game is not.
+- **The user's own game, for our testing only (user decision, 7 December 2026).** The user may give a ROM of a game they own. It is kept only in the project's private files (`/mnt/project-files/roms/`): never committed, never in CI, never sent anywhere else. The build and check threads and the planner may run it through the test emulator on their side (T-747) to test the lab on a real game before the user runs a build. Nothing above changes: nobody opens the file to read what is in it, nobody looks the game up, and no fact of the game (an address, a value, a layout) goes into code, tests, fixtures or data. What a real-game run shows is written in the tracker as a reading, as the user's own logs have been.
 
 ## 4. Evidence for every fact
 
@@ -79,7 +80,7 @@ The lab must learn everything from the game itself (DESIGN.md §2). This binds t
 ## 5. The game is touched only through the emulator
 
 - Read and write the game only through the emulator adapter.
-- Never open, read, patch or write ROM files or the emulator's save files on disk.
+- Never open, read, patch or write ROM files or the emulator's save files on disk. The lab hands an emulator the path of a game file and may hash the file's bytes for the game's fingerprint where the emulator gives none; it reads nothing else of it. A test may make its own tiny test cartridge (a program of ours, no game's).
 - Memory writes happen only through the cheat system, and every write is logged.
 
 ## 6. Challenge runs must be honest

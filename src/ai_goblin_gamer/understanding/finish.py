@@ -111,7 +111,12 @@ def _checked(
 
 
 def _cuts(recording: Recording) -> tuple[tuple[int, ...], int] | None:
-    """Scene cut indices, and the widest gap between captured screens (None if no screens)."""
+    """Scene cut indices, and the widest gap between captured screens (None if no screens);
+    kept with the recording until it grows (T-736)."""
+    return recording.kept(("finish", "cuts"), lambda: _cuts_now(recording))
+
+
+def _cuts_now(recording: Recording) -> tuple[tuple[int, ...], int] | None:
     screens = ScreenChanges(recording)
     if screens.pairs < 1:
         return None

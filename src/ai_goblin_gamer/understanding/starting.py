@@ -20,6 +20,11 @@ bound: from each moment it reached, each press followed by a longer wait (a game
 while to leave its title screen), and longer waits alone. It ends at the best moment it saw
 (one that shows play first, then the most buttons steering, then the fewest presses) and says
 whether it found the sign.
+
+A cursor can pass that test too: a held direction moves it once, or again at a slow repeat
+(T-736 Part F). So a byte counts as the sign only when, replayed frame by frame from the
+moment, it keeps moving the button's way while each of its two buttons is held: at no fewer
+than ``MIN_MOVES`` different frames of the hold, as a position does in play.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ LOG = logging.getLogger(__name__)
 PLAY_START = "how play starts"
 EXTRA_FRAMES = 30_000  # the most frames the further search plays to reach moments (T-724)
 LONG_SETTLE = 300  # frames of nothing after a press in the further search, and each wait alone
+MIN_MOVES = 4  # frames of a hold at which a byte of the sign must move the button's way (T-736)
 
 # (region, address, the button whose hold raises it, the button whose hold lowers it)
 Opposed = tuple[tuple[str, int, str, str], ...]
@@ -321,6 +327,72 @@ def opposed(effects: Iterable[ControlEffect]) -> Opposed:
     )
 
 
+def _moves(
+    adapter: EmulatorAdapter, button: Button, frames: int, region: str, address: int, way: int
+) -> int:
+    """Hold ``button`` for ``frames`` frames from where the game is, and count the frames at
+    which the byte moved ``way`` (1 up, -1 down; a signed step modulo 256). The game is left
+    where the hold ended."""
+    last = adapter.read_memory(region, address, 1)[0]
+    moved = 0
+    for _ in range(frames):
+        adapter.set_buttons([button])
+        adapter.advance_frames(1)
+        now = adapter.read_memory(region, address, 1)[0]
+        if _step(last, now) * way > 0:
+            moved += 1
+        last = now
+    adapter.set_buttons([])
+    return moved
+
+
+def moving(
+    adapter: EmulatorAdapter, places: Opposed, frames: int, *, least: int | None = None
+) -> Opposed:
+    """Of ``places`` (``opposed``'s bytes at the moment the game is at), those that keep moving
+    while held (T-736 Part F): replaying each of its two holds for ``frames`` frames from this
+    moment, the byte moves the button's way (up under the raising button, down under the
+    lowering one) at no fewer than ``least`` different frames of each. A position does that
+    while its direction is held; a cursor that moves once per press, or at a slow repeat,
+    doesn't. ``least`` None: ``MIN_MOVES``. The game is put back exactly after each hold;
+    nothing is written."""
+    _whole(frames, "frames", 1)
+    if least is None:
+        least = MIN_MOVES
+    _whole(least, "least", 1)
+    if not places:
+        return ()
+    buttons = {button.name: button for button in adapter.capabilities.buttons}
+    counted: dict[tuple[str, int, str, int], int] = {}
+    kept = []
+    back = adapter.save_state()
+    try:
+        for place in places:
+            region, address, up, down = place
+            enough = True
+            for name, way in ((up, 1), (down, -1)):
+                key = (region, address, name, way)
+                if key not in counted:
+                    if name not in buttons:
+                        raise InvalidValueError(f"the emulator did not report a button {name!r}")
+                    counted[key] = _moves(adapter, buttons[name], frames, region, address, way)
+                    adapter.load_state(back)
+                if counted[key] < least:
+                    enough = False
+                    break
+            if enough:
+                kept.append(place)
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons([])
+            adapter.load_state(back)
+        raise
+    finally:
+        with contextlib.suppress(GoblinError):
+            adapter.release_state(back)
+    return tuple(kept)
+
+
 def _said(places: Opposed) -> str:
     """At most three opposed bytes, with their buttons, for a log line."""
     return ", ".join(
@@ -414,7 +486,9 @@ def retrace_play(adapter: EmulatorAdapter, way: PlayStart) -> bool:
         if adapter.current_frame() == way.reached:
             effects = learn_controls(adapter, frames=way.frames)
             adapter.set_buttons([])  # the trials end with the last button held
-            if _responsive(effects) == way.responsive and opposed(effects):
+            if _responsive(effects) == way.responsive and moving(
+                adapter, opposed(effects), way.frames
+            ):
                 return True
         adapter.load_state(began)
         return False
@@ -508,8 +582,8 @@ def reach_play(
         learned.append(effects)
         tried = _press_on(adapter, effects, before, moments, learned, bounds)
         reached = [
-            _Reached(waited, before, tried[:i], opposed(learned[i]), moments[i])
-            for i in range(len(moments))
+            _Reached(waited, before, tried[:i], signs, moments[i])
+            for i, signs in enumerate(_keep_moving(adapter, moments, learned, frames))
         ]
         best = reached[0]
         for moment in reached[1:]:
@@ -545,6 +619,32 @@ def reach_play(
         best.waited,
         best.opposed,
     )
+
+
+def _keep_moving(
+    adapter: EmulatorAdapter,
+    moments: list[StateHandle],
+    learned: list[tuple[ControlEffect, ...]],
+    frames: int,
+) -> list[Opposed]:
+    """The sign of play at each moment (``learned[i]`` the controls at ``moments[i]``): the
+    bytes of ``opposed`` that keep moving while held (``moving``), replayed from that moment.
+    The game is left at the last moment, as it was."""
+    signs: list[Opposed] = []
+    last = len(moments) - 1
+    away = False  # the game is at another moment than the last
+    for i, (moment, effects) in enumerate(zip(moments, learned, strict=True)):
+        places = opposed(effects)
+        if not places:
+            signs.append(())
+            continue
+        if i < last or away:
+            adapter.load_state(moment)
+            away = i < last
+        signs.append(moving(adapter, places, frames))
+    if away:
+        adapter.load_state(moments[last])
+    return signs
 
 
 @dataclass(frozen=True, slots=True)
@@ -712,7 +812,7 @@ class _Further:
         at = adapter.current_frame().number
         effects = learn_controls(adapter, frames=bounds.frames)
         adapter.set_buttons([])  # the trials end with the last button held
-        after, signs = _responsive(effects), opposed(effects)
+        after, signs = _responsive(effects), moving(adapter, opposed(effects), bounds.frames)
         if effect is not None:
             rested = bounds.long_settle - bounds.settle
             press = StartPress(effect.button, effect.press, after, rested)

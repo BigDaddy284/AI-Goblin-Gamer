@@ -15,8 +15,14 @@ with the end of the step before:
   before in this practice (counted over the whole practice, not each attempt).
 
 An attempt starts from ``start`` (a save state: the clean start) and ends when lives go down
-(when no cheat is on) or after ``episode_frames``. With a cheat given, it is on only while
-the environment steps, as in step 3's plays. Without one nothing is ever written.
+(when no cheat is on) or after ``episode_frames``. When the lab knows the sign of play (the
+"how play starts" finding's opposed bytes), it also asks every ``PLAY_CHECK`` frames whether the
+game is still in play (``in_play``, T-736): when it isn't, the game has ended, and the attempt
+ends with the lives penalty (unless lives already went down at that step). With a cheat
+given, it is on from the first action, and between actions too (T-736: switching it around
+every action was slow); it is switched off and verified off at every in-play check, when an
+attempt ends or the game is put back to the start, on an error and at the end, so no save state
+is taken or loaded with it on. Without one nothing is ever written.
 """
 
 from __future__ import annotations
@@ -51,6 +57,8 @@ from ai_goblin_gamer.understanding import (
     EvidenceKind,
     Finding,
     Notebook,
+    in_play,
+    play_sign,
     stop_buttons,
 )
 
@@ -64,6 +72,7 @@ HEALTH_PENALTY = -1.0
 LIVES_PENALTY = -5.0
 NEW_PLACE_REWARD = 0.01
 ACTION_FRAMES = 4
+PLAY_CHECK = 300  # frames between two looks at whether the game is still in play (T-736)
 EPISODE_FRAMES = 3600
 AVERAGE_OF = 10  # the first and last attempts averaged in what practice says
 SCREEN_EVERY = 4  # a recorded practice keeps the screen every this many frames
@@ -141,11 +150,15 @@ class GameEnvironment:
         self.frames = 0  # frames of the attempt under way
         self.played = 0  # frames played in all
         self._recordings: list[Recording] = []
+        self.sign = play_sign(notebook)  # the sign of play, if known (T-736)
+        self.ended_games = 0  # attempts ended because the game was no longer in play
+        self._next_check = PLAY_CHECK
         self.on_attempt: Callable[[int, float], object] | None = None
         self._recorder: Recorder | None = None
         self._values: dict[str, int | None] = {}
         self._last: int | None = None
         self._started = False
+        self._on = False  # the cheat is on, between actions too (T-736, step 3's speed)
 
     @property
     def recordings(self) -> tuple[Recording, ...]:
@@ -156,9 +169,11 @@ class GameEnvironment:
 
     def reset(self) -> Array:
         """Back to the start for a new attempt."""
+        self.cheat_off()  # never a save state loaded with the cheat on (T-736)
         self.adapter.load_state(self.start)
         self.adapter.set_buttons(())
         self.score, self.frames, self._last = 0.0, 0, None
+        self._next_check = PLAY_CHECK
         self._started = True
         if self.record:
             self._new_recording()
@@ -177,30 +192,36 @@ class GameEnvironment:
         held = self.options[int(action)].steps[0]
         if self._recorder is not None and len(self._recorder.recording) > RECORD_CHUNK:
             self._new_recording()
-        if self.cheat is not None:
+        if self.cheat is not None and not self._on:
             assert self.engine is not None
-            self.engine.switch_on(self.cheat)
+            self.engine.switch_on(self.cheat)  # and left on between actions (T-736)
+            self._on = True
         try:
             if self._recorder is not None:
-                for _ in range(self.action_frames):
-                    self._recorder.step(held)
+                self._recorder.hold(held, self.action_frames)  # set once an action (T-736)
             else:
                 self.adapter.set_buttons(held)
                 self.adapter.advance_frames(self.action_frames)
-        finally:
-            if self.engine is not None and self.cheat is not None:
-                self.engine.all_off()
+        except BaseException:
+            self.cheat_off()
+            raise
         self.frames += self.action_frames
         self.played += self.action_frames
         memory = self._memory()
         values = self._named(memory)
         reward, lives_lost = self._reward(self._values, values)
         reward += NEW_PLACE_REWARD * self._new_places(memory)
+        game_over = self._game_ended()
+        if game_over and not lives_lost:
+            reward += LIVES_PENALTY  # the game ended: as bad as a life lost (T-736)
         self._values = values
         self._last = int(action)
         self.score += reward
-        done = (lives_lost and self.cheat is None) or self.frames >= self.episode_frames
+        done = (
+            (lives_lost and self.cheat is None) or game_over or self.frames >= self.episode_frames
+        )
         if done:
+            self.cheat_off()
             self._end_attempt()
         return self.spec.observe(memory, self._last), reward, done
 
@@ -246,6 +267,19 @@ class GameEnvironment:
                 lives_lost = True
         return reward, lives_lost
 
+    def _game_ended(self) -> bool:
+        """At each ``PLAY_CHECK`` frames of the attempt, with a sign of play known: whether the
+        game is no longer in play. The game is put back exactly; nothing is written."""
+        if not self.sign or self.frames < self._next_check:
+            return False
+        self.cheat_off()  # the check plays from a save state: never with the cheat on (T-736)
+        while self._next_check <= self.frames:
+            self._next_check += PLAY_CHECK
+        if in_play(self.adapter, self.sign) is False:
+            self.ended_games += 1
+            return True
+        return False
+
     def _new_places(self, memory: dict[str, bytes]) -> int:
         new = 0
         for region, address in self.explore:
@@ -266,9 +300,22 @@ class GameEnvironment:
         self._started = False  # PPO resets it next
 
     def finish(self) -> None:
-        """An attempt still under way when practice ends counts as one, as far as it got."""
+        """An attempt still under way when practice ends counts as one, as far as it got; the
+        cheat is switched off and verified off."""
+        self.cheat_off()
         if self._started and self.frames > 0:
             self._end_attempt()
+
+    def cheat_off(self) -> None:
+        """Switch the cheat off and verify it off, when it is on. Step 3's cheat stays on
+        between actions (T-736, step 3's speed: switching it on and off around every action
+        cost as much as the network's training); it is off at every in-play check, when an
+        attempt ends, when the environment is reset, on an error and at the end."""
+        if not self._on:
+            return
+        assert self.engine is not None
+        self._on = False
+        self.engine.verify_off(self.engine.all_off())
 
 
 def _recorded(adapter: EmulatorAdapter) -> tuple[tuple[str, int], ...]:

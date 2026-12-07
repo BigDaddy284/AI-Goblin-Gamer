@@ -8,6 +8,11 @@ holding Fire charges up: after 16 frames in a row the score goes up by one and t
 starts again; leaving the zone or letting go of Fire empties it. After ``rises_per_level``
 rises of the score in a level, the level count goes up, the screen changes colour and the
 player is back at 60. With no lives left nothing moves any more.
+
+With ``health_costs_lives`` (T-736), health running out costs a life too: whenever health is 0
+at a frame, a life goes, health is back to 3 and the player back at 60. The lab's notebook of
+such a game (``lab_notebook``) then also knows the sign of play (Right raises X, Left lowers
+it) and that lives go down when health is held at 0, as the lab finds them itself.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from ai_goblin_gamer.understanding import (
     EvidenceKind,
     Finding,
     Notebook,
+    PlayStart,
     Role,
     learn_controls,
 )
@@ -51,6 +57,7 @@ class Charger(EmulatorAdapter):
         screens: bool = True,
         zone: tuple[int, int] = ZONE,
         charge_frames: int = CHARGE_FRAMES,
+        health_costs_lives: bool = False,
     ) -> None:
         super().__init__()
         self.ram = bytearray(16)
@@ -61,6 +68,7 @@ class Charger(EmulatorAdapter):
         self.rises_per_level = rises_per_level
         self.screens = screens
         self.zone, self.charge_frames = zone, charge_frames
+        self.health_costs_lives = health_costs_lives
         self._reset()
 
     def _reset(self) -> None:
@@ -94,6 +102,10 @@ class Charger(EmulatorAdapter):
         ram = self.ram
         ram[NOISE] = (ram[NOISE] * 5 + 3) % 256
         if ram[LIVES] == 0:
+            return
+        if self.health_costs_lives and ram[HEALTH] == 0:
+            ram[LIVES] -= 1
+            ram[HEALTH], ram[X], ram[CHARGE] = 3, START, 0
             return
         step = (RIGHT in self.held) - (LEFT in self.held)
         ram[X] = min(max(ram[X] + step, 0), 255)
@@ -153,13 +165,29 @@ def place(address: int, **extra: object) -> dict[str, object]:
     return {"region": "RAM", "address": address, "size": 1, "order": None, **extra}
 
 
-def role_finding(role: Role, address: int) -> Finding:
+def role_finding(role: Role, address: int, *, runs_out: bool = False) -> Finding:
     details = place(address, named=f"RAM 0x{address:04X}", role=role.value)
-    evidence = (
+    evidence: tuple[Evidence, ...] = (
         Evidence(EvidenceKind.RECORDING, "seen", frames=(Frame(1),), details=details),
         Evidence(EvidenceKind.RECORDING, "seen again", frames=(Frame(2),), details=details),
         Evidence(EvidenceKind.EXPERIMENT, "set", trials=2, with_cheats=True, details=details),
     )
+    if runs_out:  # lives went down with health held at 0 (T-736)
+        relation = {
+            **details,
+            "relation": "at limit",
+            "limit": "lowest",
+            "value_subject": f"RAM 0x{HEALTH:04X}",
+            "value": 0,
+        }
+        evidence += (
+            Evidence(
+                EvidenceKind.RECORDING,
+                "went down with health held at 0",
+                frames=(Frame(3),),
+                details=relation,
+            ),
+        )
     return Finding(
         role.subject, f"RAM 0x{address:04X} is {role.value}", Confidence.CONFIRMED, evidence
     )
@@ -197,8 +225,19 @@ def lab_notebook(game: Charger, *, score: bool = True) -> Notebook:
                 evidence,
             )
         )
-    book.record(role_finding(Role.LIVES, LIVES))
+    book.record(role_finding(Role.LIVES, LIVES, runs_out=game.health_costs_lives))
     book.record(role_finding(Role.HEALTH, HEALTH))
+    if game.health_costs_lives:  # the sign of play, as the lab finds it on its way in (T-736)
+        way = PlayStart(
+            Frame(0),
+            ("Left", "Right"),  # they steer from the start: no press is needed
+            (),
+            Frame(0),
+            20,
+            0,
+            opposed=(("RAM", X, "Right", "Left"),),
+        )
+        book.record(way.to_finding())
     if score:
         book.record(score_finding())
     back = game.save_state()

@@ -13,8 +13,9 @@ from ai_goblin_gamer.cheats import (
     check_limits,
     find_running_out_costs,
     infinite_lives,
-    try_cheat,
+    search_lives,
 )
+from ai_goblin_gamer.cheats.lives import LIVES_TEST_FRAMES
 from ai_goblin_gamer.core import (
     Button,
     Capabilities,
@@ -29,13 +30,13 @@ from ai_goblin_gamer.player import explore_inputs
 from ai_goblin_gamer.player.reaching import (
     LABEL,
     REACHED,
-    TEST_FRAMES,
     ReachOutcome,
     reach_further,
     recheck_further,
 )
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
+    LIVES_TEST,
     Candidate,
     CandidateKind,
     Confidence,
@@ -44,6 +45,7 @@ from ai_goblin_gamer.understanding import (
     Finding,
     MappingSettings,
     Notebook,
+    PlayStart,
     RelationKind,
     Relationship,
     Role,
@@ -55,24 +57,33 @@ from ai_goblin_gamer.understanding import (
 )
 from ai_goblin_gamer.understanding.controls import ControlEffect, Press
 from ai_goblin_gamer.understanding.relationships import Support
+from ai_goblin_gamer.understanding.starting import StartPress
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "512c1000")
-X, LEVEL, LIVES, SHADOW = 0x10, 0x20, 0x30, 0x31
+X, LEVEL, LIVES, SHADOW, HEALTH, OVER = 0x10, 0x20, 0x30, 0x31, 0x32, 0x33
 END = 250  # x at which a level ends
 HAZARD = 150  # frames between lives lost, whatever the player does
-NAMES = {a: f"RAM 0x{a:04X}" for a in (X, LEVEL, LIVES)}
+GAME_OVER_FRAMES = 120  # T-736: frames of the game over, when the pad moves nothing
+NAMES = {a: f"RAM 0x{a:04X}" for a in (X, LEVEL, LIVES, HEALTH)}
+PLAY = [[Button("Right")]] * 30 + [[]] * 30  # T-736: the lab's own inputs for the lives test
 
 
 class Runner(EmulatorAdapter):
     """Right walks one step a frame; at the end of the level the level count goes up. A
     life goes every 150 frames whatever happens; at none the game starts over. So without
-    infinite lives the game always ends before the second level does."""
+    infinite lives the game always ends before the second level does.
+
+    Updated on purpose by T-736, so that the lives cheat's test can see the game end: health
+    (3) running out (0) costs a life too and fills it again, and at no lives left the game is
+    over for ``GAME_OVER_FRAMES`` frames, the pad moving nothing, before it starts over (on
+    main it started over at once)."""
 
     def __init__(self, *, stubborn: bool = False) -> None:
         super().__init__()
         self.ram = bytearray(64)
         self.ram[LIVES] = self.ram[SHADOW] = 3
+        self.ram[HEALTH] = 3
         self.frame = 0
         self.held: frozenset[Button] = frozenset()
         self.states: dict[str, tuple[bytes, int]] = {}
@@ -98,6 +109,12 @@ class Runner(EmulatorAdapter):
     def _do_advance_frames(self, count: int) -> None:
         for _ in range(count):
             ram = self.ram
+            self.frame += 1
+            if ram[OVER]:  # the game is over: nothing moves until it starts over
+                ram[OVER] -= 1
+                if ram[OVER] == 0:
+                    ram[X], ram[LEVEL], ram[LIVES], ram[SHADOW], ram[HEALTH] = 0, 0, 3, 3, 3
+                continue
             if self.stubborn:
                 ram[LIVES] = ram[SHADOW]
             if Button("Right") in self.held:
@@ -106,12 +123,18 @@ class Runner(EmulatorAdapter):
                 ram[X] -= 1
             if ram[X] >= END:
                 ram[X], ram[LEVEL] = 0, ram[LEVEL] + 1
-            self.frame += 1
+            if ram[HEALTH] == 0:
+                ram[HEALTH] = 3
+                self._lose_life()
             if self.frame % HAZARD == 0:
-                ram[LIVES] = max(ram[LIVES] - 1, 0)
-                ram[SHADOW] = ram[LIVES]
-                if ram[LIVES] == 0:
-                    ram[X], ram[LEVEL], ram[LIVES], ram[SHADOW] = 0, 0, 3, 3
+                self._lose_life()
+
+    def _lose_life(self) -> None:
+        ram = self.ram
+        ram[LIVES] = max(ram[LIVES] - 1, 0)
+        ram[SHADOW] = ram[LIVES]
+        if ram[LIVES] == 0:
+            ram[OVER] = GAME_OVER_FRAMES
 
     def _do_set_speed(self, percent: int) -> None:
         pass
@@ -241,8 +264,35 @@ def notebook(*, lives_high: int = 3, level_high: int = 1, named: bool = True) ->
                 supports,
             ).to_finding()
         )
+        # T-736: health, and that lives go down when it is held at 0 (lives named with it, as
+        # before), and the sign of play: the lives cheat's test needs them.
+        book.record(value(HEALTH, 1, 3))
+        book.record(
+            Relationship(
+                RelationKind.AT_LIMIT,
+                ((NAMES[LIVES], "goes down"),),
+                None,
+                NAMES[HEALTH],
+                "lowest",
+                0,
+                supports,
+            ).to_finding()
+        )
         record_roles(book)
+        book.record(PLAY_SIGN.to_finding())
     return book
+
+
+# T-736: the sign of play, as the lab finds it on its way in (Right raises X, Left lowers it).
+PLAY_SIGN = PlayStart(
+    Frame(0),
+    (),
+    (StartPress(Button("Right"), Press.TAP, ("Left", "Right")),),
+    Frame(40),
+    20,
+    20,
+    opposed=(("RAM", X, "Right", "Left"),),
+)
 
 
 def connected(**kwargs: bool) -> Runner:
@@ -278,7 +328,7 @@ def test_no_named_lives_no_cheat() -> None:
 def test_reaches_the_level_a_game_over_always_came_before() -> None:
     game, book = connected(), notebook()
     engine = CheatEngine(game)
-    reach = reach_further(game, engine, book, frames=600, chunk=100)
+    reach = reach_further(game, engine, book, frames=600, chunk=100, inputs=PLAY)
     assert reach.outcome is ReachOutcome.REACHED_NEW
     assert reach.cheat is not None
     assert reach.cheat.status is CheatStatus.WORKS
@@ -311,19 +361,21 @@ def test_the_game_is_put_back_and_cheats_verified_off() -> None:
     game.advance_frames(5)
     frame, ram, states = game.current_frame(), bytes(game.ram), set(game.states)
     engine = CheatEngine(game)
-    reach_further(game, engine, book, frames=300, chunk=100)
+    reach_further(game, engine, book, frames=300, chunk=100, inputs=PLAY)
     assert not engine.any_on
     assert game.current_frame() == frame
     assert bytes(game.ram) == ram
     assert set(game.states) == states
     records = game.write_log.records
     assert records
-    assert all(w.source == f"cheat:{INFINITE_LIVES}" for w in records)
+    # Updated on purpose by T-736: the lives cheat's test also holds health at 0 with its own
+    # test cheat (old: only the infinite-lives cheat wrote).
+    assert {w.source for w in records} == {f"cheat:{INFINITE_LIVES}", "cheat:lowhealth-ram-32-0"}
 
 
 def test_a_cheat_that_does_not_hold_is_reported() -> None:
     game = connected(stubborn=True)
-    reach = reach_further(game, CheatEngine(game), notebook(lives_high=5), frames=100)
+    reach = reach_further(game, CheatEngine(game), notebook(lives_high=5), frames=100, inputs=PLAY)
     assert reach.outcome is ReachOutcome.CHEAT_FAILED
     assert reach.cheat is not None
     assert reach.cheat.status is CheatStatus.FAILED
@@ -333,11 +385,13 @@ def test_a_cheat_that_does_not_hold_is_reported() -> None:
 def test_nothing_further_records_nothing() -> None:
     game, book = connected(), notebook(level_high=5)
     before = len(book)
-    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100)
+    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100, inputs=PLAY)
     assert reach.outcome is ReachOutcome.NOTHING_NEW
     assert reach.new == {}
     assert reach.recorded == ()
-    assert len(book) == before
+    # Updated on purpose by T-736: only the lives cheat's test is recorded (old: nothing).
+    assert len(book) == before + 1
+    assert book.get(f"{LIVES_TEST}{NAMES[LIVES]}") is not None
 
 
 @pytest.mark.parametrize(
@@ -370,8 +424,9 @@ def test_practice_game_reaches_a_later_level(seed: int) -> None:
     adapter = PracticeAdapter(seed)
     adapter.connect()
     adapter.power_on()
-    reach_play(adapter)
+    way = reach_play(adapter)
     book = Notebook(adapter.game_id())
+    book.record(way.to_finding())  # T-736: the sign of play, as step 2 records it
     for effect in learn_controls(adapter, frames=20):
         book.record(effect.to_finding())
     plays = [explore_inputs(adapter, book, 900) for _ in range(2)]
@@ -379,7 +434,7 @@ def test_practice_game_reaches_a_later_level(seed: int) -> None:
     engine = CheatEngine(adapter)
     check_limits(adapter, engine, book, frames=120)
     find_running_out_costs(adapter, engine, book, plays[0])
-    reach = reach_further(adapter, engine, book, frames=4500)
+    reach = reach_further(adapter, engine, book, frames=4500, inputs=plays[0])  # T-736
     assert reach.outcome is ReachOutcome.REACHED_NEW, (reach.before, reach.after)
     assert reach.new
     assert all(now > was for was, now in reach.new.values())
@@ -426,8 +481,9 @@ def test_practice_game_level_count_judged_again(seed: int) -> None:
     adapter = PracticeAdapter(seed)
     adapter.connect()
     adapter.power_on()
-    reach_play(adapter)
+    way = reach_play(adapter)
     book = Notebook(adapter.game_id())
+    book.record(way.to_finding())  # T-736: the sign of play, as step 2 records it
     for effect in learn_controls(adapter, frames=20):
         book.record(effect.to_finding())
     plays = [explore_inputs(adapter, book, 900) for _ in range(2)]
@@ -435,7 +491,7 @@ def test_practice_game_level_count_judged_again(seed: int) -> None:
     engine = CheatEngine(adapter)
     check_limits(adapter, engine, book, frames=120)
     find_running_out_costs(adapter, engine, book, plays[0])
-    reach = reach_further(adapter, engine, book, frames=4500)
+    reach = reach_further(adapter, engine, book, frames=4500, inputs=plays[0])  # T-736
     assert reach.outcome is ReachOutcome.REACHED_NEW
     rejudge_end_of_level(book, reach.recordings, with_cheats=True)
     marked = book.get(END_OF_LEVEL)
@@ -496,15 +552,15 @@ def test_f1_with_no_progress_value_it_cant_judge_and_plays_only_the_cheats_test(
     # The cheat's test alone, on its own game: the frames and writes it costs.
     alone = Blind()
     alone.connect()
-    cheat = infinite_lives(without_progress())
-    assert cheat is not None
-    try_cheat(alone, CheatEngine(alone), cheat, frames=TEST_FRAMES)
+    # Updated on purpose by T-736: the cheat's test is now whether it keeps the game going
+    # (old: try_cheat for TEST_FRAMES frames).
+    assert search_lives(alone, CheatEngine(alone), without_progress(), inputs=PLAY).tried
     game = Blind()
     game.connect()
     assert not game.capabilities.supports(Capability.SCREEN)
     book = without_progress()
     findings = len(book)
-    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100)
+    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100, inputs=PLAY)
     assert reach.outcome is ReachOutcome.CANT_JUDGE
     assert reach.outcome.value == "can't judge how far it got: no progress value is named"
     assert reach.cheat is not None
@@ -513,16 +569,18 @@ def test_f1_with_no_progress_value_it_cant_judge_and_plays_only_the_cheats_test(
     assert reach.frames == 0
     assert game.played == alone.played  # nothing played beyond the cheat's test
     assert len(game.write_log) == len(alone.write_log)  # nothing written beyond it either
-    assert len(book) == findings  # nothing recorded
+    # Updated on purpose by T-736: only the lives cheat's test is recorded (old: nothing).
+    assert len(book) == findings + 1
+    assert book.get(f"{LIVES_TEST}{NAMES[LIVES]}") is not None
 
 
 def test_f1_with_a_progress_value_it_plays_as_before() -> None:
     game = Counting()
     game.connect()
-    reach = reach_further(game, CheatEngine(game), notebook(), frames=600, chunk=100)
+    reach = reach_further(game, CheatEngine(game), notebook(), frames=600, chunk=100, inputs=PLAY)
     assert reach.outcome is ReachOutcome.REACHED_NEW
     assert reach.frames == 600
-    assert game.played >= 600 + TEST_FRAMES
+    assert game.played >= 600 + 2 * LIVES_TEST_FRAMES  # T-736: the lives test plays twice
 
 
 # --- T-731: with no progress value named, step 3 looks for one in its own play -----------------
@@ -535,13 +593,13 @@ def test_t731_with_no_progress_value_and_screens_it_plays_and_finds_the_level_co
     game.connect()
     book = without_progress()
     findings = {f.subject: f for f in book}
-    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100)
+    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100, inputs=PLAY)
     assert reach.outcome is ReachOutcome.REACHED_NEW
     assert reach.recorded == (f"progress: {NAMES[LEVEL]}",)
     assert reach.before == {}
     assert reach.after == {NAMES[LEVEL]: 2}
     assert reach.frames == 600
-    assert game.played >= 600 + TEST_FRAMES
+    assert game.played >= 600 + 2 * LIVES_TEST_FRAMES  # T-736: the lives test plays twice
     found = book.get(f"progress: {NAMES[LEVEL]}")
     assert found is not None
     assert found.found_with_cheats
@@ -549,7 +607,9 @@ def test_t731_with_no_progress_value_and_screens_it_plays_and_finds_the_level_co
         "goes up only when the screen changes scene (2 times), otherwise holds still, and only "
         "drops back to its start (0 times): it looks like progress"
     )
-    assert {f.subject: f for f in book if f.subject != found.subject} == findings
+    # Updated on purpose by T-736: the lives cheat's test is recorded too (old: nothing else).
+    tested = f"{LIVES_TEST}{NAMES[LIVES]}"
+    assert {f.subject: f for f in book if f.subject not in (found.subject, tested)} == findings
 
 
 def ruled_out() -> Finding:
@@ -589,9 +649,10 @@ def test_t731_ac6_a_progress_finding_shown_wrong_is_never_replaced() -> None:
     assert held.contradicted
     assert held.found_with_cheats
     findings = list(book)
-    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100)
+    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100, inputs=PLAY)
     assert book.get(held.subject) == held
-    assert list(book) == findings
+    # Updated on purpose by T-736: only the lives cheat's test is recorded (old: nothing).
+    assert [f for f in book if not f.subject.startswith(LIVES_TEST)] == findings
     assert reach.recorded == ()
     assert reach.outcome is ReachOutcome.NO_LEVEL_END
     assert reach.frames == 600
@@ -605,14 +666,18 @@ def test_t731_ac4_without_screens_it_cant_judge_and_with_them_it_plays() -> None
         game.connect()
     alone = Blind()
     alone.connect()
-    cheat = infinite_lives(without_progress())
-    assert cheat is not None
-    try_cheat(alone, CheatEngine(alone), cheat, frames=TEST_FRAMES)
-    without = reach_further(blind, CheatEngine(blind), without_progress(), frames=600, chunk=100)
+    # Updated on purpose by T-736: the cheat's test is whether it keeps the game going (old:
+    # try_cheat for TEST_FRAMES frames).
+    assert search_lives(alone, CheatEngine(alone), without_progress(), inputs=PLAY).tried
+    without = reach_further(
+        blind, CheatEngine(blind), without_progress(), frames=600, chunk=100, inputs=PLAY
+    )
     assert without.outcome is ReachOutcome.CANT_JUDGE
     assert (without.frames, without.recordings, blind.played) == (0, (), alone.played)
     assert len(blind.write_log) == len(alone.write_log)
-    seen = reach_further(seeing, CheatEngine(seeing), without_progress(), frames=600, chunk=100)
+    seen = reach_further(
+        seeing, CheatEngine(seeing), without_progress(), frames=600, chunk=100, inputs=PLAY
+    )
     assert seen.outcome is not ReachOutcome.CANT_JUDGE
     assert seen.frames == 600
     assert sum(len(r) - 1 for r in seen.recordings) == 600

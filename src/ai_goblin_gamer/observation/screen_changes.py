@@ -12,6 +12,7 @@ from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.observation.recording import Recording
 
 Box = tuple[int, int, int, int]  # x, y, width, height
+FRACTIONS_AT_ONCE = 64  # pairs of screens compared in one go by ``ScreenChanges.fractions``
 
 
 def screen_array(image: ScreenImage) -> npt.NDArray[np.uint8]:
@@ -68,8 +69,9 @@ class ScreenChanges:
 
     def __init__(self, recording: Recording, tolerance: int = 0) -> None:
         self.tolerance = _check_tolerance(tolerance)
-        self.indices = tuple(i for i, r in enumerate(recording.records) if r.screen is not None)
-        self._screens = [recording.records[i].screen for i in self.indices]
+        records = recording.records  # one copy, not one for each screen (T-736, step 3's speed)
+        self.indices = tuple(i for i, r in enumerate(records) if r.screen is not None)
+        self._screens = [records[i].screen for i in self.indices]
 
     @property
     def pairs(self) -> int:
@@ -87,12 +89,26 @@ class ScreenChanges:
 
     def fractions(self) -> tuple[float, ...]:
         """Changed fraction for each consecutive pair (1.0 when the screen size changed)."""
-        out = []
-        for k in range(self.pairs):
+        # diff_screens' fraction for each pair, without the box it also finds, worked out for
+        # a run of up to FRACTIONS_AT_ONCE pairs of one size at a time (pairs of one size in a
+        # row are screens of one size): the same changed pixels counted, divided by the same
+        # total (T-736, step 3's speed).
+        out: list[float] = []
+        k = 0
+        while k < self.pairs:
             if not self._same_size(k):
                 out.append(1.0)
+                k += 1
                 continue
-            out.append(diff_screens(*self._pair(k), tolerance=self.tolerance).fraction)
+            end = k + 1
+            while end < self.pairs and end - k < FRACTIONS_AT_ONCE and self._same_size(end):
+                end += 1
+            run = [self._pair(i)[0] for i in range(k, end)] + [self._pair(end - 1)[1]]
+            wide = np.stack([screen_array(screen) for screen in run]).astype(np.int16)
+            changed = np.any(np.abs(wide[1:] - wide[:-1]) > self.tolerance, axis=3)
+            total = run[0].width * run[0].height
+            out.extend(int(n) / total for n in changed.sum(axis=(1, 2)))
+            k = end
         return tuple(out)
 
     def scene_cuts(self, threshold: float = 0.5) -> tuple[int, ...]:

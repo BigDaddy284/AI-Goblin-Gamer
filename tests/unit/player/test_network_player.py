@@ -4,7 +4,8 @@ Every game here is scripted in the tests; nothing in it is any real game's."""
 from __future__ import annotations
 
 import functools
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 
 import numpy as np
 import pytest
@@ -17,7 +18,7 @@ from ai_goblin_gamer.challenges import Challenge, Finish, Rule, RuleKind
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import Button, InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
-from ai_goblin_gamer.player import demonstration
+from ai_goblin_gamer.player import demonstration, explore_inputs, reaching
 from ai_goblin_gamer.player import player as player_module
 from ai_goblin_gamer.player.demonstration import (
     NOW_PRACTISING,
@@ -66,6 +67,20 @@ def charger(**options: object) -> Charger:
     return game
 
 
+# T-736: the lives cheat works only if it keeps the game going, so the game step 3 plays must
+# be able to end: there, health running out costs a life (and the lab knows the sign of play).
+E1_GAME = {"health_costs_lives": True}
+
+
+def first_play(game: Charger, book: Notebook, settings: DemoSettings) -> list[list[Button]]:
+    """Step 2's first exploring play, from where the game is (put back afterwards)."""
+    back = game.save_state()
+    play = explore_inputs(game, book, settings.explore_frames)
+    game.load_state(back)
+    game.release_state(back)
+    return play
+
+
 @pytest.fixture
 def seeded(request: pytest.FixtureRequest) -> Iterator[int]:
     """Step 3's practice and play drawn from the seed given (the demonstration uses 0)."""
@@ -78,13 +93,18 @@ def seeded(request: pytest.FixtureRequest) -> Iterator[int]:
 
 def step_3(game: Charger, settings: DemoSettings) -> tuple[DemoStep, list[str], Notebook]:
     """The demonstration's step 3 on ``game``, from what the lab knows of it (lives, health,
-    the game score and its own control tests; no level end), from the clean start."""
+    the game score and its own control tests; no level end), from the clean start.
+
+    Updated on purpose by T-736: step 2's first exploring play is kept as step 2 keeps it
+    (the lives cheat's test plays it); the game's health costs lives (``E1_GAME``), so the
+    test can see the game end without the cheat."""
     book = lab_notebook(game)
     texts: list[str] = []
     state = demonstration._Run(
         game, settings, lambda _: None, lambda _: None, lambda _: None, now=texts.append
     )
     state.notebook, state.engine, state.start = book, CheatEngine(game), game.save_state()
+    state.plays = [first_play(game, book, settings)]
     for number in (1, 2):  # steps 1 and 2, as done
         state.steps.append(DemoStep(number, TITLES[number - 1], StepOutcome.DONE, ()))
     demonstration._reach(state)
@@ -95,7 +115,7 @@ def step_3(game: Charger, settings: DemoSettings) -> tuple[DemoStep, list[str], 
 def test_e1_step_3_practises_plays_on_with_the_cheat_and_finds_the_level_end(
     seeded: int,
 ) -> None:
-    game = charger()
+    game = charger(**E1_GAME)  # T-736 (see ``step_3``)
     step, texts, book = step_3(game, E1_SETTINGS)
     lines = step.lines
     assert step.outcome is StepOutcome.DONE, step.text()
@@ -111,7 +131,12 @@ def test_e1_step_3_practises_plays_on_with_the_cheat_and_finds_the_level_end(
     assert lines[2] == (
         "cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)"
     )
-    assert lines[3].startswith(f"found with infinite lives: {LEVEL_VALUE} goes up with a scene ")
+    # Updated on purpose by T-736: the lives values tried are said after the cheat (old: the
+    # level end found was lines[3]).
+    assert lines[3] == (
+        "lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)"
+    )
+    assert lines[4].startswith(f"found with infinite lives: {LEVEL_VALUE} goes up with a scene ")
     found = book.get(f"progress: {LEVEL_VALUE}")
     assert found is not None
     assert found.found_with_cheats
@@ -131,7 +156,7 @@ def test_e1_step_3_practises_plays_on_with_the_cheat_and_finds_the_level_end(
 def test_e1_without_practice_and_the_network_the_novelty_explorer_does_not() -> None:
     """The same game and the same frames with infinite lives, played as on main (T-733's
     explorer): the score never rises ten times in a level, and no level end is seen."""
-    game = charger()
+    game = charger(**E1_GAME)  # T-736 (see ``step_3``)
     book = lab_notebook(game)
     told: list[str] = []
     reach = reach_further(
@@ -141,6 +166,7 @@ def test_e1_without_practice_and_the_network_the_novelty_explorer_does_not() -> 
         frames=E1_SETTINGS.reach_frames,
         most=E1_SETTINGS.reach_most,
         progress=told.append,
+        inputs=first_play(game, book, E1_SETTINGS),  # T-736: the lives cheat's test plays it
     )
     assert reach.outcome is ReachOutcome.NO_LEVEL_END
     assert reach.frames == 12_000
@@ -155,7 +181,7 @@ def test_e1_without_practice_and_the_network_the_novelty_explorer_does_not() -> 
 
 
 def test_e2_where_no_level_ever_ends_no_level_end_after_reach_most_frames() -> None:
-    game = charger(rises_per_level=1000)  # never: no level ever ends
+    game = charger(rises_per_level=1000, **E1_GAME)  # never: no level ever ends (T-736: E1_GAME)
     settings = DemoSettings(
         explore_frames=60,
         limit_frames=20,
@@ -170,6 +196,8 @@ def test_e2_where_no_level_ever_ends_no_level_end_after_reach_most_frames() -> N
     assert step.lines[1:] == (
         "no level end seen in 12000 frames, even with infinite lives",
         "cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)",
+        # Updated on purpose by T-736: the lives values tried (old: the lines ended above).
+        "lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)",
     )
     scouting = [t.removeprefix(f"{NOW_SCOUTING}: ") for t in texts if t.startswith(NOW_SCOUTING)]
     assert [t for t in scouting if t.startswith("frame ")] == [
@@ -422,7 +450,82 @@ def test_e4_a_counted_attempt_with_the_network_has_cheats_off_no_writes_and_a_re
     assert run.proof.holds  # replayed from the clean start: the same verdict
 
 
+# --- T-736 (AC 6): step 3 with the network plays at no less than half practice's speed --------
+
+SPEED_RUNS = 2  # each seed's step 3 is run this many times; each part's best time is taken
+
+
+def step_3_speeds(seed: int) -> tuple[int, float, int, float]:
+    """E1's step 3 with ``seed``: the frames practice played and the seconds it took, and the
+    frames the network played with infinite lives (its play on, in stretches) and the seconds
+    that took, progress searches after each stretch included."""
+    seconds: dict[str, float] = {}
+
+    def timed(name: str, run: Callable[..., object]) -> Callable[..., object]:
+        def timing(*args: object, **kwargs: object) -> object:
+            began = time.perf_counter()
+            try:
+                return run(*args, **kwargs)
+            finally:
+                seconds[name] = time.perf_counter() - began
+
+        return timing
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            demonstration, "practise", timed("practice", functools.partial(practise, seed=seed))
+        )
+        patch.setattr(demonstration, "reach_further", functools.partial(reach_further, seed=seed))
+        patch.setattr(reaching, "_learn", timed("play", reaching._learn))
+        step, _, book = step_3(charger(**E1_GAME), E1_SETTINGS)
+    assert step.outcome is StepOutcome.DONE, step.text()  # E1's outcome, as in its own test
+    practice, play = book.get(PRACTICE), book.get(PRACTICE_WITH_CHEATS)
+    assert practice is not None
+    assert play is not None
+    return (
+        practice.evidence[0].details["frames"],
+        seconds["practice"],
+        play.evidence[0].details["frames"],
+        seconds["play"],
+    )
+
+
+@pytest.mark.slow
+def test_ac6_step_3_plays_at_no_less_than_half_practices_frames_per_second() -> None:
+    """T-736 (AC 6), on E1's emulator with seeds 0, 1 and 2: the frames per second of step 3's
+    play with the network and infinite lives (recording every frame, the cheat writing every
+    frame, the progress search after each stretch) are at least half of practice's. Each seed
+    is run ``SPEED_RUNS`` times and each part's best time kept (the frames played are the same
+    each time); the frames and seconds of the three seeds are added up."""
+    totals = [0.0, 0.0, 0.0, 0.0]
+    for seed in (0, 1, 2):
+        runs = [step_3_speeds(seed) for _ in range(SPEED_RUNS)]
+        assert len({(r[0], r[2]) for r in runs}) == 1  # the same frames every time
+        frames, _, played, _ = runs[0]
+        totals[0] += frames
+        totals[1] += min(r[1] for r in runs)
+        totals[2] += played
+        totals[3] += min(r[3] for r in runs)
+    practice_fps, play_fps = totals[0] / totals[1], totals[2] / totals[3]
+    assert play_fps >= practice_fps / 2, (round(practice_fps), round(play_fps))
+
+
 # --- E6: the practice game, every step, the default settings -----------------------------------
+
+
+# T-736 (AC 10): the lives value whose infinite-lives cheat kept the game going, by seed: the
+# first one tried, on every seed (measured on T-736's branch with the default settings).
+LIVES_KEPT = {
+    1: "RAM 0x01C1",
+    2: "RAM 0x01F0",
+    3: "RAM 0x00C3",
+    4: "RAM 0x01AA",
+    5: "RAM 0x00FD",
+    6: "RAM 0x010C",
+    7: "RAM 0x0154",
+    13: "RAM 0x0068",
+    99: "RAM 0x00A6",
+}
 
 
 @pytest.mark.slow
@@ -430,7 +533,10 @@ def test_e4_a_counted_attempt_with_the_network_has_cheats_off_no_writes_and_a_re
 def test_e6_the_practice_game_does_all_seven_steps_at_the_default_settings(seed: int) -> None:
     """Plan change (6 December): seed 2 failed step 3 when the network played it with a
     progress value named; now that it plays there as on main, every seed is done. The practice
-    game is reached through its adapter only, as every lab test does."""
+    game is reached through its adapter only, as every lab test does.
+
+    T-736 (AC 7 and AC 10) adds: the infinite-lives cheat's test kept the game going with the
+    first lives value tried, and the step says so."""
     game = PracticeAdapter(seed)
     game.connect()
     demo = demonstrate(game, settings=DemoSettings())
@@ -438,3 +544,7 @@ def test_e6_the_practice_game_does_all_seven_steps_at_the_default_settings(seed:
     assert [s.outcome for s in demo.steps] == [StepOutcome.DONE] * 7
     assert demo.steps[2].lines[0].startswith("practised ")
     assert demo.steps[2].lines[1] == "reached a part of the game not reached before"
+    lives = [line for line in demo.steps[2].lines if line.startswith("lives values tried")]
+    assert lives == [  # T-736 (AC 10)
+        f"lives values tried for the infinite-lives cheat: {LIVES_KEPT[seed]} (kept the game going)"
+    ]

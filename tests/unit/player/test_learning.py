@@ -15,6 +15,7 @@ from charger_game import Charger, connected, lab_notebook
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.cheats import CheatEngine, infinite_lives, try_cheat
 from ai_goblin_gamer.core import (
+    AdapterError,
     Button,
     Capabilities,
     Capability,
@@ -24,6 +25,7 @@ from ai_goblin_gamer.core import (
     MemoryRegion,
     StorageError,
 )
+from ai_goblin_gamer.player import learning as learning_module
 from ai_goblin_gamer.player.learning import (
     LIVES_PENALTY,
     NEW_PLACE_REWARD,
@@ -46,6 +48,7 @@ from ai_goblin_gamer.understanding import (
     Notebook,
     Role,
 )
+from ai_goblin_gamer.understanding import in_play as understanding_in_play
 
 PUPPET = GameId("TEST", "crc32", "00007341")
 LIVES, HEALTH, PROGRESS, SCORE, MOVED = 0, 1, 2, 3, 5
@@ -266,11 +269,25 @@ def test_d1_each_part_of_the_attempt_score_by_hand() -> None:
     assert reward == 0.01
 
 
-def test_d1_with_a_cheat_on_a_fall_of_lives_doesnt_end_the_attempt_but_its_length_does() -> None:
+def test_d1_with_a_cheat_on_a_fall_of_lives_doesnt_end_the_attempt_but_its_length_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Updated on purpose by T-736 (the planner's word of 7 December, step 3's speed): the
+    cheat now stays on between actions. The old last line was ``assert not engine.any_on  # on
+    only while the environment steps``; now the cheat is off and verified off at every in-play
+    check, on an error and at the end (of the attempt, and of practice), each checked here."""
     game, book = puppet({4: {LIVES: 2}})
     engine = CheatEngine(game)
     cheat = infinite_lives(book)
     assert cheat is not None
+    verified: list[bool] = []  # whether a cheat was on as each verification was made
+    real_verify = engine.verify_off
+
+    def verify(proof: object) -> None:
+        verified.append(engine.any_on)
+        real_verify(proof)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(engine, "verify_off", verify)
     env = GameEnvironment(
         game,
         book,
@@ -281,12 +298,45 @@ def test_d1_with_a_cheat_on_a_fall_of_lives_doesnt_end_the_attempt_but_its_lengt
         engine=engine,
     )
     env.reset()
-    results = [env.step(0)[1:] for _ in range(3)]
+    results = []
+    on_between = []
+    for _ in range(3):
+        results.append(env.step(0)[1:])
+        on_between.append(engine.any_on)
     # the script drops lives at the end of frame 4: the fall is scored, but with the cheat on
     # the attempt goes on (and the cheat puts lives back before the next frame); it ends after
     # its 6 frames
     assert results == [(0.0, False), (-5.0, False), (0.0, True)]
-    assert not engine.any_on  # on only while the environment steps
+    assert on_between == [True, True, False]  # on between actions; off at the attempt's end
+    assert verified == [False]  # and verified off there
+    # every in-play check (here every 2 frames): off and verified off before it looks
+    monkeypatch.setattr(learning_module, "PLAY_CHECK", 2)
+    env.sign = (("RAM", MOVED, "Right", "Left"),)
+    checked: list[bool] = []
+    monkeypatch.setattr(learning_module, "in_play", lambda *_: checked.append(engine.any_on))
+    env.reset()
+    env.step(0)
+    env.step(0)
+    assert checked == [False, False]
+    assert verified == [False] * 3
+    # an error while the game plays: off and verified off before it reaches the caller
+    env.reset()
+    env.sign = ()
+    env.step(0)
+    assert engine.any_on
+    monkeypatch.setattr(game, "_do_advance_frames", lambda _count: 1 / 0)
+    with pytest.raises(AdapterError):
+        env.step(0)
+    assert not engine.any_on
+    assert verified == [False] * 4
+    # the end of practice (``finish``): off and verified off
+    del game._do_advance_frames  # the game plays again
+    env.reset()
+    env.step(0)
+    assert engine.any_on
+    env.finish()
+    assert not engine.any_on
+    assert verified == [False] * 5
 
 
 def test_d1_bad_arguments_refused() -> None:
@@ -358,6 +408,56 @@ def test_d2_memory_written_during_practice_without_a_cheat_is_refused() -> None:
         patch.setattr(Charger, "_tick", tick)
         with pytest.raises(InvalidValueError, match="written during practice without cheats"):
             practise(game, engine, book, start=start, frames=400, seed=0)
+
+
+def test_t736_no_save_state_is_taken_or_loaded_with_the_cheat_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-736 (the planner's word of 7 December): with the cheat left on between actions, no
+    save state is made, loaded or let go while it is on, the in-play checks included (they
+    switch it off first), over a recorded practice in stretches on a game whose play sign is
+    known and whose game ends."""
+    game = connected(health_costs_lives=True)
+    book = lab_notebook(game)
+    engine = CheatEngine(game)
+    start = game.save_state()
+    cheat = infinite_lives(book)
+    assert cheat is not None
+    seen: list[tuple[str, bool]] = []
+    for name in ("save_state", "load_state", "release_state"):
+        real = getattr(game, name)
+
+        def spied(*args: object, _name: str = name, _real: object = real) -> object:
+            seen.append((_name, engine.any_on))
+            return _real(*args)  # type: ignore[operator]
+
+        monkeypatch.setattr(game, name, spied)
+    checks: list[bool] = []
+    real_in_play = understanding_in_play
+
+    def in_play(*args: object, **kwargs: object) -> bool | None:
+        checks.append(engine.any_on)
+        return real_in_play(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(learning_module, "in_play", in_play)
+    practice = practise(
+        game,
+        engine,
+        book,
+        start=start,
+        frames=2_400,
+        cheat=cheat,
+        seed=0,
+        stretch=600,
+        look=lambda _env: False,
+        record=True,
+    )
+    assert practice.frames >= 2_400
+    assert len(checks) >= 7  # every 300 frames of each attempt
+    assert not any(checks)
+    assert {name for name, _ in seen} == {"save_state", "load_state", "release_state"}
+    assert [entry for entry in seen if entry[1]] == []
+    assert not engine.any_on
 
 
 def test_practice_with_a_cheat_writes_only_through_it_and_verifies_it_off() -> None:

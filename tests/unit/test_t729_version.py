@@ -1,5 +1,5 @@
-"""T-729 Part G, moved on by T-731 (AC 7) and by T-734 (Part G): the version is 0.1.0rc14, and
-the Windows build's zip is named for it (G1)."""
+"""T-729 Part G, moved on by T-731 (AC 7), by T-734 (Part G) and by T-736 (AC 8): the version is
+0.1.0rc15, and the Windows build's zip is named for it (G1)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from assemble import release_name
 from ai_goblin_gamer import __version__
 
 
-def test_g1_the_version_is_0_1_0rc14() -> None:
-    assert __version__ == "0.1.0rc14"
-    assert release_name(__version__) == "AI-Goblin-Gamer-0.1.0rc14"
+def test_g1_the_version_is_0_1_0rc15() -> None:
+    assert __version__ == "0.1.0rc15"
+    assert release_name(__version__) == "AI-Goblin-Gamer-0.1.0rc15"
     said = subprocess.run(
         [sys.executable, "-m", "ai_goblin_gamer", "--version"],
         capture_output=True,
@@ -22,8 +22,8 @@ def test_g1_the_version_is_0_1_0rc14() -> None:
         check=True,
         timeout=60,
     )
-    assert said.stdout.strip() == "ai-goblin-gamer 0.1.0rc14"
+    assert said.stdout.strip() == "ai-goblin-gamer 0.1.0rc15"
 
 
 def test_g1_the_installed_metadata_says_so_too() -> None:
-    assert version("ai-goblin-gamer") == "0.1.0rc14"
+    assert version("ai-goblin-gamer") == "0.1.0rc15"

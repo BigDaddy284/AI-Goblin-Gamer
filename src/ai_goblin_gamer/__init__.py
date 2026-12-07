@@ -2,7 +2,7 @@
 
 from ai_goblin_gamer.core import offline as _offline
 
-__version__ = "0.1.0rc14"
+__version__ = "0.1.0rc15"
 
 # The lab works offline: from the moment it is imported, it may only connect to this computer.
 _offline.install()

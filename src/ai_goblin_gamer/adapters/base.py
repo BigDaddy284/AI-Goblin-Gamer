@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -66,6 +66,24 @@ class WriteRecord:
             raise InvalidValueError("data must be non-empty bytes")
         if not isinstance(self.source, str) or not self.source.strip():
             raise InvalidValueError("source must name who asked for the write")
+
+    @classmethod
+    def _checked(
+        cls, frame: Frame, region: str, address: int, data: bytes, source: str
+    ) -> WriteRecord:
+        """A record of a write whose parts ``write_memory`` has just checked (the frame from
+        the adapter, the region and range against the emulator's, the bytes non-empty), made
+        without checking them again; only ``source`` is checked here (T-736, step 3's speed:
+        a hold cheat writes every frame)."""
+        if not isinstance(source, str) or not source.strip():
+            raise InvalidValueError("source must name who asked for the write")
+        record = object.__new__(cls)
+        object.__setattr__(record, "frame", frame)
+        object.__setattr__(record, "region", region)
+        object.__setattr__(record, "address", address)
+        object.__setattr__(record, "data", data)
+        object.__setattr__(record, "source", source)
+        return record
 
 
 class WriteLog:
@@ -129,6 +147,18 @@ class History:
     def with_write(self, record: WriteRecord) -> History:
         return History(self.from_power_on, (*self.writes, record))
 
+    def with_writes(self, records: Sequence[WriteRecord]) -> History:
+        """This history with ``records`` added after its own writes, in order.
+
+        Only the new records are checked: the earlier ones were checked when they were added,
+        so a long run of writes costs no more than its own length (T-736, step 3's speed).
+        """
+        if not all(isinstance(r, WriteRecord) for r in records):
+            raise InvalidValueError("writes must be WriteRecords")
+        added = History(self.from_power_on)
+        object.__setattr__(added, "writes", (*self.writes, *records))
+        return added
+
 
 @dataclass(frozen=True, slots=True)
 class ScreenImage:
@@ -168,6 +198,8 @@ class EmulatorAdapter(ABC):
     def __init__(self) -> None:
         self._capabilities: Capabilities | None = None
         self._write_log = WriteLog()
+        self._history_base = History(from_power_on=False)
+        self._new_writes: list[WriteRecord] = []  # writes made since ``_history_base`` (T-736)
         self._history = History(from_power_on=False)
         self._state_histories: dict[str, History] = {}
         self._frame_hooks: list[Callable[[], None]] = []
@@ -287,12 +319,12 @@ class EmulatorAdapter(ABC):
         self._require(Capability.FRAME_ADVANCE)
         count = _require_positive_int(count, "frame count")
         if not self._frame_hooks:
-            self._call(lambda: self._do_advance_frames(count))
+            self._call(self._do_advance_frames, count)
         else:
             for _ in range(count):
                 for hook in tuple(self._frame_hooks):
                     hook()
-                self._call(lambda: self._do_advance_frames(1))
+                self._call(self._do_advance_frames, 1)
         frame = self.current_frame()
         if self._watcher is not None:
             self._watcher(frame, count)  # its error, a stop, reaches the caller as raised
@@ -352,7 +384,7 @@ class EmulatorAdapter(ABC):
     def read_memory(self, region: str, address: int, length: int) -> bytes:
         caps = self._require(Capability.READ_MEMORY)
         caps.region(region).check_range(address, length)
-        data = self._call(lambda: self._do_read_memory(region, address, length))
+        data = self._call(self._do_read_memory, region, address, length)
         if not isinstance(data, bytes) or len(data) != length:
             raise AdapterError(
                 f"emulator returned {len(data) if isinstance(data, bytes) else data!r} "
@@ -376,10 +408,10 @@ class EmulatorAdapter(ABC):
         if not mem.writable:
             raise InvalidValueError(f"memory region {region!r} is not writable")
         mem.check_range(address, len(payload))
-        record = WriteRecord(self.current_frame(), region, address, payload, source)
+        record = WriteRecord._checked(self.current_frame(), mem.name, address, payload, source)
         self._write_log._append(record)
-        self._history = self._history.with_write(record)
-        self._call(lambda: self._do_write_memory(region, address, payload))
+        self._new_writes.append(record)  # added to the history when it is asked for
+        self._call(self._do_write_memory, region, address, payload)
         return record
 
     @property
@@ -427,7 +459,7 @@ class EmulatorAdapter(ABC):
                 raise InvalidValueError(f"expected a Button, got {button!r}")
             if button not in caps.buttons:
                 raise InvalidValueError(f"the emulator did not report a button {button.name!r}")
-        self._call(lambda: self._do_set_buttons(buttons))
+        self._call(self._do_set_buttons, buttons)
 
     # --- save states ----------------------------------------------------------------------
 
@@ -490,13 +522,33 @@ class EmulatorAdapter(ABC):
             raise
         self._history = History(from_power_on=True)
 
+    # --- the live timeline's history -------------------------------------------------------
+
+    @property
+    def _history(self) -> History:
+        """The live timeline's history. Writes are kept in a list as they come and added to it
+        only when it is asked for (a save state, a load, ``history``): adding each write to a
+        new tuple as it came made a long play with a cheat on slower with every frame it
+        played (T-736, step 3's speed)."""
+        if self._new_writes:
+            self._history_base = self._history_base.with_writes(self._new_writes)
+            self._new_writes = []
+        return self._history_base
+
+    @_history.setter
+    def _history(self, history: History) -> None:
+        self._history_base = history
+        self._new_writes = []
+
     # --- backend --------------------------------------------------------------------------
 
     @staticmethod
-    def _call(operation: Callable[[], _T]) -> _T:
-        """Run a backend operation, turning unexpected exceptions into ``AdapterError``."""
+    def _call(operation: Callable[..., _T], *args: object) -> _T:
+        """Run a backend operation with ``args``, turning unexpected exceptions into
+        ``AdapterError``. (The arguments are passed, not closed over, so no function is made
+        for each call: T-736, step 3's speed.)"""
         try:
-            return operation()
+            return operation(*args)
         except GoblinError:
             raise
         except Exception as exc:

@@ -31,6 +31,8 @@ from ai_goblin_gamer.understanding.places import first_details, usable, value_pl
 from ai_goblin_gamer.understanding.positions import PositionReading, find_positions
 
 GAME_OVER = "the game starting over"
+LIVES_TEST = "lives test: "  # the infinite-lives cheat's test on a value (T-736)
+LIVES_FAILED = "failed"  # the result a lives test records when holding it ended the game
 
 
 class Role(Enum):
@@ -302,6 +304,7 @@ def name_values(notebook: Notebook) -> tuple[Finding, ...]:
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     places = value_places(notebook)
+    ruled_out = ruled_out_lives(notebook)
     named: dict[Role, Finding] = {}
     unsure: dict[Role, Finding] = {}  # a switch that a chain would have named (T-729)
     # Where chains compete for a role, the best-supported one names it first: a chain resting
@@ -321,6 +324,8 @@ def name_values(notebook: Notebook) -> tuple[Finding, ...]:
         for role, value in zip(shape, values, strict=True):
             if role in named:
                 continue
+            if role is Role.LIVES and value in ruled_out:
+                continue  # holding it at its highest didn't keep the game going (T-736)
             judged = _values_seen(places[value])
             if (
                 role in COUNTED
@@ -334,6 +339,54 @@ def name_values(notebook: Notebook) -> tuple[Finding, ...]:
     if position is not None:
         named[Role.POSITION] = position
     return tuple(named.get(role) or unsure.get(role) or _not_found(role) for role in Role)
+
+
+def ruled_out_lives(notebook: Notebook) -> frozenset[str]:
+    """Values the lab's own infinite-lives test showed aren't lives: held at their highest, the
+    game still ended (T-736)."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    out = set()
+    for finding in notebook:
+        if not finding.subject.startswith(LIVES_TEST) or finding.imported:
+            continue
+        details = first_details(finding)
+        if details is not None and details.get("lives_test") == LIVES_FAILED:
+            out.add(finding.subject.removeprefix(LIVES_TEST))
+    return frozenset(out)
+
+
+def _health_links(notebook: Notebook) -> list[_Link]:
+    found = role_place(notebook, Role.HEALTH)
+    if found is None:
+        return []
+    health = found[0]
+    places = value_places(notebook)
+    return [
+        link
+        for link in _links(notebook, places)
+        if link.source == health and link.target != GAME_OVER
+    ]
+
+
+def lives_candidates(notebook: Notebook) -> tuple[str, ...]:
+    """Each value that goes down when the named health runs out, in the order its relationship
+    is met (the order ``name_values`` meets them in), once each; none when health isn't
+    named (T-736)."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    return tuple(dict.fromkeys(link.target for link in _health_links(notebook)))
+
+
+def name_lives(notebook: Notebook, value: str) -> Finding:
+    """The role finding naming ``value`` lives from its own relationship: it goes down when
+    the named health runs out (T-736). Nothing is recorded here."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    for link in _health_links(notebook):
+        if link.target == value:
+            return _role_finding(Role.LIVES, value, [link], value_places(notebook)[value])
+    raise InvalidValueError(f"{value!r} doesn't go down when the named health runs out")
 
 
 def _position(notebook: Notebook, places: Mapping[str, Mapping[str, Any]]) -> Finding | None:

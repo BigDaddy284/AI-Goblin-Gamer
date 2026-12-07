@@ -24,14 +24,23 @@ the practice game where the network, there, did not).
 from __future__ import annotations
 
 import contextlib
+import functools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
-from ai_goblin_gamer.cheats import Cheat, CheatEngine, CheatStatus, infinite_lives, try_cheat
-from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.cheats import (
+    Cheat,
+    CheatEngine,
+    CheatStatus,
+    LivesSearch,
+    LivesTest,
+    search_lives,
+)
+from ai_goblin_gamer.cheats.lives import LIVES_CHECK_EVERY, LIVES_TEST_FRAMES
+from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.recording import Recorder, Recording
 from ai_goblin_gamer.player.exploring import explore_inputs, explorer_for
 from ai_goblin_gamer.player.learning import GameEnvironment, Practice, practise
@@ -67,6 +76,7 @@ class ReachOutcome(Enum):
     NOTHING_NEW = "nothing further than before"
     NO_CHEAT = "no infinite-lives cheat: lives isn't named"
     CHEAT_FAILED = "the infinite-lives cheat didn't hold"
+    CHEAT_UNJUDGED = "the infinite-lives cheat can't be judged, so it isn't trusted"
     CANT_JUDGE = "can't judge how far it got: no progress value is named"
     NO_LEVEL_END = "no level end seen, even with infinite lives"
 
@@ -85,13 +95,21 @@ class Reach:
     label: str = LABEL
     reason: str = REASON
     practice: Practice | None = None  # the network's practice with the cheat, if it played
+    lives: tuple[LivesTest, ...] = ()  # each lives value whose cheat was tested (T-736)
 
     @property
     def line(self) -> str:
         """Step 3's line on what it reached (T-733's words when no level end was seen)."""
         if self.outcome is ReachOutcome.NO_LEVEL_END:
             return f"no level end seen in {self.frames} frames, even with infinite lives"
+        if self.outcome is ReachOutcome.CHEAT_UNJUDGED and self.lives:
+            return f"{self.outcome.value}: {self.lives[-1].reason}"
         return str(self.outcome.value)
+
+    @property
+    def lives_line(self) -> str | None:
+        """Step 3's line on each lives value whose cheat was tested, if any (T-736)."""
+        return LivesSearch(self.lives).line if self.lives else None
 
     @property
     def counts(self) -> bool:
@@ -182,8 +200,14 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
     start: StateHandle | None = None,
     store: GameStore | None = None,
     seed: int = 0,
+    inputs: Sequence[Sequence[Button]] | None = None,
 ) -> Reach:
     """Make, test and play with an infinite-lives cheat; the game is put back afterwards.
+
+    The cheat is tested by whether it keeps the game going (``search_lives``, T-736: from
+    ``start``, playing ``inputs``, step 2's first exploring play; with none it can't be judged
+    and nothing more is played); a lives value whose cheat fails is
+    contradicted and the next one tried.
 
     ``most``: play on in stretches of ``frames`` until what it is after is seen or the next
     stretch would pass ``most``; ``progress`` is told after each stretch that showed nothing.
@@ -200,17 +224,28 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
         raise InvalidValueError(f"expected a Network, got {network!r}")
     if start is not None and not isinstance(start, StateHandle):
         raise InvalidValueError(f"start must be a save state, got {start!r}")
-    made = infinite_lives(notebook)
-    if made is None:
+    search = search_lives(
+        adapter,
+        engine,
+        notebook,
+        inputs=inputs,
+        start=start,
+        frames=LIVES_TEST_FRAMES,
+        every=LIVES_CHECK_EVERY,
+    )
+    last = search.last
+    if last is None:
         return Reach(ReachOutcome.NO_CHEAT, None)
-    tested = try_cheat(adapter, engine, made, frames=TEST_FRAMES).cheat
-    if tested.status is not CheatStatus.WORKS:
-        return Reach(ReachOutcome.CHEAT_FAILED, tested)
+    tested, lives = last.cheat, search.tried
+    if last.status is CheatStatus.FAILED:
+        return Reach(ReachOutcome.CHEAT_FAILED, tested, lives=lives)
+    if last.status is not CheatStatus.WORKS:
+        return Reach(ReachOutcome.CHEAT_UNJUDGED, tested, lives=lives)
     places = _progress_places(notebook)
     if not places and not adapter.capabilities.supports(Capability.SCREEN):
         # "Further" is judged only by progress values, and without screens one can't be
         # found (a scene change can't be seen): nothing is played (T-729).
-        return Reach(ReachOutcome.CANT_JUDGE, tested)
+        return Reach(ReachOutcome.CANT_JUDGE, tested, lives=lives)
     before = {s: int(p["max"]) for s, p in places.items()}
     tell = progress if progress is not None else (lambda _: None)
     limit = frames if most is None else most
@@ -240,8 +275,10 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
         played = sum(len(r) - 1 for r in recordings)
     if not places:
         # None named: look for one in this play (T-731).
-        return replace(_level_end(notebook, tested, played, recordings), practice=practice)
-    return _further(notebook, tested, before, places, played, recordings, practice)
+        reach = replace(_level_end(notebook, tested, played, recordings), practice=practice)
+    else:
+        reach = _further(notebook, tested, before, places, played, recordings, practice)
+    return replace(reach, lives=lives)
 
 
 def _check_reach(
@@ -401,7 +438,11 @@ def _candidates(recordings: Sequence[Recording]) -> tuple[Candidate, ...]:
     merged: dict[tuple[str, int, int, str | None], Candidate] = {}
     for recording in recordings:
         for region in recording.regions:
-            for c in find_candidates(recording, region):
+            # kept with the recording: a play is looked through after each stretch (T-736)
+            found = recording.kept(
+                ("candidates", region), functools.partial(find_candidates, recording, region)
+            )
+            for c in found:
                 merged.setdefault((c.region, c.address, c.size, c.order), c)
     return tuple(merged.values())
 

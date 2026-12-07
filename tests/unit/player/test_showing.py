@@ -305,10 +305,11 @@ def test_practice_game_challenge_passes_and_fails_with_a_cheat(seed: int) -> Non
     adapter = PracticeAdapter(seed)
     adapter.connect()
     adapter.power_on()
-    reach_play(adapter)
+    way = reach_play(adapter)
     start = adapter.save_state()  # the clean start: only the lab's buttons on the way here
     assert adapter.state_history(start).clean_start
     book = Notebook(adapter.game_id())
+    book.record(way.to_finding())  # T-736: the sign of play, as step 2 records it
     for effect in learn_controls(adapter, frames=20):
         book.record(effect.to_finding())
     plays = [explore_inputs(adapter, book, 900) for _ in range(2)]
@@ -316,7 +317,8 @@ def test_practice_game_challenge_passes_and_fails_with_a_cheat(seed: int) -> Non
     engine = CheatEngine(adapter)
     check_limits(adapter, engine, book, frames=120)
     find_running_out_costs(adapter, engine, book, plays[0])
-    reach = reach_further(adapter, engine, book, frames=4500)
+    # T-736: the lives cheat's test plays step 2's first exploring play, from the clean start
+    reach = reach_further(adapter, engine, book, frames=4500, inputs=plays[0], start=start)
     rejudge_end_of_level(book, reach.recordings, with_cheats=True)
     recheck_further(adapter, book, frames=4500)
     report = attempt(

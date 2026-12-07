@@ -89,6 +89,7 @@ from ai_goblin_gamer.understanding.play_rules import (
     check_rule,
     make_rule,
 )
+from ai_goblin_gamer.understanding.playing import in_play, play_sign
 from ai_goblin_gamer.understanding.relationships import (
     MOST_KINDS,
     RelationKind,
@@ -97,7 +98,16 @@ from ai_goblin_gamer.understanding.relationships import (
     find_relationships,
     relationship_search,
 )
-from ai_goblin_gamer.understanding.roles import Role, name_values, record_roles, role_place
+from ai_goblin_gamer.understanding.roles import (
+    LIVES_TEST,
+    Role,
+    lives_candidates,
+    name_lives,
+    name_values,
+    record_roles,
+    role_place,
+    ruled_out_lives,
+)
 from ai_goblin_gamer.understanding.scoring import (
     GAME_SCORE,
     MIN_RISES,
@@ -139,6 +149,7 @@ __all__ = [
     "GAME_SCORE",
     "HITS",
     "HIT_KIND",
+    "LIVES_TEST",
     "MANY",
     "MEASURED",
     "MIN_RISES",
@@ -224,21 +235,26 @@ __all__ = [
     "finding_from_record",
     "finding_to_record",
     "hit_value",
+    "in_play",
     "lab_inputs",
     "learn_controls",
     "learn_together",
+    "lives_candidates",
     "look_for_ending",
     "make_rule",
     "map_game",
     "measure_escapes",
+    "name_lives",
     "name_values",
     "named_values",
+    "play_sign",
     "reach_play",
     "record_roles",
     "rejudge_end_of_level",
     "relationship_search",
     "retrace_play",
     "role_place",
+    "ruled_out_lives",
     "run_lab_test",
     "score_place",
     "stop_buttons",

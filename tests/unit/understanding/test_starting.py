@@ -1208,10 +1208,19 @@ def counted_frames(adapter: EmulatorAdapter) -> list[int]:
     return played
 
 
+# Updated on purpose by T-736 (Part F, the planner's word of 7 December): the moment the way in
+# ends at shows T-724's sign, so its byte is replayed frame by frame under each of its two buttons
+# for 20 frames (``starting.moving``): 40 frames more are played, and nothing else changes (the
+# same presses, waits, frame reached and sign, measured against main at a87f2a2). The frames
+# measured before are kept below; each test adds these.
+PART_F_REPLAYS = 2 * 20
+
+
 @pytest.mark.parametrize(
     ("which", "played", "steering"),
     [
-        # Measured on main at cee818c, before T-724 changed anything.
+        # Measured on main at cee818c, before T-724 changed anything; T-736 Part F plays
+        # PART_F_REPLAYS more (2290 and 2790).
         ("title in play", 2250, ("Left", "Right")),
         ("opening in play", 2750, ("Jump", "Left", "Right")),
     ],
@@ -1223,7 +1232,7 @@ def test_t4_t724_already_in_play_nothing_more_is_played(
     frames = counted_frames(adapter)
     learned = count_learning(monkeypatch)
     start = reach_play(adapter)
-    assert frames == [played]
+    assert frames == [played + PART_F_REPLAYS]  # T-736 Part F: was [played]
     assert learned == [0, 50, 50, 50, 50]  # as on main
     assert (start.presses, start.reached, start.responsive) == ((), Frame(0), steering)
     assert start.opposed == (("RAM", 4 if which == "title in play" else POS, "Right", "Left"),)
@@ -1306,6 +1315,8 @@ def test_t5_t724_a_way_kept_before_t724_that_ends_on_the_menu_is_not_followed() 
 
 # T-724 T6 (AC 6): measured on main at cee818c, before T-724 changed anything: the presses
 # (button, press, rested), the frames waited, the frame reached and every frame played.
+# Updated on purpose by T-736 (Part F): every frame played is PART_F_REPLAYS more than below
+# (4730, 4730, 3770, 3830, 4870, 5510, 5190, 5150 and 9870); the rest is unchanged.
 MAIN_WAYS = {
     "practice game, seed 13": (
         (("Start", "tapped", 0), ("Right", "held", 0)),
@@ -1358,7 +1369,7 @@ def test_t6_t724_the_way_in_is_as_on_main(which: str) -> None:
     start = reach_play(adapter)
     assert tuple((p.button.name, p.press.value, p.rested) for p in start.presses) == presses
     assert (start.waited, start.reached.number) == (waited, reached)
-    assert frames == [played]
+    assert frames == [played + PART_F_REPLAYS]  # T-736 Part F: was [played]
     assert start.shows_play  # and now it says so
     assert start.to_finding().confidence is Confidence.CONFIRMED
 

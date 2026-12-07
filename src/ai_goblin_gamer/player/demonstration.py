@@ -544,6 +544,7 @@ def _reach(state: _Run) -> bool:
         network=state.network,
         start=state.start,
         store=state.store,
+        inputs=state.plays[0] if state.plays else None,  # T-736: the lives cheat's test plays it
     )
     if reach.practice is not None:
         state.network = reach.practice.network
@@ -551,6 +552,8 @@ def _reach(state: _Run) -> bool:
     lines.append(reach.line)
     if reach.cheat is not None:
         lines.append(f"cheat: {reach.cheat.description} ({reach.cheat.status.value})")
+    if reach.lives_line is not None:  # each lives value whose cheat was tested (T-736)
+        lines.append(reach.lives_line)
     for value, (was, now) in sorted(reach.new.items()):
         lines.append(f"{value} reached {now}; before, the highest seen was {was}")
     if not reach.before:  # no progress value was named: any recorded was found in this play

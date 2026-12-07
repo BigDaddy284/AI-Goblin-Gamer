@@ -26,6 +26,7 @@ LAYERS = {
     "ui": 8,
     "cli": 9,
     "__main__": 9,
+    "headless_run": 9,  # the runner of the test emulator on our side, beside cli (T-747)
 }
 STORAGE = "storage"
 

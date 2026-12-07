@@ -26,6 +26,11 @@ dev = [
     "mypy>=1.10",
     "lupa>=2.0",
 ]
+# The test emulator on our side (T-747): a headless NES for the threads' tests and runs. The
+# Windows app doesn't carry it; nothing but ``adapters/headless.py`` imports it.
+headless = [
+    "cynes>=0.1.2",
+]
 
 [project.scripts]
 ai-goblin-gamer = "ai_goblin_gamer.cli:main"
@@ -41,7 +46,9 @@ ai_goblin_gamer = ["py.typed", "adapters/*.lua"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["practice", "tests/contract", "tests/bizhawk", "tests/helpers", "packaging"]
+pythonpath = [
+    "practice", "tests/contract", "tests/bizhawk", "tests/helpers", "tests/support", "packaging"
+]
 addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
 filterwarnings = ["error"]
 markers = [
@@ -67,7 +74,7 @@ max-args = 8
 python_version = "3.11"
 strict = true
 files = ["src", "practice", "tests", "packaging"]
-mypy_path = "src:practice:tests/contract:tests/bizhawk:tests/helpers:packaging"
+mypy_path = "src:practice:tests/contract:tests/bizhawk:tests/helpers:tests/support:packaging"
 
 [[tool.mypy.overrides]]
 module = ["lupa", "lupa.*"]

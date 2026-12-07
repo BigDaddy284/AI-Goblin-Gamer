@@ -450,6 +450,11 @@ def test_ac2_each_left_out_value_would_count_without_its_finding() -> None:
 
 
 def test_ac2_ordered_by_falls_then_area_and_address() -> None:
+    """T-746 (AC 3): most falls first (was fewest first: 12, 15, 20, 14, the counter, 13, the
+    claim "RAM 0x000C (9 to 8, 1 fall), RAM 0x000F (9 to 8, 1 fall), RAM 0x0014 (9 to 8, 1
+    fall), RAM 0x000E (9 to 7, 2 falls), RAM 0x0004 (5 to 1, 4 falls), RAM 0x000D (9 to 5, 4
+    falls)"); then area and address, as before."""
+
     def loss(ram: bytearray, number: int) -> None:
         ram[13] -= 1  # every loss: 4 falls by the check at 1200
         if number <= 2:
@@ -462,17 +467,17 @@ def test_ac2_ordered_by_falls_then_area_and_address() -> None:
 
     book = run({12: 9, 13: 9, 14: 9, 15: 9, 20: 9}, loss, value(15, 5, 9))
     assert spent_entries(book) == [
+        [name(COUNTER), 5, 1, 4],
+        [name(13), 9, 5, 4],
+        [name(14), 9, 7, 2],
         [name(12), 9, 8, 1],
         [name(15), 9, 8, 1],  # a value place: the same order as a byte that is none
         [name(20), 9, 8, 1],
-        [name(14), 9, 7, 2],
-        [name(COUNTER), 5, 1, 4],
-        [name(13), 9, 5, 4],
     ]
     assert book.get(SPENT).claim.endswith(  # type: ignore[union-attr]
-        "these went down and never up: RAM 0x000C (9 to 8, 1 fall), RAM 0x000F (9 to 8, 1 fall), "
-        "RAM 0x0014 (9 to 8, 1 fall), RAM 0x000E (9 to 7, 2 falls), RAM 0x0004 (5 to 1, 4 "
-        "falls), RAM 0x000D (9 to 5, 4 falls)"
+        "these went down and never up: RAM 0x0004 (5 to 1, 4 falls), RAM 0x000D (9 to 5, 4 "
+        "falls), RAM 0x000E (9 to 7, 2 falls), RAM 0x000C (9 to 8, 1 fall), RAM 0x000F (9 to 8, "
+        "1 fall), RAM 0x0014 (9 to 8, 1 fall)"
     )
 
 
@@ -704,3 +709,135 @@ def test_ac4_record_roles_doesnt_name_lives_from_the_spent_finding_by_itself() -
     kept = role_place(book, Role.LIVES)
     assert kept is not None
     assert kept[0] == name(7)
+
+
+# --- T-746: a fall is a small step; most falls first; five tries ------------------------------
+
+
+def test_t746_ac3_jumps_are_not_spent_and_small_falls_are() -> None:
+    """A byte going 0 to 181 (read as 75 down), a number of four bytes falling by millions and a
+    byte falling by 17 at once are left out; a byte falling by 16 at once, one falling 3 to 2
+    to 1 and one going through 0 to 255 (down 1) are in."""
+
+    def loss(ram: bytearray, number: int) -> None:
+        if number == 1:
+            ram[12] = 181  # from 0: one jump
+        ram[13] = max(ram[13] - 17, 0)  # 17 at once
+        ram[14] = max(ram[14] - 16, 0)  # 16 at once: still small
+        if number <= 2:
+            ram[15] -= 1  # 3, 2, 1
+        ram[20] = (ram[20] - 1) % 256  # 1, 0, 255, 254, 253
+        big = int.from_bytes(ram[24:28], "little") - 3_000_000  # millions
+        ram[24:28] = big.to_bytes(4, "little")
+
+    start = {
+        13: 100,
+        14: 100,
+        15: 3,
+        20: 1,
+        **dict(enumerate((50_000_000).to_bytes(4, "little"), 24)),
+    }
+    book = run(start, loss, value(24, 0, 60_000_000, size=4))
+    entries = spent_entries(book)
+    names = spent_names(book)
+    assert name(12) not in names
+    assert name(13) not in names
+    four = "RAM 0x0018-0x001B"
+    assert four in value_places(book)
+    assert four not in names
+    assert not {name(a) for a in range(24, 28)} & set(names)  # its bytes are the value's
+    assert [name(14), 100, 36, 4] in entries
+    assert [name(15), 3, 1, 2] in entries
+    assert [name(20), 1, 253, 4] in entries
+    assert entries == [
+        [name(COUNTER), 5, 1, 4],
+        [name(14), 100, 36, 4],
+        [name(20), 1, 253, 4],
+        [name(15), 3, 1, 2],
+    ]
+
+
+def test_t746_ac3_a_fall_of_17_between_two_readings_rules_out_a_value_that_also_fell_by_1() -> None:
+    """Every fall must be small: one big fall among small ones leaves the value out."""
+
+    def loss(ram: bytearray, number: int) -> None:
+        ram[12] -= 17 if number == 2 else 1
+
+    book = run({12: 100}, loss)
+    assert name(12) not in spent_names(book)
+
+
+def test_t746_ac3_a_value_of_several_bytes_falling_by_16_at_once_is_in() -> None:
+    def loss(ram: bytearray, _: int) -> None:
+        number = int.from_bytes(ram[16:18], "little") - 16
+        ram[16:18] = number.to_bytes(2, "little")
+
+    book = run({16: 0, 17: 1}, loss, value(16, 100, 300, size=2))
+    assert ["RAM 0x0010-0x0011", 256, 192, 4] in spent_entries(book)
+
+
+def noisy_loss(ram: bytearray, number: int) -> None:
+    """At each loss a noise byte jumps from 0 (to 181, read as 75 down): the first loss byte
+    5, the second byte 6, the third byte 7."""
+    ram[4 + number] = 181
+
+
+def test_t746_ac4_noise_bytes_jumping_at_each_loss_dont_hide_lives() -> None:
+    game, book = connected(on_loss=noisy_loss), notebook()
+    engine = CheatEngine(game)
+    search = search_lives(game, engine, book, inputs=INPUTS)
+    assert [t.value for t in search.tried] == [name(DECOY), name(COUNTER)]
+    decoy, counter = search.tried
+    assert decoy.status is CheatStatus.FAILED
+    assert counter.status is CheatStatus.WORKS
+    assert counter.cheat.address == COUNTER
+    assert spent_entries(book) == [[name(COUNTER), 4, 1, 3]]  # no noise byte
+    assert not engine.any_on
+
+
+def test_t746_ac4_step_3s_line_lists_the_tries() -> None:
+    game, book = connected(on_loss=noisy_loss), notebook()
+    reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100, inputs=INPUTS)
+    assert reach.cheat is not None
+    assert reach.cheat.status is CheatStatus.WORKS
+    assert reach.cheat.address == COUNTER
+    assert reach.lives_line == (
+        "lives values tried for the infinite-lives cheat: RAM 0x0003 (did not keep the game "
+        "going), RAM 0x0004 (kept the game going)"
+    )
+
+
+def test_t746_ac5_five_lives_tries() -> None:
+    assert lives_module.LIVES_TRIES == 5
+
+
+NOISE = tuple(range(12, 18))  # six bytes, each falling by one at every loss
+
+
+def endless_noise(ram: bytearray, number: int) -> None:
+    """Each noise byte falls by one; at the first loss the counter rises by 2 (so it is never
+    spent): the counter ends the game at the sixth loss, which nothing found can stop."""
+    for address in NOISE:
+        ram[address] -= 1
+    if number == 1:
+        ram[COUNTER] += 2
+
+
+def test_t746_ac5_search_lives_stops_after_five_failed_tries() -> None:
+    game = connected(start=dict.fromkeys(NOISE, 9), on_loss=endless_noise)
+    book = notebook()
+    search = search_lives(game, CheatEngine(game), book, inputs=INPUTS)
+    assert [t.value for t in search.tried] == [name(DECOY), *(name(a) for a in NOISE[:4])]
+    assert {t.status for t in search.tried} == {CheatStatus.FAILED}
+    # Not for want of values: two more were spent and not tried.
+    done = {t.value for t in search.tried}
+    assert [v for v in lives_candidates(book) if v not in done] == [name(16), name(17)]
+    assert search.line == "lives values tried for the infinite-lives cheat: " + ", ".join(
+        f"{v} (did not keep the game going)" for v in [name(DECOY), *(name(a) for a in NOISE[:4])]
+    )
+
+
+def test_t746_ac5_the_control_six_tries_try_a_sixth() -> None:
+    game = connected(start=dict.fromkeys(NOISE, 9), on_loss=endless_noise)
+    search = search_lives(game, CheatEngine(game), notebook(), inputs=INPUTS, tries=6)
+    assert len(search.tried) == 6

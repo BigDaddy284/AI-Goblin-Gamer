@@ -278,6 +278,17 @@ def _step(before: int, after: int) -> int:
     return (after - before + 128) % 256 - 128
 
 
+SMALL_FALL = 16  # the most a value may go down between two readings and still be spent (T-746)
+
+
+def small_fall(step: int) -> bool:
+    """A signed step (``_step``, or the same modulo a value's size) that is a small fall: at
+    least 1 and at most ``SMALL_FALL`` down (T-746). Something spent goes down by small steps;
+    a jump (0 to 181 reads as 75 down; a number of four bytes falling by millions) is no fall
+    of something spent."""
+    return -SMALL_FALL <= step <= -1
+
+
 def opposed(effects: Iterable[ControlEffect]) -> Opposed:
     """Each byte that one held button raises and another held button lowers, compared with
     doing nothing from the same moment, as a character's position moves in play (T-724).

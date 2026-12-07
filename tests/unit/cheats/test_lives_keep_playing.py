@@ -407,13 +407,35 @@ def test_ac3_health_not_named_cant_be_judged() -> None:
 
 
 def test_ac4_only_lives_tries_values_are_tried_and_the_line_lists_them() -> None:
+    """T-746 (step 5): ``LIVES_TRIES`` is 5 (was 3). With it, the four decoys and then the real
+    lives are tried, five values, and the last works (was: the first three decoys, all failed,
+    ``CHEAT_FAILED``). The old limit's case is kept below with ``tries=3`` (T-746's own test,
+    ``test_t746_ac5_search_lives_stops_after_five_failed_tries``, stops after five)."""
     game, book = connected(), notebook(DECOYS)
-    assert LIVES_TRIES == 3
+    assert LIVES_TRIES == 5
     assert lives_candidates(book) == (*(NAME[d] for d in DECOYS), NAME[LIVES])
     reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100, inputs=INPUTS)
-    assert [t.value for t in reach.lives] == ["RAM 0x0003", "RAM 0x0004", "RAM 0x0005"]
-    assert reach.outcome is ReachOutcome.CHEAT_FAILED
+    assert [t.value for t in reach.lives] == [
+        "RAM 0x0003",
+        "RAM 0x0004",
+        "RAM 0x0005",
+        "RAM 0x0006",
+        NAME[LIVES],
+    ]
+    assert len(reach.lives) == LIVES_TRIES
+    assert reach.cheat is not None
+    assert reach.cheat.status is CheatStatus.WORKS
     assert reach.lives_line == (
+        "lives values tried for the infinite-lives cheat: RAM 0x0003 (did not keep the game "
+        "going), RAM 0x0004 (did not keep the game going), RAM 0x0005 (did not keep the game "
+        "going), RAM 0x0006 (did not keep the game going), RAM 0x0007 (kept the game going)"
+    )
+    assert ruled_out_lives(book) == {"RAM 0x0003", "RAM 0x0004", "RAM 0x0005", "RAM 0x0006"}
+    # The old limit, three tries: only the first three decoys, the line lists them.
+    game, book = connected(), notebook(DECOYS)
+    search = search_lives(game, CheatEngine(game), book, inputs=INPUTS, tries=3)
+    assert [t.value for t in search.tried] == ["RAM 0x0003", "RAM 0x0004", "RAM 0x0005"]
+    assert search.line == (
         "lives values tried for the infinite-lives cheat: RAM 0x0003 (did not keep the game "
         "going), RAM 0x0004 (did not keep the game going), RAM 0x0005 (did not keep the game "
         "going)"
@@ -424,9 +446,11 @@ def test_ac4_only_lives_tries_values_are_tried_and_the_line_lists_them() -> None
 
 
 def test_ac4_a_later_search_leaves_out_what_was_ruled_out_before() -> None:
+    """T-746: the first search is given ``tries=3`` (was the default, then 3), so that, as
+    before, three decoys are ruled out and lives is left contradicted."""
     game, book = connected(), notebook(DECOYS)
     engine = CheatEngine(game)
-    search_lives(game, engine, book, inputs=INPUTS)  # three decoys ruled out
+    search_lives(game, engine, book, inputs=INPUTS, tries=3)  # three decoys ruled out
     again = search_lives(game, engine, book, inputs=INPUTS)
     assert again.tried == ()  # lives is contradicted: no cheat is made from it
     assert infinite_lives(book) is None

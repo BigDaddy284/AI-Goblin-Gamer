@@ -57,7 +57,7 @@ from ai_goblin_gamer.understanding import (
 from ai_goblin_gamer.understanding.controls import INPUT_COPY
 from ai_goblin_gamer.understanding.countdowns import countdown_findings
 from ai_goblin_gamer.understanding.places import first_details, usable, value_places
-from ai_goblin_gamer.understanding.starting import _step
+from ai_goblin_gamer.understanding.starting import _step, small_fall
 
 # T-724's signed step, applied to whole arrays of bytes at once (its arithmetic is numpy's too).
 _signed_step = cast(
@@ -165,17 +165,23 @@ def _down_bytes(plays: list[Recording], region: str) -> list[set[int]]:
 
 
 def _spent_bytes(plays: list[Recording], region: str) -> list[set[int]]:
-    """For each play, the addresses whose first change was a fall: something spent.
+    """For each play, the addresses whose first change was a small fall (``small_fall``,
+    T-746): something spent.
 
-    A counter that the loss sets off (a death's countdown) first goes up, so it is not a cost.
+    A counter that the loss sets off (a death's countdown) first goes up, so it is not a cost;
+    nor is a byte whose first change is a jump (from 0 to 181 reads as 75 down), which is no
+    fall of something spent.
     """
     spent = []
     for play in plays:
         steps = _steps(play, region)
         moved = steps != 0
         first = np.argmax(moved, axis=0)
-        falls = moved.any(axis=0) & (steps[first, np.arange(steps.shape[1])] < 0)
-        spent.append(set(np.flatnonzero(falls).tolist()))
+        changed = np.flatnonzero(moved.any(axis=0))
+        firsts = steps[first[changed], changed].tolist()
+        spent.append(
+            {int(a) for a, step in zip(changed.tolist(), firsts, strict=True) if small_fall(step)}
+        )
     return spent
 
 

@@ -47,7 +47,7 @@ from ai_goblin_gamer.understanding.roles import (
     ruled_out_lives,
 )
 from ai_goblin_gamer.understanding.scoring import score_place
-from ai_goblin_gamer.understanding.starting import Opposed, _step
+from ai_goblin_gamer.understanding.starting import Opposed, _step, small_fall
 
 INFINITE_LIVES = "infinite-lives"
 
@@ -100,7 +100,7 @@ def infinite_lives(notebook: Notebook, *, least: Confidence = Confidence.HIGH) -
 
 LIVES_TEST_FRAMES = 1800  # frames of nothing played with health held at its lowest, each way
 LIVES_CHECK_EVERY = 300  # frames between two looks at whether the game is still in play
-LIVES_TRIES = 3  # the most lives values whose cheat is tested in one search
+LIVES_TRIES = 5  # the most lives values whose cheat is tested in one search (T-746)
 LOW_HEALTH = "lowhealth"  # the prefix of the test cheat that holds health at its lowest
 
 
@@ -569,8 +569,9 @@ class _Spent:
 
 def _spent(notebook: Notebook, readings: Sequence[Reading], health: str) -> list[_Spent]:
     """Each value (a value place, read in its order, or a byte that is no place yet) whose
-    readings fell at least once and never rose, the left-out values aside; by number of
-    falls (fewest first), then area and address."""
+    readings fell at least once and never rose, each fall between two readings a small fall
+    of the whole value (``small_fall``, T-746: a jump is no fall of something spent), the
+    left-out values aside; by number of falls (most first, T-746), then area and address."""
     if len(readings) < 2:
         return []
     skipped, taken = _left_out(notebook, health)
@@ -603,11 +604,15 @@ def _spent(notebook: Notebook, readings: Sequence[Reading], health: str) -> list
         )
         steps = [_signed(a, b, size) for a, b in itertools.pairwise(values)]
         falls = sum(1 for step in steps if step < 0)
-        if falls and not any(step > 0 for step in steps):
+        if (
+            falls
+            and not any(step > 0 for step in steps)
+            and all(small_fall(step) for step in steps if step < 0)
+        ):
             found.append(
                 _Spent(subject, region, address, values[0], values[-1], falls, values, known)
             )
-    found.sort(key=lambda s: (s.falls, s.region, s.address))
+    found.sort(key=lambda s: (-s.falls, s.region, s.address))
     return found
 
 

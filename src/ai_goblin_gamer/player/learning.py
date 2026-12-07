@@ -60,6 +60,7 @@ from ai_goblin_gamer.understanding import (
     in_play,
     play_sign,
     stop_buttons,
+    usable_sign,
 )
 
 LOG = logging.getLogger(__name__)
@@ -150,7 +151,9 @@ class GameEnvironment:
         self.frames = 0  # frames of the attempt under way
         self.played = 0  # frames played in all
         self._recordings: list[Recording] = []
-        self.sign = play_sign(notebook)  # the sign of play, if known (T-736)
+        # The sign of play, if known (T-736), its bytes in memory areas left out as views left
+        # aside (T-739): with none left, no check is made, as with no sign.
+        self.sign = usable_sign(adapter, play_sign(notebook))
         self.ended_games = 0  # attempts ended because the game was no longer in play
         self._next_check = PLAY_CHECK
         self.on_attempt: Callable[[int, float], object] | None = None

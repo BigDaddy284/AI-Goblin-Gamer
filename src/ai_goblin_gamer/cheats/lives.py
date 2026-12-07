@@ -27,7 +27,7 @@ from ai_goblin_gamer.understanding import (
     role_place,
 )
 from ai_goblin_gamer.understanding.places import first_details
-from ai_goblin_gamer.understanding.playing import in_play, play_sign
+from ai_goblin_gamer.understanding.playing import in_play, play_sign, usable_sign
 from ai_goblin_gamer.understanding.roles import (
     LIVES_TEST,
     lives_candidates,
@@ -247,7 +247,8 @@ def test_infinite_lives(
     lives), play the lab's own ``inputs`` (step 2's first exploring play), repeated until
     ``frames`` frames, twice: without the lives cheat and with it, asking every ``every``
     frames whether the game is still in play (``in_play``, by the sign of play found on the
-    way in). With no inputs nothing is played and it can't be judged. It works only when
+    way in, its bytes in memory areas left out as views left aside, T-739). With no inputs, or
+    no byte of the sign left, nothing is played and it can't be judged. It works only when
     without the cheat the game stopped being in play at some check and with it every check
     said in play; it failed when with it a check said not in play; otherwise it can't be
     judged and the cheat isn't trusted. The test's finding is recorded; when it failed the
@@ -267,9 +268,16 @@ def test_infinite_lives(
     if isinstance(hold, str):
         return _record(notebook, _unjudged(cheat, value, hold))
     health, health_name, low = hold
-    sign = play_sign(notebook)
-    if not sign:
+    recorded = play_sign(notebook)
+    if not recorded:
         why = "no sign of play is known (a held button that raises a value another lowers)"
+        return _record(notebook, _unjudged(cheat, value, why))
+    sign = usable_sign(adapter, recorded)  # only its bytes in areas still offered (T-739)
+    if not sign:
+        why = (
+            "the sign of play lies only in memory areas left out as views, so whether the "
+            "game is in play can't be read"
+        )
         return _record(notebook, _unjudged(cheat, value, why))
     if not steps:
         why = "no inputs of the lab's own were given to play"

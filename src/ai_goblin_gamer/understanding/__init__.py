@@ -89,7 +89,7 @@ from ai_goblin_gamer.understanding.play_rules import (
     check_rule,
     make_rule,
 )
-from ai_goblin_gamer.understanding.playing import in_play, play_sign
+from ai_goblin_gamer.understanding.playing import in_play, play_sign, usable_sign
 from ai_goblin_gamer.understanding.relationships import (
     MOST_KINDS,
     RelationKind,
@@ -259,6 +259,7 @@ __all__ = [
     "score_place",
     "stop_buttons",
     "tap_steps",
+    "usable_sign",
     "value_places",
     "value_series",
     "view_claim",

@@ -318,8 +318,9 @@ RUN_OUT_MOST_SECONDS = 60  # AC 9, in CI. Measured on the build machine: see T-7
 def test_t9_t719_running_out_finishes_in_under_a_minute_at_size(run: Run) -> None:
     """T9 (AC 9): the running-out stage on the notebook naming made at size, with a play of 900
     frames of buttons drawn here (seeded), held 10 frames at a time, as an exploring play is;
-    the bounds are the defaults. It takes under 60 seconds, tries at most 40 holds and records
-    what it left untried."""
+    the bounds are the defaults. It takes under 60 seconds, tries at most ``MOST_RUN_OUTS``
+    holds and records what it left untried. (Updated on purpose by T-741 in its number only: the
+    bound is 300 holds, it was 40.)"""
     book = Notebook(run.game.game_id())  # a copy: the module's notebook is left as it was
     for finding in run.notebook:
         book.record(finding)

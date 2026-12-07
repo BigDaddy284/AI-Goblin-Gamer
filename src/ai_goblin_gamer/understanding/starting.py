@@ -327,23 +327,67 @@ def opposed(effects: Iterable[ControlEffect]) -> Opposed:
     )
 
 
-def _moves(
-    adapter: EmulatorAdapter, button: Button, frames: int, region: str, address: int, way: int
-) -> int:
-    """Hold ``button`` for ``frames`` frames from where the game is, and count the frames at
-    which the byte moved ``way`` (1 up, -1 down; a signed step modulo 256). The game is left
-    where the hold ended."""
-    last = adapter.read_memory(region, address, 1)[0]
-    moved = 0
+READ_SPAN = 4096  # the most bytes one read covers when a hold watches many places (T-741)
+
+
+def _spans(addresses: Iterable[int]) -> list[tuple[int, int]]:
+    """Sorted addresses of one region as reads: (first address, bytes), each from its lowest to
+    its highest address and none over ``READ_SPAN`` bytes."""
+    spans: list[tuple[int, int]] = []
+    for address in sorted(set(addresses)):
+        if spans and address - spans[-1][0] < READ_SPAN:
+            spans[-1] = (spans[-1][0], address - spans[-1][0] + 1)
+        else:
+            spans.append((address, 1))
+    return spans
+
+
+def _read_places(
+    adapter: EmulatorAdapter, reads: list[tuple[str, int, int]], at: list[tuple[int, int]]
+) -> list[int]:
+    """One read for each of ``reads`` (region, first address, bytes), then the byte at each of
+    ``at`` (which read, how far into it)."""
+    data = [adapter.read_memory(region, first, size) for region, first, size in reads]
+    return [data[read][offset] for read, offset in at]
+
+
+def _hold_moves(
+    adapter: EmulatorAdapter, button: Button, frames: int, places: list[tuple[str, int]]
+) -> dict[tuple[str, int], tuple[int, int]]:
+    """Hold ``button`` for ``frames`` frames from where the game is, reading every one of
+    ``places`` each frame (one read per span of a region, ``_spans``), and count for each the
+    frames at which it moved up and the frames at which it moved down (a signed step modulo
+    256). The game is left where the hold ended (T-741)."""
+    by_region: dict[str, list[int]] = {}
+    for region, address in places:
+        by_region.setdefault(region, []).append(address)
+    reads = [
+        (region, first, size)
+        for region in sorted(by_region)
+        for first, size in _spans(by_region[region])
+    ]
+    where = {
+        (region, address): (i, address - first)
+        for i, (region, first, size) in enumerate(reads)
+        for address in range(first, first + size)
+    }
+    at = [where[place] for place in places]
+    last = _read_places(adapter, reads, at)
+    ups = [0] * len(places)
+    downs = [0] * len(places)
     for _ in range(frames):
         adapter.set_buttons([button])
         adapter.advance_frames(1)
-        now = adapter.read_memory(region, address, 1)[0]
-        if _step(last, now) * way > 0:
-            moved += 1
+        now = _read_places(adapter, reads, at)
+        for i, (before, after) in enumerate(zip(last, now, strict=True)):
+            step = _step(before, after)
+            if step > 0:
+                ups[i] += 1
+            elif step < 0:
+                downs[i] += 1
         last = now
     adapter.set_buttons([])
-    return moved
+    return {place: (ups[i], downs[i]) for i, place in enumerate(places)}
 
 
 def moving(
@@ -355,7 +399,12 @@ def moving(
     lowering one) at no fewer than ``least`` different frames of each. A position does that
     while its direction is held; a cursor that moves once per press, or at a slow repeat,
     doesn't. ``least`` None: ``MIN_MOVES``. The game is put back exactly after each hold;
-    nothing is written."""
+    nothing is written.
+
+    Each button is held once for all the places it raises or lowers (T-741): during its hold
+    every such byte is read each frame, and its moves up and down are counted from that one
+    hold. A button is held when a place first needs it, in the order of ``places``, as when
+    each place was replayed alone."""
     _whole(frames, "frames", 1)
     if least is None:
         least = MIN_MOVES
@@ -363,7 +412,7 @@ def moving(
     if not places:
         return ()
     buttons = {button.name: button for button in adapter.capabilities.buttons}
-    counted: dict[tuple[str, int, str, int], int] = {}
+    counted: dict[str, dict[tuple[str, int], tuple[int, int]]] = {}
     kept = []
     back = adapter.save_state()
     try:
@@ -371,13 +420,14 @@ def moving(
             region, address, up, down = place
             enough = True
             for name, way in ((up, 1), (down, -1)):
-                key = (region, address, name, way)
-                if key not in counted:
+                if name not in counted:
                     if name not in buttons:
                         raise InvalidValueError(f"the emulator did not report a button {name!r}")
-                    counted[key] = _moves(adapter, buttons[name], frames, region, address, way)
+                    watched = sorted({(r, a) for r, a, u, d in places if name in (u, d)})
+                    counted[name] = _hold_moves(adapter, buttons[name], frames, watched)
                     adapter.load_state(back)
-                if counted[key] < least:
+                ups, downs = counted[name][region, address]
+                if (ups if way > 0 else downs) < least:
                     enough = False
                     break
             if enough:

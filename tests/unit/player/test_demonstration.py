@@ -1471,6 +1471,41 @@ def with_t736(requests: Mapping[str, int]) -> dict[str, int]:
     return {k: requests.get(k, 0) + changes.get(k, 0) for k in sorted(names)}
 
 
+# Updated on purpose by T-741 (Part B1): the running-out search plays its plays without a cheat
+# once, before its first hold, not again for every hold whose cheat works (each a load of the
+# start, the play and a read after every frame), and reads its areas at each hold's start to see
+# that it is the same moment. Measured on its branch and on T-739's (c2b878a) in the same Python
+# 3.13 run: everything said and recorded is the same (the same steps' and findings' digests, the
+# same save states made); step 2 plays fewer frames and asks for less: with SMALL (the practice
+# game, seeds 13 and 99) 1,560 frames fewer (13 holds' two plays of 60), with WHOLE (seed 13)
+# 14,400 fewer, and on the scripted side-scroller (SMALL) 120 fewer.
+T741_SMALL_PLAYED = -1560
+T741_SMALL_REQUESTS = {
+    "advance_frames": -1560,
+    "current_frame": -3131,
+    "game_id": -26,
+    "load_state": -26,
+    "read_memory": -1571,
+    "set_buttons": -1560,
+}
+T741_WHOLE_PLAYED = -14400
+T741_WHOLE_REQUESTS = {
+    "advance_frames": -14400,
+    "current_frame": -28822,
+    "game_id": -48,
+    "load_state": -48,
+    "read_memory": -14422,
+    "set_buttons": -14400,
+}
+T741_SCROLLER_PLAYED = -120
+
+
+def with_t741(requests: Mapping[str, int], changes: Mapping[str, int]) -> dict[str, int]:
+    """``requests`` with T-741's ``changes`` made."""
+    names = set(requests) | set(changes)
+    return {k: requests.get(k, 0) + changes.get(k, 0) for k in sorted(names)}
+
+
 def t724_sign(demo: Demonstration) -> str:
     """The sign of play the play start's claim ends with (T-724): it must be there."""
     assert demo.notebook is not None
@@ -1503,11 +1538,11 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
     assert len(findings) == MAIN_FINDING_COUNT
     assert digest(findings) == MAIN_FINDINGS
     assert not any(BY_REGION.strip() in f for f in findings)  # a log line, never a finding
-    assert game.played == (  # T-736 (with Part F)
-        MAIN_PLAYED + ADDED_PLAYED + T734_PLAYED + T736_PLAYED + PART_F_PLAYED
+    assert game.played == (  # T-736 (with Part F); T-741: + T741_SMALL_PLAYED
+        MAIN_PLAYED + ADDED_PLAYED + T734_PLAYED + T736_PLAYED + PART_F_PLAYED + T741_SMALL_PLAYED
     )
-    assert dict(game.requests) == with_t736(  # T-736: was with_t734(...) alone
-        with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)
+    assert dict(game.requests) == with_t741(  # T-741: was with_t736(...) alone
+        with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)), T741_SMALL_REQUESTS
     )
 
 
@@ -1672,23 +1707,31 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     assert digest(findings) == findings_digest
     if settings is SMALL:
         if isinstance(game, Counted):  # T-734: step 3 plays and asks otherwise (above)
-            assert sum(frames) == (  # T-736 (with Part F)
-                played + ADDED_PLAYED + T734_PLAYED + T736_PLAYED + PART_F_PLAYED
+            assert sum(frames) == (  # T-736 (with Part F); T-741: + T741_SMALL_PLAYED
+                played
+                + ADDED_PLAYED
+                + T734_PLAYED
+                + T736_PLAYED
+                + PART_F_PLAYED
+                + T741_SMALL_PLAYED
             )
-            assert dict(game.requests) == with_t736(  # T-736: was with_t734(...) alone
-                with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)
+            assert dict(game.requests) == with_t741(  # T-741: was with_t736(...) alone
+                with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                T741_SMALL_REQUESTS,
             )
         else:  # the side-scroller: step 3 skipped, as on main
-            # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED
-            assert sum(frames) == played + ADDED_PLAYED + PART_F_PLAYED
+            # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED; T-741: + its own
+            assert sum(frames) == played + ADDED_PLAYED + PART_F_PLAYED + T741_SCROLLER_PLAYED
         return
     assert demo.complete
     assert isinstance(game, Counted)
     # T-713: one value, on every Python and under every hash seed (see the comment above MAIN_ON)
     # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED and PART_F_REQUESTS
-    assert sum(frames) == played + ADDED_PLAYED + PART_F_PLAYED
-    assert dict(game.requests) == dict(
-        Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)
+    # T-741: + T741_WHOLE_PLAYED and T741_WHOLE_REQUESTS
+    assert sum(frames) == played + ADDED_PLAYED + PART_F_PLAYED + T741_WHOLE_PLAYED
+    assert dict(game.requests) == with_t741(
+        dict(Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)),
+        T741_WHOLE_REQUESTS,
     )
     # without T-704's work, in this same run: the frames and requests it adds and nothing else
     plain = Counted(13)
@@ -2126,7 +2169,10 @@ def test_t8_t719_everything_recorded_is_as_with_mains_running_out_in_the_same_ru
     and finding is the same, in the same order, but the one claim the planner accepted."""
     real = running_out_module.find_running_out_costs
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(running_out_module, "run_out_order", lambda holds, _places: list(holds))
+        # Updated on purpose by T-741 (Part B2): ``run_out_order`` is now also given
+        # ``first_regions``, taken and ignored here as main's order took none; it was
+        # ``lambda holds, _places: list(holds)``.
+        patch.setattr(running_out_module, "run_out_order", lambda holds, _places, **_: list(holds))
         patch.setattr(
             demonstration,
             "find_running_out_costs",

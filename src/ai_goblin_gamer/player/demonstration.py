@@ -54,9 +54,11 @@ from ai_goblin_gamer.understanding import (
     learn_together,
     map_game,
     measure_escapes,
+    play_sign,
     reach_play,
     rejudge_end_of_level,
     retrace_play,
+    usable_sign,
     views_finding,
 )
 
@@ -465,6 +467,8 @@ def _map(state: _Run) -> bool:
         book,
         state.plays[0],
         progress=lambda text: state.now(f"{NOW_RUNNING_OUT}: {text}"),
+        # the holds in the memory areas of the sign of play first (T-741)
+        first_regions=sorted({place[0] for place in usable_sign(adapter, play_sign(book))}),
     )
     state.now(NOW_ESCAPES)
     escapes = measure_escapes(adapter, book, state.start, state.plays)  # no cheats: none on

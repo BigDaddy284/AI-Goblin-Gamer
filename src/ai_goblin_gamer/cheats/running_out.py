@@ -12,6 +12,11 @@ On a game with a thousand values that is hours of play (T-722), so the search is
 (something spent changes seldom), each on the first ``RUN_OUT_FRAMES`` of the inputs, at most
 ``MOST_RUN_OUTS`` of them and for at most ``RUN_OUT_SECONDS``; what was left untried is recorded.
 
+The plays without a cheat are the same for every hold, so they are played once per search
+(T-741), before the first hold, from the moment every hold starts at, and reused; a hold whose
+start is not that moment plays them again. Holds in the memory areas of the sign of play can be
+tried first (``first_regions``).
+
 A byte's fall is read as a signed step modulo 256 (T-729): from 0 to 255 is a fall of 1, from
 255 to 0 a rise of 1. A value found this way is said to take only the values seen in the plays
 without the cheat.
@@ -34,11 +39,11 @@ import numpy.typing as npt
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.cheats.engine import CheatEngine
 from ai_goblin_gamer.cheats.model import Cheat, CheatKind, CheatStatus, cheat_id
-from ai_goblin_gamer.cheats.relationship_checks import _fingerprint, _plays
+from ai_goblin_gamer.cheats.relationship_checks import _fingerprint
 from ai_goblin_gamer.cheats.testing import try_cheat
-from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
+from ai_goblin_gamer.core import Button, Frame, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.experiments import Experiment
-from ai_goblin_gamer.observation.recording import Recording
+from ai_goblin_gamer.observation.recording import Recorder, Recording
 from ai_goblin_gamer.understanding import (
     Confidence,
     Evidence,
@@ -62,8 +67,8 @@ _signed_step = cast(
 LOG = logging.getLogger(__name__)
 
 RUN_OUT_FRAMES = 300  # the frames of the inputs each hold is played on
-MOST_RUN_OUTS = 40  # the most holds tried
-RUN_OUT_SECONDS = 600.0  # no hold is begun after this long
+MOST_RUN_OUTS = 300  # the most holds tried (T-741; was 40)
+RUN_OUT_SECONDS = 1200.0  # no hold is begun after this long (T-741; was 600.0)
 RUN_OUT_LIMITS = "limits of the running-out search"
 
 
@@ -120,11 +125,24 @@ def _holds(notebook: Notebook, places: Mapping[str, Mapping[str, Any]]) -> list[
 
 
 @dataclass(frozen=True, slots=True)
+class _Plain:
+    """The plays without a cheat, played once per search (T-741): the moment they were played
+    from (its frame and the memory of every watched area), the plays, and whether they
+    repeated exactly."""
+
+    frame: Frame
+    memory: dict[str, bytes]
+    plays: list[Recording]
+    repeated: bool
+
+
+@dataclass(frozen=True, slots=True)
 class _Setup:
     steps: list[list[Button]]
     repeats: int
     places: Mapping[str, Mapping[str, Any]]
     regions: list[str]
+    plain: _Plain | None = None  # the plays without a cheat, if played before the first hold
 
 
 def _bytes(recording: Recording, region: str) -> npt.NDArray[np.int16]:
@@ -173,6 +191,7 @@ def find_running_out_costs(  # noqa: PLR0913 - the search's bounds, each a keywo
     seconds: float = RUN_OUT_SECONDS,
     clock: Callable[[], float] = time.monotonic,
     progress: Callable[[str], object] | None = None,
+    first_regions: Iterable[str] = (),
 ) -> tuple[RunOut, ...]:
     """Hold values at their lowest and see what that costs; the game is put back after.
 
@@ -181,6 +200,10 @@ def find_running_out_costs(  # noqa: PLR0913 - the search's bounds, each a keywo
     is begun once ``most`` have been tried or ``seconds`` have passed on ``clock`` since the
     search began (one already begun is finished). ``progress`` is told "value K of N:
     <subject>" before each hold. What was left untried is recorded as ``RUN_OUT_LIMITS``.
+    The holds in ``first_regions`` are tried first (``run_out_order``).
+
+    The plays without a cheat are played once, before the first hold, from the moment every
+    hold starts at, and reused by every hold that starts at that same moment (T-741).
     """
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
@@ -202,6 +225,7 @@ def find_running_out_costs(  # noqa: PLR0913 - the search's bounds, each a keywo
         raise InvalidValueError(f"clock must be callable, got {clock!r}")
     if progress is not None and not callable(progress):
         raise InvalidValueError(f"progress must be callable, got {progress!r}")
+    first = _regions(first_regions)
     watched = [list(held) for held in inputs]
     steps = watched[:frames]  # the holds are played on the first ``frames`` only
     if engine.any_on:
@@ -210,9 +234,11 @@ def find_running_out_costs(  # noqa: PLR0913 - the search's bounds, each a keywo
     places = value_places(notebook)
     regions = sorted({str(p["region"]) for p in places.values()})
     results: list[RunOut] = []
-    setup = _Setup(steps, repeats, places, regions)
-    _record_countdowns(adapter, notebook, watched, places, regions)
-    holds = run_out_order(_holds(notebook, places), places)
+    holds = run_out_order(_holds(notebook, places), places, first_regions=first)
+    plain = _record_countdowns(
+        adapter, notebook, watched, places, regions, (steps, repeats) if holds else None
+    )
+    setup = _Setup(steps, repeats, places, regions, plain)
     shown = min(most, len(holds))
     for cheat, low in holds:
         if len(results) >= most or clock() - began >= seconds:
@@ -233,10 +259,24 @@ def find_running_out_costs(  # noqa: PLR0913 - the search's bounds, each a keywo
     return tuple(results)
 
 
+def _regions(first_regions: Iterable[str]) -> frozenset[str]:
+    if isinstance(first_regions, str | bytes) or not isinstance(first_regions, Iterable):
+        raise InvalidValueError(f"first_regions must be memory area names, got {first_regions!r}")
+    names = tuple(first_regions)
+    if not all(isinstance(name, str) for name in names):
+        raise InvalidValueError(f"first_regions must be memory area names, got {names!r}")
+    return frozenset(names)
+
+
 def run_out_order(
-    holds: Iterable[tuple[Cheat, int]], places: Mapping[str, Mapping[str, Any]]
+    holds: Iterable[tuple[Cheat, int]],
+    places: Mapping[str, Mapping[str, Any]],
+    *,
+    first_regions: Iterable[str] = (),
 ) -> list[tuple[Cheat, int]]:
-    """The holds in the order to try them: the value's number of changes in play (fewest
+    """The holds in the order to try them: those in ``first_regions`` first (T-741: the memory
+    areas of the sign of play; none given, no hold comes first), then, within each group, the
+    value's number of changes in play (fewest
     first; missing counts as 0), then its number of different values (fewest first; missing:
     its ``max - min + 1``, else last), the hold at 0 after the hold at the lowest seen of the
     same value, then the value's subject.
@@ -244,8 +284,9 @@ def run_out_order(
     Something spent changes seldom, so the values that changed most are tried last; that is
     the only reason for the order, which uses only what the lab measured.
     """
+    first = _regions(first_regions)
 
-    def key(hold: tuple[Cheat, int]) -> tuple[int, int, int, int, str]:
+    def key(hold: tuple[Cheat, int]) -> tuple[int, int, int, int, int, str]:
         cheat, value = hold
         place = places.get(cheat.finding, {})
         changes = _whole(place.get("changes"))
@@ -255,6 +296,7 @@ def run_out_order(
             distinct = high - low + 1
         run_out = value == 0 and low != 0  # the hold at 0 beside the one at its lowest seen
         return (
+            0 if cheat.region in first else 1,
             0 if changes is None else changes,
             0 if distinct is not None else 1,
             0 if distinct is None else distinct,
@@ -313,17 +355,21 @@ def _try(
         return RunOut(subject, cheat, RunOutOutcome.CANT_TELL, (), "the cheat didn't hold it")
     experiment = Experiment(adapter, regions, screen=False, keep=False)
     try:
-        without, with_ = _plays(
-            adapter, engine, tested.cheat, experiment, steps, repeats, regions, False
-        )
+        plain = setup.plain
+        if plain is None or not _same_moment(adapter, regions, plain):
+            # No plays without the cheat from this moment yet: played for this hold alone.
+            without = [experiment.run(steps, "without").recording for _ in range(repeats)]
+            repeated = _repeated(without)
+        else:
+            without, repeated = plain.plays, plain.repeated
+        with_ = _with_plays(adapter, engine, tested.cheat, experiment, steps, repeats, regions)
     finally:
         with contextlib.suppress(GoblinError):
             engine.all_off()
         with contextlib.suppress(GoblinError):
             experiment.close()
-    for plays in (without, with_):
-        if len({_fingerprint(p) for p in plays}) != 1:
-            return RunOut(subject, cheat, RunOutOutcome.CANT_TELL, (), "the plays didn't repeat")
+    if not repeated or not _repeated(with_):
+        return RunOut(subject, cheat, RunOutOutcome.CANT_TELL, (), "the plays didn't repeat")
     held = set(range(cheat.address, cheat.address + len(cheat.data)))
     costs_at: list[tuple[str, int]] = []
     for region in regions:
@@ -345,6 +391,47 @@ def _try(
     return RunOut(
         subject, cheat, RunOutOutcome.COSTS, costs, f"{', '.join(costs)} went down", finding
     )
+
+
+def _repeated(plays: list[Recording]) -> bool:
+    return len({_fingerprint(p) for p in plays}) == 1
+
+
+def _moment(adapter: EmulatorAdapter, regions: list[str]) -> tuple[Frame, dict[str, bytes]]:
+    """Where the game is: its frame and the whole of every watched area."""
+    sizes = {region.name: region.size for region in adapter.capabilities.regions}
+    return adapter.current_frame(), {
+        region: adapter.read_memory(region, 0, sizes[region]) for region in regions
+    }
+
+
+def _same_moment(adapter: EmulatorAdapter, regions: list[str], plain: _Plain) -> bool:
+    """Is the game at the moment the plays without a cheat were played from (T-741)?"""
+    return _moment(adapter, regions) == (plain.frame, plain.memory)
+
+
+def _with_plays(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    cheat: Cheat,
+    experiment: Experiment,
+    steps: list[list[Button]],
+    repeats: int,
+    regions: list[str],
+) -> list[Recording]:
+    """The plays with the cheat on, each from the experiment's start: the second half of
+    ``relationship_checks._plays``."""
+    with_ = []
+    for _ in range(repeats):
+        experiment.restore()
+        engine.switch_on(cheat)
+        recorder = Recorder(adapter, regions, screen=False)
+        recorder.start()
+        for held in steps:
+            recorder.step(held)
+        engine.all_off()
+        with_.append(recorder.recording)
+    return with_
 
 
 def _finding(
@@ -476,16 +563,28 @@ def _record_countdowns(
     steps: list[list[Button]],
     places: Mapping[str, Mapping[str, Any]],
     regions: list[str],
-) -> None:
-    """Watch the plain play once and record the values that count down like a clock."""
+    plain: tuple[list[list[Button]], int] | None = None,
+) -> _Plain | None:
+    """Watch the plain play once and record the values that count down like a clock.
+
+    With ``plain`` (the holds' steps and repeats), the plays without a cheat are then played
+    from the same moment, the one every hold starts at, and given back with that moment
+    (T-741); without it, None."""
     experiment = Experiment(adapter, regions, screen=False, keep=False)
     try:
+        frame, memory = _moment(adapter, regions)
         play = experiment.run(steps, "watching the pace of falls").recording
+        without = (
+            None
+            if plain is None
+            else [experiment.run(plain[0], "without").recording for _ in range(plain[1])]
+        )
     finally:
         with contextlib.suppress(GoblinError):
             experiment.close()
     for finding in countdown_findings([play], places):
         notebook.record(finding)
+    return None if without is None else _Plain(frame, memory, without, _repeated(without))
 
 
 def _contradict_watched(

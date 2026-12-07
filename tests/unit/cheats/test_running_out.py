@@ -738,8 +738,14 @@ def frames_for(watch: int, play: int, holds: int, failed: int = 0) -> int:
     """The frames the stage plays, worked out here: the countdown watch plays all ``watch``
     frames of the inputs once (T-719's plan change); each hold's cheat is tested on 60 frames
     (or ``play``, if shorter) without and with it, twice each; each that works is then played
-    on ``play`` frames twice without and twice with it."""
-    return watch + holds * 2 * 2 * min(play, 60) + (holds - failed) * 2 * 2 * play
+    on ``play`` frames twice with it.
+
+    Updated on purpose by T-741 (Part B1): the plays without a cheat, ``play`` frames twice,
+    are played once per search (when there is a hold), not by each hold that works. Before
+    T-741 this was ``watch + holds * 2 * 2 * min(play, 60) + (holds - failed) * 2 * 2 * play``.
+    """
+    without = 2 * play if holds else 0
+    return watch + without + holds * 2 * 2 * min(play, 60) + (holds - failed) * 2 * play
 
 
 def test_t5_only_the_first_frames_of_the_inputs_are_played() -> None:

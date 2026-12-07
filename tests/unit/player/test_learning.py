@@ -269,6 +269,81 @@ def test_d1_each_part_of_the_attempt_score_by_hand() -> None:
     assert reward == 0.01
 
 
+def test_t743_the_game_part_is_each_attempts_rewards_without_the_new_place_bonus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC 6: the same script as the attempt score's parts by hand; the game part leaves out
+    only the bonus for new places, and keeps the game's end."""
+    game, book = puppet(
+        {
+            2: {PROGRESS: 2},  # +1
+            4: {SCORE: 15},  # +1
+            6: {HEALTH: 2},  # -1
+            # step 4: Right is held: a new place (+0.01, the bonus)
+            10: {SCORE: 16, HEALTH: 1},  # +1 -1
+            14: {LIVES: 2},  # -5: the attempt ends
+        }
+    )
+    env = GameEnvironment(game, book, start=game.save_state(), action_frames=2)
+    env.reset()
+    rewards = [env.step(action)[1] for action in (0, 0, 0, 2, 0, 0, 0)]
+    assert rewards == [1.0, 1.0, -1.0, 0.01, 0.0, 0.0, -5.0]
+    assert env.attempts == [pytest.approx(-3.99)]
+    assert env.game_attempts == [pytest.approx(-4.0)]
+    # A second attempt: one new place (+0.01) and the game ends at its in-play check (-5).
+    game.script = {}
+    monkeypatch.setattr(learning_module, "PLAY_CHECK", 4)
+    env.sign = (("RAM", MOVED, "Right", "Left"),)
+    monkeypatch.setattr(learning_module, "in_play", lambda *_: False)
+    env.reset()
+    _, first, _ = env.step(2)  # RAM 0x0005 goes to 2: seen before, nothing
+    _, second, done = env.step(2)  # to 4, new; the check finds the game ended
+    assert (first, second, done) == (0.0, 0.01 + LIVES_PENALTY, True)
+    assert env.attempts == [pytest.approx(-3.99), pytest.approx(-4.99)]
+    assert env.game_attempts == [pytest.approx(-4.0), pytest.approx(-5.0)]
+    # Every attempt's score is its game part and its bonus for new places, no more.
+    bonus = [0.01, 0.01]
+    for score, part, extra in zip(env.attempts, env.game_attempts, bonus, strict=True):
+        assert score == pytest.approx(part + extra)
+
+
+def test_t743_practice_says_both_measures() -> None:
+    """AC 6: the progress line, the finding and its evidence say the game part beside the
+    attempt score."""
+    game = connected()
+    book = lab_notebook(game)
+    told: list[str] = []
+    practice = practise(
+        game,
+        CheatEngine(game),
+        book,
+        start=game.save_state(),
+        frames=4000,
+        episode_frames=800,
+        progress=told.append,
+    )
+    count = len(practice.attempts)
+    assert count == len(practice.game_attempts) >= 5
+    games = practice.game_attempts
+    for k, line in enumerate(told[1:], 1):
+        assert line == attempt_text(k, practice.attempts[k - 1], games[k - 1], games[:k])
+        assert f", game part {games[k - 1]:.2f} (best game part {max(games[:k]):.2f}" in line
+    assert practice.game_best == max(games)
+    assert practice.game_first_average == pytest.approx(sum(games[:10]) / len(games[:10]))
+    assert practice.game_last_average == pytest.approx(sum(games[-10:]) / len(games[-10:]))
+    (evidence,) = practice.finding.evidence
+    assert evidence.details["game_first"] == practice.game_first_average
+    assert evidence.details["game_last"] == practice.game_last_average
+    assert evidence.details["game_best"] == practice.game_best
+    assert practice.finding.claim == (
+        f"the network's game part went from {practice.game_first_average:.2f} to "
+        f"{practice.game_last_average:.2f} on average (first and last 10 of {count} attempts), "
+        f"best {practice.game_best:.2f}; with the bonus for new places, which shrinks as fewer "
+        f"places are new, its attempt score went from {practice.first_average:.2f} to "
+        f"{practice.last_average:.2f}"
+    )
+
+
 def test_d1_with_a_cheat_on_a_fall_of_lives_doesnt_end_the_attempt_but_its_length_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,8 +578,11 @@ def test_d3_practice_raises_the_last_10_average_above_the_first_10(seed: int) ->
     assert practice.best >= max(practice.attempts[:10]) + 2.0
     # what it says after each attempt, and the finding
     assert told[0] == "practice: starting a new network (no network is kept for this game yet)"
+    # T-743: each line says the attempt's game part too (was ``attempt_text(k, s,
+    # practice.attempts[:k])``).
+    games = practice.game_attempts
     assert told[1:] == [
-        attempt_text(k, s, practice.attempts[:k]) for k, s in enumerate(practice.attempts, 1)
+        attempt_text(k, s, games[k - 1], games[:k]) for k, s in enumerate(practice.attempts, 1)
     ]
     finding = book.get(PRACTICE)
     assert finding is practice.finding
@@ -521,12 +599,18 @@ def test_d3_practice_raises_the_last_10_average_above_the_first_10(seed: int) ->
 
 
 def test_the_attempt_text_and_the_finding_by_hand() -> None:
-    assert attempt_text(3, 1.5, [0.0, -5.0, 1.5]) == (
-        "practice attempt 3: attempt score 1.50 (best 1.50, last 10 average -1.17)"
+    """T-743 changed the words (old texts: "practice attempt 3: attempt score 1.50 (best 1.50,
+    last 10 average -1.17)" and "practice attempt 12: attempt score 11.00 (best 11.00, last 10
+    average 6.50)"; old claim: "the network's attempt score went from S to S on average (first
+    and last 10 of 1 attempts), best S"): the best and the average are now the game part's."""
+    assert attempt_text(3, 1.51, 1.5, [0.0, -5.0, 1.5]) == (
+        "practice attempt 3: attempt score 1.51, game part 1.50 (best game part 1.50, last 10 "
+        "average -1.17)"
     )
-    scores = [float(k) for k in range(12)]
-    assert attempt_text(12, 11.0, scores) == (
-        "practice attempt 12: attempt score 11.00 (best 11.00, last 10 average 6.50)"
+    games = [float(k) for k in range(12)]
+    assert attempt_text(12, 11.2, 11.0, games) == (
+        "practice attempt 12: attempt score 11.20, game part 11.00 (best game part 11.00, last "
+        "10 average 6.50)"
     )
     game = connected()
     book = lab_notebook(game)
@@ -534,9 +618,12 @@ def test_the_attempt_text_and_the_finding_by_hand() -> None:
     count = len(practice.attempts)
     assert count == 1  # the attempt still under way when practice ended
     score = practice.attempts[0]
+    (game_part,) = practice.game_attempts
     assert practice.finding.claim == (
-        f"the network's attempt score went from {score:.2f} to {score:.2f} on average "
-        f"(first and last 10 of 1 attempts), best {score:.2f}"
+        f"the network's game part went from {game_part:.2f} to {game_part:.2f} on average "
+        f"(first and last 10 of 1 attempts), best {game_part:.2f}; with the bonus for new "
+        f"places, which shrinks as fewer places are new, its attempt score went from "
+        f"{score:.2f} to {score:.2f}"
     )
     assert practice.finding.evidence[0].summary == (
         f"practised 1 attempt over 400 frames: attempt score {score:.2f} on average over the "

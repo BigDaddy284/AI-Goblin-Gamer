@@ -63,6 +63,7 @@ from ai_goblin_gamer.understanding import (
     LIVES_TEST,
     PLAY_START,
     SETTING,
+    SPENT,
     STOP_BUTTONS,
     TOGETHER,
     VIEWS,
@@ -712,14 +713,25 @@ PRACTISING = [
         f"step 3 of 7: practising with the network: {text}"
         for text in (
             "practice: starting a new network (no network is kept for this game yet)",
-            "practice attempt 1: attempt score 1.53 (best 1.53, last 10 average 1.53)",
-            "practice attempt 2: attempt score 1.00 (best 1.53, last 10 average 1.27)",
-            "practice attempt 3: attempt score 11.33 (best 11.33, last 10 average 4.62)",
-            "practice attempt 4: attempt score -4.00 (best 11.33, last 10 average 2.46)",
-            "practice attempt 5: attempt score 1.01 (best 11.33, last 10 average 2.17)",
-            "practice attempt 6: attempt score 2.00 (best 11.33, last 10 average 2.14)",
-            "practice attempt 7: attempt score -4.00 (best 11.33, last 10 average 1.27)",
-            "practice attempt 8: attempt score 12.00 (best 12.00, last 10 average 2.61)",
+            # Updated on purpose by T-743: each says its game part, and the best and the last 10
+            # average are the game part's (old, attempt 1: "attempt score 1.53 (best 1.53, last
+            # 10 average 1.53)"); the attempt scores are the same. Measured on its branch.
+            "practice attempt 1: attempt score 1.53, game part 1.00 (best game part 1.00, last "
+            "10 average 1.00)",
+            "practice attempt 2: attempt score 1.00, game part 1.00 (best game part 1.00, last "
+            "10 average 1.00)",
+            "practice attempt 3: attempt score 11.33, game part 11.00 (best game part 11.00, "
+            "last 10 average 4.33)",
+            "practice attempt 4: attempt score -4.00, game part -4.00 (best game part 11.00, "
+            "last 10 average 2.25)",
+            "practice attempt 5: attempt score 1.01, game part 1.00 (best game part 11.00, last "
+            "10 average 2.00)",
+            "practice attempt 6: attempt score 2.00, game part 2.00 (best game part 11.00, last "
+            "10 average 2.00)",
+            "practice attempt 7: attempt score -4.00, game part -4.00 (best game part 11.00, "
+            "last 10 average 1.14)",
+            "practice attempt 8: attempt score 12.00, game part 12.00 (best game part 12.00, "
+            "last 10 average 2.50)",
         )
     ),
 ]
@@ -1291,7 +1303,11 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
 
     Updated on purpose by T-736 in the same way: step 3's line on the lives values tried for the
     infinite-lives cheat and the lives test findings it adds are left out; ``t736_lines`` gives
-    them, and the tests that compare with main's digests check them."""
+    them, and the tests that compare with main's digests check them.
+
+    Updated on purpose by T-743 in the same way: the finding of what the lives test's play
+    without the cheat spent (``SPENT``) is left out; ``t743_lines`` gives it, and the tests
+    that compare with main's digests check it."""
     assert demo.notebook is not None
     texts = [s.text() for s in demo.steps]
     lines = texts[1].split("\n")
@@ -1305,7 +1321,7 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
         for line in texts[2].split("\n")
         if not line.startswith((PRACTISED_LINE, LIVES_LINE))  # T-736: and the lives line
     )
-    left_out = (VIEWS, STOP_BUTTONS, GAME_SCORE, PRACTICE, PRACTICE_WITH_CHEATS)
+    left_out = (VIEWS, STOP_BUTTONS, GAME_SCORE, PRACTICE, PRACTICE_WITH_CHEATS, SPENT)  # T-743
     findings = [
         f"{f.subject}\t{before_t724(f)}"
         for f in demo.notebook
@@ -1347,11 +1363,21 @@ def t734_lines(demo: Demonstration) -> tuple[str, str | None, str, list[str]]:
     return score, scores_hidden(practised)[0], step_3[2], found
 
 
+def practised(count: int) -> str:
+    """Step 3's practice line with its scores hidden (T-743: it says the game part, then the
+    attempt score; the old words were "   practised N attempts: attempt score from S to S")."""
+    return (
+        f"   practised {count} attempt{'s' * (count != 1)}: the network's game part went from S "
+        f"to S on average (first and last 10 of {count} attempts), best S; with the bonus for "
+        "new places, which shrinks as fewer places are new, its attempt score went from S to S"
+    )
+
+
 T734_ALL = [GAME_SCORE, PRACTICE, PRACTICE_WITH_CHEATS]
 T734_NONE_FOUND = "   game score: not found yet: none did [unknown, 1 piece of evidence]"
 T734_SMALL = (  # the practice game, seeds 99 and 13, with SMALL
     T734_NONE_FOUND,
-    "   practised 1 attempt: attempt score from S to S",
+    practised(1),  # T-743: the new words
     "   no level end seen in 60 frames, even with infinite lives",
     T734_ALL,
 )
@@ -1360,7 +1386,7 @@ T734_ADDED = {
     "practice game, seed 13, every step": (
         "   game score: RAM 0x01D5: never went down, and went up 12 times with no scene change: "
         "it looks like the game's own score [high, 12 pieces of evidence]",
-        "   practised 8 attempts: attempt score from S to S",
+        practised(8),  # T-743: the new words
         "   reached a part of the game not reached before",
         [GAME_SCORE, PRACTICE],  # scouting as on main (a progress value is named): no practice
     ),
@@ -1506,6 +1532,42 @@ def with_t741(requests: Mapping[str, int], changes: Mapping[str, int]) -> dict[s
     return {k: requests.get(k, 0) + changes.get(k, 0) for k in sorted(names)}
 
 
+# T-743: what it adds, left out by ``without_views`` and checked by itself. Measured on its
+# branch and diffed against main at a50bc6c in the same run: the lives test's play without the
+# cheat is read at its start and at each check while the game is in play (RAM, the area of the
+# lab's values: 2 reads with SMALL, where the game ended at the second check, 3 with WHOLE), and
+# the finding of what it spent is recorded; nothing else said, recorded, played or asked changes,
+# so the digests, the counts and the frames are main's.
+T743_SMALL_REQUESTS = {"read_memory": 2}
+T743_WHOLE_REQUESTS = {"read_memory": 3}
+
+
+def t743_nothing(health: str) -> str:
+    return (
+        f"nothing was spent but the game ended at frame 400, with {health} (health) held at 0: "
+        "no value went down and never up while the game was in play"
+    )
+
+
+T743_SMALL_13 = t743_nothing("RAM 0x008E")  # seed 13, SMALL (T5)
+T743_ADDED = {
+    "practice game, seed 99": t743_nothing("RAM 0x00D0"),
+    "practice game, seed 13, every step": (
+        "with RAM 0x0193 (health) held at 0, until the game ended at frame 700, these went down "
+        "and never up: RAM 0x0068 (3 to 1, 1 fall)"
+    ),
+    "scripted side-scroller": None,  # step 3 skipped, as on main
+}
+
+
+def t743_lines(demo: Demonstration) -> str | None:
+    """What T-743 adds (``without_views`` leaves it out): the claim of what the lives test's
+    play without the cheat spent (None where there is none)."""
+    assert demo.notebook is not None
+    spent = demo.notebook.get(SPENT)
+    return None if spent is None else spent.claim
+
+
 def t724_sign(demo: Demonstration) -> str:
     """The sign of play the play start's claim ends with (T-724): it must be there."""
     assert demo.notebook is not None
@@ -1533,6 +1595,7 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
     assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
     assert t734_lines(demo) == T734_SMALL  # T-734: what it adds, said and recorded
     assert t736_lines(demo) == T736_SMALL_13  # T-736: what it adds, said and recorded
+    assert t743_lines(demo) == T743_SMALL_13  # T-743: what it adds, recorded
     assert [s.number for s in demo.steps] == list(range(1, 8))
     assert digest(texts) == MAIN_STEPS
     assert len(findings) == MAIN_FINDING_COUNT
@@ -1542,7 +1605,10 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
         MAIN_PLAYED + ADDED_PLAYED + T734_PLAYED + T736_PLAYED + PART_F_PLAYED + T741_SMALL_PLAYED
     )
     assert dict(game.requests) == with_t741(  # T-741: was with_t736(...) alone
-        with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)), T741_SMALL_REQUESTS
+        with_t741(  # T-743: + T743_SMALL_REQUESTS
+            with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)), T741_SMALL_REQUESTS
+        ),
+        T743_SMALL_REQUESTS,
     )
 
 
@@ -1699,8 +1765,12 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     assert views.confidence is Confidence.CONFIRMED
     said, findings = without_views(demo)
     assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
-    # T-734 and T-736: what each adds, said and recorded
-    assert (t734_lines(demo), t736_lines(demo)) == (T734_ADDED[which], T736_ADDED[which])
+    # T-734, T-736 and T-743: what each adds, said and recorded (T-743 added the third)
+    assert (t734_lines(demo), t736_lines(demo), t743_lines(demo)) == (
+        T734_ADDED[which],
+        T736_ADDED[which],
+        T743_ADDED[which],
+    )
     # T-736 Part F: with WHOLE, the save state's counter read as before it (``before_part_f``)
     assert digest([(same_ids if settings is SMALL else before_part_f)(t) for t in said]) == steps
     assert len(findings) == count
@@ -1716,8 +1786,11 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
                 + T741_SMALL_PLAYED
             )
             assert dict(game.requests) == with_t741(  # T-741: was with_t736(...) alone
-                with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                T741_SMALL_REQUESTS,
+                with_t741(  # T-743: + T743_SMALL_REQUESTS
+                    with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                    T741_SMALL_REQUESTS,
+                ),
+                T743_SMALL_REQUESTS,
             )
         else:  # the side-scroller: step 3 skipped, as on main
             # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED; T-741: + its own
@@ -1729,9 +1802,12 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED and PART_F_REQUESTS
     # T-741: + T741_WHOLE_PLAYED and T741_WHOLE_REQUESTS
     assert sum(frames) == played + ADDED_PLAYED + PART_F_PLAYED + T741_WHOLE_PLAYED
-    assert dict(game.requests) == with_t741(
-        dict(Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)),
-        T741_WHOLE_REQUESTS,
+    assert dict(game.requests) == with_t741(  # T-743: + T743_WHOLE_REQUESTS
+        with_t741(
+            dict(Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)),
+            T741_WHOLE_REQUESTS,
+        ),
+        T743_WHOLE_REQUESTS,
     )
     # without T-704's work, in this same run: the frames and requests it adds and nothing else
     plain = Counted(13)
@@ -2436,8 +2512,12 @@ def test_t731_ac1_with_no_progress_value_step_3s_play_finds_the_level_end() -> N
     ]
     # nothing else recorded, nothing else changed; the game put back, every cheat off
     # Updated on purpose by T-736: the lives cheat's test is recorded too (old: nothing else).
+    # Updated on purpose by T-743: and what its play without the cheat spent (old: only the
+    # progress and the lives test were left aside).
     tested = f"{LIVES_TEST}RAM 0x0002"
-    assert {f.subject: f for f in book if f.subject not in (T731_PROGRESS, tested)} == findings
+    assert book.get(SPENT) is not None
+    left = (T731_PROGRESS, tested, SPENT)
+    assert {f.subject: f for f in book if f.subject not in left} == findings
     assert (game.current_frame(), bytes(game.ram)) == (frame, ram)
     assert not engine.any_on
     # the control: the same moment played as long without the cheat never ends a level
@@ -2449,8 +2529,12 @@ def test_t731_ac1_with_no_progress_value_step_3s_play_finds_the_level_end() -> N
 
 # Updated on purpose by T-734: the practice line comes first (old: "reached ..." came first).
 # Updated on purpose by T-736: the lives values tried are said after the cheat.
+# Updated on purpose by T-743: the practice line's words (old: "practised 3 attempts: attempt
+# score from 10.36 to 10.36"); its scores are compared hidden, as before.
 T731_STEP_3 = """3. Make an infinite-lives cheat, test it, and reach somewhere new with it: done
-   practised 3 attempts: attempt score from 10.36 to 10.36
+   practised 3 attempts: the network's game part went from S to S on average (first and last \
+10 of 3 attempts), best S; with the bonus for new places, which shrinks as fewer places are new, \
+its attempt score went from S to S
    reached a part of the game not reached before
    cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)
    lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)
@@ -2505,7 +2589,9 @@ def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes
 # "no level end seen, even with infinite lives"). Updated on purpose by T-736: the lives values
 # tried are said after the cheat.
 T731_NO_END = """3. Make an infinite-lives cheat, test it, and reach somewhere new with it: not done
-   practised 3 attempts: attempt score from 10.36 to 10.36
+   practised 3 attempts: the network's game part went from S to S on average (first and last \
+10 of 3 attempts), best S; with the bonus for new places, which shrinks as fewer places are new, \
+its attempt score went from S to S
    no level end seen in 1200 frames, even with infinite lives
    cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)
    lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)"""
@@ -2527,7 +2613,12 @@ def test_t731_ac3_where_no_level_ever_ends_it_plays_and_says_so() -> None:
     assert sum(len(r) - 1 for r in reach.recordings) == 1200  # played them all
     assert (reach.before, reach.after, reach.new, reach.recorded) == ({}, {}, {}, ())
     # Updated on purpose by T-736: only the lives cheat's test is recorded (old: nothing).
-    assert [f for f in book if not f.subject.startswith(LIVES_TEST)] == findings
+    # Updated on purpose by T-743: and what its play without the cheat spent (old: only the
+    # lives test's findings were left aside).
+    assert book.get(SPENT) is not None
+    assert [f for f in book if not f.subject.startswith(LIVES_TEST) and f.subject != SPENT] == (
+        findings
+    )
     # the whole demonstration: step 3 says it, records only the step's own findings
     game = LongLevel(ends=False)
     _, _, seen = t731_after_step_2(game)
@@ -2544,4 +2635,9 @@ def test_t731_ac3_where_no_level_ever_ends_it_plays_and_says_so() -> None:
     changed = {f.subject for f in steps[2] if f.subject in after_2 and after_2[f.subject] != f}
     # Updated on purpose by T-734: step 3 records its two practices (was: nothing added)
     # Updated on purpose by T-736: and the lives cheat's test (was: the two practices).
-    assert (added, changed) == ({PRACTICE, PRACTICE_WITH_CHEATS, f"{LIVES_TEST}RAM 0x0002"}, set())
+    # Updated on purpose by T-743: and what its play without the cheat spent (was: the two
+    # practices and the lives test).
+    assert (added, changed) == (
+        {PRACTICE, PRACTICE_WITH_CHEATS, f"{LIVES_TEST}RAM 0x0002", SPENT},
+        set(),
+    )

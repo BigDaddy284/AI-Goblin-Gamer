@@ -100,6 +100,7 @@ from ai_goblin_gamer.understanding.relationships import (
 )
 from ai_goblin_gamer.understanding.roles import (
     LIVES_TEST,
+    SPENT,
     Role,
     lives_candidates,
     name_lives,
@@ -107,6 +108,7 @@ from ai_goblin_gamer.understanding.roles import (
     record_roles,
     role_place,
     ruled_out_lives,
+    spent_values,
 )
 from ai_goblin_gamer.understanding.scoring import (
     GAME_SCORE,
@@ -162,6 +164,7 @@ __all__ = [
     "SEARCH_LIMITS",
     "SETTING",
     "SETTINGS",
+    "SPENT",
     "STAGE",
     "STAGES",
     "STOP_BUTTONS",
@@ -257,6 +260,7 @@ __all__ = [
     "ruled_out_lives",
     "run_lab_test",
     "score_place",
+    "spent_values",
     "stop_buttons",
     "tap_steps",
     "usable_sign",

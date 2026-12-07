@@ -220,9 +220,12 @@ def scores_hidden(text: str) -> str:
     )
 
 
-# Written out by hand. Step 3 of both runs.
+# Written out by hand. Step 3 of both runs. Updated on purpose by T-743: the practice line's
+# words (old: "practised 3 attempts: attempt score from S to S").
 STEP_3 = """3. Make an infinite-lives cheat, test it, and reach somewhere new with it: done
-   practised 3 attempts: attempt score from S to S
+   practised 3 attempts: the network's game part went from S to S on average (first and last \
+10 of 3 attempts), best S; with the bonus for new places, which shrinks as fewer places are new, \
+its attempt score went from S to S
    reached a part of the game not reached before
    cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)
    lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)

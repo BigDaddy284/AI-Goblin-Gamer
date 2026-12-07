@@ -147,7 +147,11 @@ class GameEnvironment:
         self.screen = record and caps.supports(Capability.SCREEN)
         self.seen: set[tuple[str, int, int]] = set()  # explore places seen in this practice
         self.attempts: list[float] = []  # each finished attempt's score
+        # Each finished attempt's game part (T-743): its score without the bonus for new
+        # places, a measure that doesn't shrink by itself as fewer places are new.
+        self.game_attempts: list[float] = []
         self.score = 0.0  # the attempt under way, so far
+        self.game_score = 0.0  # its game part, so far
         self.frames = 0  # frames of the attempt under way
         self.played = 0  # frames played in all
         self._recordings: list[Recording] = []
@@ -175,7 +179,7 @@ class GameEnvironment:
         self.cheat_off()  # never a save state loaded with the cheat on (T-736)
         self.adapter.load_state(self.start)
         self.adapter.set_buttons(())
-        self.score, self.frames, self._last = 0.0, 0, None
+        self.score, self.game_score, self.frames, self._last = 0.0, 0.0, 0, None
         self._next_check = PLAY_CHECK
         self._started = True
         if self.record:
@@ -213,13 +217,16 @@ class GameEnvironment:
         memory = self._memory()
         values = self._named(memory)
         reward, lives_lost = self._reward(self._values, values)
+        game = reward  # the game part: all but the bonus for new places (T-743)
         reward += NEW_PLACE_REWARD * self._new_places(memory)
         game_over = self._game_ended()
         if game_over and not lives_lost:
             reward += LIVES_PENALTY  # the game ended: as bad as a life lost (T-736)
+            game += LIVES_PENALTY
         self._values = values
         self._last = int(action)
         self.score += reward
+        self.game_score += game
         done = (
             (lives_lost and self.cheat is None) or game_over or self.frames >= self.episode_frames
         )
@@ -297,9 +304,10 @@ class GameEnvironment:
 
     def _end_attempt(self) -> None:
         self.attempts.append(self.score)
+        self.game_attempts.append(self.game_score)
         if self.on_attempt is not None:
             self.on_attempt(len(self.attempts), self.score)
-        self.score, self.frames = 0.0, 0
+        self.score, self.game_score, self.frames = 0.0, 0.0, 0
         self._started = False  # PPO resets it next
 
     def finish(self) -> None:
@@ -338,6 +346,7 @@ class Practice:
     fresh: str | None  # why it started a new network; None when it carried one on
     finding: Finding
     recordings: tuple[Recording, ...] = ()
+    game_attempts: tuple[float, ...] = ()  # each attempt's game part (T-743)
 
     @property
     def best(self) -> float | None:
@@ -351,17 +360,31 @@ class Practice:
     def last_average(self) -> float | None:
         return _average(self.attempts[-AVERAGE_OF:])
 
+    @property
+    def game_best(self) -> float | None:
+        return max(self.game_attempts) if self.game_attempts else None
+
+    @property
+    def game_first_average(self) -> float | None:
+        return _average(self.game_attempts[:AVERAGE_OF])
+
+    @property
+    def game_last_average(self) -> float | None:
+        return _average(self.game_attempts[-AVERAGE_OF:])
+
 
 def _average(scores: Sequence[float]) -> float | None:
     return sum(scores) / len(scores) if scores else None
 
 
-def attempt_text(number: int, score: float, scores: Sequence[float]) -> str:
-    """What practice says after each attempt."""
-    last = _average(scores[-AVERAGE_OF:])
+def attempt_text(number: int, score: float, game: float, games: Sequence[float]) -> str:
+    """What practice says after each attempt: its attempt score and its game part (T-743),
+    with the best game part and the last ``AVERAGE_OF`` games' average so far (``games``)."""
+    last = _average(games[-AVERAGE_OF:])
     return (
-        f"practice attempt {number}: attempt score {score:.2f} (best {max(scores):.2f}, "
-        f"last {AVERAGE_OF} average {last if last is not None else 0.0:.2f})"
+        f"practice attempt {number}: attempt score {score:.2f}, game part {game:.2f} "
+        f"(best game part {max(games):.2f}, last {AVERAGE_OF} average "
+        f"{last if last is not None else 0.0:.2f})"
     )
 
 
@@ -446,7 +469,9 @@ def practise(  # noqa: PLR0913 - practice's parts, each a keyword after the firs
         record=record,
     )
     tell: Tell = progress if progress is not None else (lambda _: None)
-    env.on_attempt = lambda k, score: tell(attempt_text(k, score, env.attempts))
+    env.on_attempt = lambda k, score: tell(
+        attempt_text(k, score, env.game_attempts[-1], env.game_attempts)
+    )
     net, fresh = _network_for(env.spec, network=network, store=store, seed=seed)
     if fresh is not None:
         LOG.info("Practice starts a new network: %s", fresh)
@@ -464,6 +489,7 @@ def practise(  # noqa: PLR0913 - practice's parts, each a keyword after the firs
         fresh,
         finding,
         env.recordings,
+        tuple(env.game_attempts),
     )
 
 
@@ -545,10 +571,26 @@ def _check(  # noqa: PLR0913 - practise's arguments, checked in one place
     return total
 
 
+def practice_claim(count: int, game: tuple[float, float, float], score: tuple[float, float]) -> str:
+    """What practice found (T-743): the game part's first and last ``AVERAGE_OF`` averages and
+    its best, then the attempt score's first and last averages."""
+    (first, last, best), (score_first, score_last) = game, score
+    return (
+        f"the network's game part went from {first:.2f} to {last:.2f} on average (first and "
+        f"last {AVERAGE_OF} of {count} attempts), best {best:.2f}; with the bonus for new "
+        "places, which shrinks as fewer places are new, its attempt score went from "
+        f"{score_first:.2f} to {score_last:.2f}"
+    )
+
+
 def _finding(env: GameEnvironment, cheat: Cheat | None) -> Finding:
     scores = env.attempts
     first, last = _average(scores[:AVERAGE_OF]) or 0.0, _average(scores[-AVERAGE_OF:]) or 0.0
     best = max(scores) if scores else 0.0
+    games = env.game_attempts
+    game_first = _average(games[:AVERAGE_OF]) or 0.0
+    game_last = _average(games[-AVERAGE_OF:]) or 0.0
+    game_best = max(games) if games else 0.0
     count = len(scores)
     summary = (
         f"practised {count} attempt{'s' * (count != 1)} over {env.played} frames"
@@ -568,12 +610,12 @@ def _finding(env: GameEnvironment, cheat: Cheat | None) -> Finding:
             "last_average": last,
             "best": best,
             "cheat": cheat.id if cheat is not None else None,
+            "game_first": game_first,
+            "game_last": game_last,
+            "game_best": game_best,
         },
     )
-    claim = (
-        f"the network's attempt score went from {first:.2f} to {last:.2f} on average "
-        f"(first and last {AVERAGE_OF} of {count} attempts), best {best:.2f}"
-    )
+    claim = practice_claim(count, (game_first, game_last, game_best), (first, last))
     return Finding(
         PRACTICE_WITH_CHEATS if cheat is not None else PRACTICE,
         claim,

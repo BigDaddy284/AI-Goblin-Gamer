@@ -858,9 +858,12 @@ def test_f1_t734_the_status_label_shows_the_practice_as_it_goes(
         "step 3 of 7: practising with the network: practice: starting a new network (no network "
         "is kept for this game yet)"
     )
+    # Updated on purpose by T-743 (the progress line says the game part too; old: "attempt
+    # score S (best S, last 10 average S)").
     attempts = re.compile(
         r"^step 3 of 7: practising with the network: practice attempt (\d+): attempt score "
-        r"-?\d+\.\d\d \(best -?\d+\.\d\d, last 10 average -?\d+\.\d\d\)$"
+        r"-?\d+\.\d\d, game part -?\d+\.\d\d \(best game part -?\d+\.\d\d, last 10 average "
+        r"-?\d+\.\d\d\)$"
     )
     told = [attempts.match(text) for text in said[first + 2 :]]
     count = next(k for k, m in enumerate(told) if m is None)

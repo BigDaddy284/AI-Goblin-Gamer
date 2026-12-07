@@ -37,6 +37,7 @@ from ai_goblin_gamer.player.reaching import (
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
     LIVES_TEST,
+    SPENT,
     Candidate,
     CandidateKind,
     Confidence,
@@ -390,8 +391,10 @@ def test_nothing_further_records_nothing() -> None:
     assert reach.new == {}
     assert reach.recorded == ()
     # Updated on purpose by T-736: only the lives cheat's test is recorded (old: nothing).
-    assert len(book) == before + 1
+    # Updated on purpose by T-743: and what its play without the cheat spent (old: before + 1).
+    assert len(book) == before + 2
     assert book.get(f"{LIVES_TEST}{NAMES[LIVES]}") is not None
+    assert book.get(SPENT) is not None
 
 
 @pytest.mark.parametrize(
@@ -570,8 +573,10 @@ def test_f1_with_no_progress_value_it_cant_judge_and_plays_only_the_cheats_test(
     assert game.played == alone.played  # nothing played beyond the cheat's test
     assert len(game.write_log) == len(alone.write_log)  # nothing written beyond it either
     # Updated on purpose by T-736: only the lives cheat's test is recorded (old: nothing).
-    assert len(book) == findings + 1
+    # Updated on purpose by T-743: and what its play without the cheat spent (old: findings + 1).
+    assert len(book) == findings + 2
     assert book.get(f"{LIVES_TEST}{NAMES[LIVES]}") is not None
+    assert book.get(SPENT) is not None
 
 
 def test_f1_with_a_progress_value_it_plays_as_before() -> None:
@@ -608,8 +613,12 @@ def test_t731_with_no_progress_value_and_screens_it_plays_and_finds_the_level_co
         "drops back to its start (0 times): it looks like progress"
     )
     # Updated on purpose by T-736: the lives cheat's test is recorded too (old: nothing else).
+    # Updated on purpose by T-743: and what its play without the cheat spent (old: only the
+    # found and tested subjects were left aside).
     tested = f"{LIVES_TEST}{NAMES[LIVES]}"
-    assert {f.subject: f for f in book if f.subject not in (found.subject, tested)} == findings
+    assert book.get(SPENT) is not None
+    left = (found.subject, tested, SPENT)
+    assert {f.subject: f for f in book if f.subject not in left} == findings
 
 
 def ruled_out() -> Finding:
@@ -652,7 +661,12 @@ def test_t731_ac6_a_progress_finding_shown_wrong_is_never_replaced() -> None:
     reach = reach_further(game, CheatEngine(game), book, frames=600, chunk=100, inputs=PLAY)
     assert book.get(held.subject) == held
     # Updated on purpose by T-736: only the lives cheat's test is recorded (old: nothing).
-    assert [f for f in book if not f.subject.startswith(LIVES_TEST)] == findings
+    # Updated on purpose by T-743: and what its play without the cheat spent (old: only the
+    # lives test's findings were left aside).
+    assert book.get(SPENT) is not None
+    assert [f for f in book if not f.subject.startswith(LIVES_TEST) and f.subject != SPENT] == (
+        findings
+    )
     assert reach.recorded == ()
     assert reach.outcome is ReachOutcome.NO_LEVEL_END
     assert reach.frames == 600

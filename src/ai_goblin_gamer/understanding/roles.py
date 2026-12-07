@@ -33,6 +33,7 @@ from ai_goblin_gamer.understanding.positions import PositionReading, find_positi
 GAME_OVER = "the game starting over"
 LIVES_TEST = "lives test: "  # the infinite-lives cheat's test on a value (T-736)
 LIVES_FAILED = "failed"  # the result a lives test records when holding it ended the game
+SPENT = "spent while health ran out"  # what the lives test's play without the cheat spent (T-743)
 
 
 class Role(Enum):
@@ -369,24 +370,89 @@ def _health_links(notebook: Notebook) -> list[_Link]:
     ]
 
 
-def lives_candidates(notebook: Notebook) -> tuple[str, ...]:
-    """Each value that goes down when the named health runs out, in the order its relationship
-    is met (the order ``name_values`` meets them in), once each; none when health isn't
-    named (T-736)."""
+def spent_values(notebook: Notebook) -> tuple[str, ...]:
+    """The values of the lab's own "spent while health ran out" finding (T-743), in its
+    order, each once; only those the notebook knows as values (it records one for each byte
+    that wasn't), so that each can be named."""
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
-    return tuple(dict.fromkeys(link.target for link in _health_links(notebook)))
+    finding = notebook.get(SPENT)
+    if finding is None or finding.imported:
+        return ()
+    details = first_details(finding)
+    listed = None if details is None else details.get("spent")
+    if not isinstance(listed, tuple):
+        return ()
+    places = value_places(notebook)
+    names = (
+        str(entry[0])
+        for entry in listed
+        if isinstance(entry, tuple) and entry and isinstance(entry[0], str)
+    )
+    return tuple(dict.fromkeys(name for name in names if name in places))
+
+
+def lives_candidates(notebook: Notebook) -> tuple[str, ...]:
+    """Each value that goes down when the named health runs out, in the order its relationship
+    is met (the order ``name_values`` meets them in), then each value the lives test's play
+    without the cheat spent while health ran out (``spent_values``, T-743), once each; no
+    relationship's value when health isn't named (T-736)."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    linked = [link.target for link in _health_links(notebook)]
+    return tuple(dict.fromkeys([*linked, *spent_values(notebook)]))
 
 
 def name_lives(notebook: Notebook, value: str) -> Finding:
-    """The role finding naming ``value`` lives from its own relationship: it goes down when
-    the named health runs out (T-736). Nothing is recorded here."""
+    """The role finding naming ``value`` lives: from its own relationship, it goes down when
+    the named health runs out (T-736); else from the "spent while health ran out" finding,
+    it went down while health was held where it runs out until the game ended (T-743, at
+    medium confidence). The relationship comes first when both fit. Nothing is recorded
+    here."""
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
     for link in _health_links(notebook):
         if link.target == value:
             return _role_finding(Role.LIVES, value, [link], value_places(notebook)[value])
-    raise InvalidValueError(f"{value!r} doesn't go down when the named health runs out")
+    spent = notebook.get(SPENT)
+    if spent is not None and value in spent_values(notebook):
+        return _spent_role(value, spent, value_places(notebook)[value])
+    raise InvalidValueError(
+        f"{value!r} doesn't go down when the named health runs out, and wasn't spent while "
+        "it ran out"
+    )
+
+
+def _spent_role(value: str, spent: Finding, place: Mapping[str, Any]) -> Finding:
+    """Lives named from the "spent while health ran out" finding, its evidence that finding's
+    (T-743)."""
+    evidence = tuple(
+        Evidence(
+            e.kind,
+            e.summary,
+            frames=e.frames,
+            trials=e.trials,
+            state=e.state,
+            supports=e.supports,
+            with_cheats=e.with_cheats,
+            details={
+                **e.details,
+                "role": Role.LIVES.value,
+                "named": value,
+                "via": spent.subject,
+                "region": place.get("region"),
+                "address": place.get("address"),
+                "size": place.get("size", 1),
+                "order": place.get("order"),
+            },
+        )
+        for e in spent.evidence
+    )
+    claim = (
+        f"{value} is {Role.LIVES.value}: it went down while health was held at the value it "
+        "runs out at, until the game ended"
+    )
+    return Finding(Role.LIVES.subject, claim, Confidence.MEDIUM, evidence)
 
 
 def _position(notebook: Notebook, places: Mapping[str, Mapping[str, Any]]) -> Finding | None:

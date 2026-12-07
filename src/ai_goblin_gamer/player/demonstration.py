@@ -26,7 +26,7 @@ from ai_goblin_gamer.cheats import (
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.views import find_views
 from ai_goblin_gamer.player.exploring import explore_inputs
-from ai_goblin_gamer.player.learning import Practice, practise
+from ai_goblin_gamer.player.learning import Practice, practice_claim, practise
 from ai_goblin_gamer.player.network import Network
 from ai_goblin_gamer.player.player import AttemptSettings, attempt
 from ai_goblin_gamer.player.reaching import (
@@ -573,13 +573,16 @@ def _reach(state: _Run) -> bool:
 
 
 def practised_line(practice: Practice) -> str:
-    """Step 3's line on the network's practice without cheats (T-734)."""
+    """Step 3's line on the network's practice without cheats (T-734): its game part and its
+    attempt score, as the practice finding says them (T-743)."""
     count = len(practice.attempts)
-    first, last = practice.first_average or 0.0, practice.last_average or 0.0
-    return (
-        f"practised {count} attempt{'s' * (count != 1)}: attempt score from {first:.2f} "
-        f"to {last:.2f}"
+    game = (
+        practice.game_first_average or 0.0,
+        practice.game_last_average or 0.0,
+        practice.game_best or 0.0,
     )
+    score = (practice.first_average or 0.0, practice.last_average or 0.0)
+    return f"practised {count} attempt{'s' * (count != 1)}: " + practice_claim(count, game, score)
 
 
 def _found_line(book: Notebook, subject: str) -> str:

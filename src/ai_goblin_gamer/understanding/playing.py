@@ -197,7 +197,7 @@ def _most_moves(one: npt.NDArray[np.int16], other: npt.NDArray[np.int16]) -> int
     steps = (gaps - before + 128) % 256 - 128
     grew = (steps > 0).sum(axis=0)
     shrank = (steps < 0).sum(axis=0)
-    return int(max(grew.max(initial=0), shrank.max(initial=0)))
+    return int(max(grew.max(), shrank.max())) if grew.size else 0
 
 
 def control(

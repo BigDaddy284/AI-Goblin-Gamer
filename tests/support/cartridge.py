@@ -28,6 +28,17 @@ NO_PACKAGE = "the headless emulator package is not installed"
 HAS_PACKAGE = importlib.util.find_spec("cynes") is not None
 needs_headless = pytest.mark.skipif(not HAS_PACKAGE, reason=NO_PACKAGE)
 
+# The stable-retro tests (T-747b) run wherever stable-retro is installed, which is Linux only;
+# elsewhere they are skipped with this reason (genuinely inapplicable on Windows: recorded in
+# the tracker).
+NO_RETRO = "stable-retro is not installed (Linux only)"
+HAS_RETRO = importlib.util.find_spec("stable_retro") is not None
+needs_retro = pytest.mark.skipif(not HAS_RETRO, reason=NO_RETRO)
+
+# A board (mapper) of the same cartridge whose emulators map no cartridge RAM at 0x6000 (UxROM;
+# with one 16 KiB bank the program is seen at 0x8000 and at 0xC000 as on mapper 0).
+NO_CARTRIDGE_RAM_BOARD = 2
+
 # The RAM addresses the program uses (the tests' own, nothing of any game).
 POSITION = 0x10
 FRAMES = 0x11
@@ -127,10 +138,16 @@ def cartridge_bytes() -> bytes:
     return header + bytes(prg) + bytes(CHR_SIZE)
 
 
-def write_cartridge(folder: Path, name: str = "cartridge.nes", *, jammed: bool = False) -> Path:
-    """Write the cartridge (or the jammed one) into ``folder`` and give its path."""
+def write_cartridge(
+    folder: Path, name: str = "cartridge.nes", *, jammed: bool = False, board: int = 0
+) -> Path:
+    """Write the cartridge (or the jammed one) into ``folder`` and give its path; ``board``
+    is the mapper number its header names (0 unless said)."""
     path = Path(folder) / name
-    path.write_bytes(jammed_bytes() if jammed else cartridge_bytes())
+    whole = bytearray(jammed_bytes() if jammed else cartridge_bytes())
+    whole[6] = (whole[6] & 0x0F) | ((board & 0x0F) << 4)  # the mapper's low four bits
+    whole[7] = (whole[7] & 0x0F) | (board & 0xF0)  # and its high four
+    path.write_bytes(bytes(whole))
     return path
 
 

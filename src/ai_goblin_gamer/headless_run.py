@@ -1,17 +1,19 @@
-"""The seven steps on a game played here, without a window (T-747).
+"""The seven steps on a game played here, without a window (T-747, T-747b).
 
     python -m ai_goblin_gamer.headless_run --rom PATH --store FOLDER [--log FILE]
-        [--practise-frames N]
+        [--practise-frames N] [--emulator auto|cynes|retro]
 
-Connects a ``HeadlessAdapter`` (the test emulator on our side, A-033) to the game file at
-PATH, runs the same seven steps the window runs (``player.demonstration.demonstrate``), keeps
+Connects a test emulator on our side (A-033) to the game file at PATH: ``RetroAdapter``
+(stable-retro, Linux only) or ``HeadlessAdapter`` (cynes); ``auto``, the default, takes
+stable-retro when it is installed and cynes otherwise, and the log's first line names the one
+used. It runs the same seven steps the window runs (``player.demonstration.demonstrate``), keeps
 what is learned in FOLDER as the app keeps it (the game's notebook file, its network, its
 cheats and counted runs; what was kept before is picked up), logs as the app does (to FILE, or
 to the console) and prints each step's outcome. The exit code is 0 when the run finished
 without an error, whatever the steps' outcomes; otherwise it is not 0 and one line says why.
 
 For the threads that build and check the lab: the Windows app doesn't carry it. It sits beside
-``cli.py``, outside the lab's layers; no lab module imports the headless adapter.
+``cli.py``, outside the lab's layers; no lab module imports either test emulator's adapter.
 """
 
 from __future__ import annotations
@@ -43,6 +45,14 @@ from ai_goblin_gamer.understanding import Finding, Notebook
 PROG = "ai_goblin_gamer.headless_run"
 LOG = logging.getLogger("ai_goblin_gamer.headless_run")
 
+# The test emulators: the name on the command line, the name the log gives it, and the name
+# its errors give it. ``auto`` takes the first one installed.
+EMULATORS: dict[str, tuple[str, str]] = {
+    "retro": ("stable-retro", "retro"),
+    "cynes": ("cynes", "headless"),
+}
+AUTO = "auto"
+
 PROGRESS_S = 60.0  # the log says where the run is each time this much of it has gone by
 BATCH = 200  # findings logged and kept at most at once
 BATCH_S = 0.25  # seconds after the last batch that the findings waiting are logged and kept
@@ -65,6 +75,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--log", type=Path, default=None, help="write the log to FILE (default: the console)"
+    )
+    parser.add_argument(
+        "--emulator",
+        choices=(AUTO, *EMULATORS),
+        default=AUTO,
+        help=(
+            "the test emulator: retro (stable-retro, Linux only), cynes, or auto (the "
+            "default): stable-retro when it is installed, otherwise cynes"
+        ),
     )
     parser.add_argument(
         "--practise-frames",
@@ -185,20 +204,42 @@ class _StoppedError(Exception):
     """The run can't go on: one line says why."""
 
 
-def _open(rom: Path, store_folder: Path) -> tuple[EmulatorAdapter, GameStore]:
-    """The connected headless emulator and the game's store; ``_StoppedError`` if either can't be
-    had."""
+def choose(emulator: str) -> str:
+    """The test emulator to use for ``emulator`` (a name of ``EMULATORS`` or ``auto``):
+    ``auto`` is stable-retro when it is installed, otherwise cynes."""
+    if emulator != AUTO:
+        return emulator
+    from ai_goblin_gamer.adapters import retro  # noqa: PLC0415
+
+    return "retro" if retro.available() else "cynes"
+
+
+def _adapter(emulator: str, rom: Path) -> EmulatorAdapter:
+    """A new adapter of the test emulator ``emulator`` for the game file ``rom``."""
+    if emulator == "retro":
+        from ai_goblin_gamer.adapters.retro import RetroAdapter  # noqa: PLC0415
+
+        return RetroAdapter(rom)
     from ai_goblin_gamer.adapters.headless import HeadlessAdapter  # noqa: PLC0415
 
+    return HeadlessAdapter(rom)
+
+
+def _open(
+    rom: Path, store_folder: Path, emulator: str = "cynes"
+) -> tuple[EmulatorAdapter, GameStore]:
+    """The connected test emulator and the game's store; ``_StoppedError`` if either can't be
+    had."""
     try:
-        adapter = HeadlessAdapter(rom)
+        adapter = _adapter(emulator, rom)
     except GoblinError as exc:
         raise _StoppedError(str(exc)) from exc
     try:
         adapter.connect()
         game = adapter.game_id()
     except GoblinError as exc:
-        raise _StoppedError(f"the headless emulator can't run {rom}: {exc}") from exc
+        called = EMULATORS[emulator][1]
+        raise _StoppedError(f"the {called} emulator can't run {rom}: {exc}") from exc
     try:
         return adapter, GameStore(store_folder, game)
     except GoblinError as exc:
@@ -277,22 +318,34 @@ def _demonstrate(
 
 
 def run(
-    rom: Path, store_folder: Path, *, practise_frames: int | None = None, log_file: bool = False
+    rom: Path,
+    store_folder: Path,
+    *,
+    practise_frames: int | None = None,
+    log_file: bool = False,
+    emulator: str = AUTO,
 ) -> int:
-    """Run the seven steps on ``rom``, keeping what is learned in ``store_folder``: 0 when the
-    run finished without an error, whatever the steps' outcomes. With ``log_file`` the log
-    goes to a file, and the line that ends a failed run goes there too."""
+    """Run the seven steps on ``rom`` with the test emulator ``emulator`` (see ``choose``),
+    keeping what is learned in ``store_folder``: 0 when the run finished without an error,
+    whatever the steps' outcomes. With ``log_file`` the log goes to a file, and the line that
+    ends a failed run goes there too."""
+    chosen = choose(emulator)
     try:
         settings = (
             DemoSettings()
             if practise_frames is None
             else DemoSettings(practise_frames=practise_frames)
         )
-        adapter, store = _open(rom, store_folder)
+        adapter, store = _open(rom, store_folder, chosen)
     except (GoblinError, _StoppedError) as exc:
         return _fail(str(exc), log_file=log_file)
+    LOG.info("The test emulator: %s", EMULATORS[chosen][0])  # the log's first line
     game = adapter.game_id()
-    print(f"{PROG} {__version__}: the seven steps on {game.system} game {game.digest}", flush=True)
+    print(
+        f"{PROG} {__version__}: the seven steps on {game.system} game {game.digest}, "
+        f"with {EMULATORS[chosen][0]}",
+        flush=True,
+    )
     try:
         result = _demonstrate(adapter, store, settings)
     except _StoppedError as exc:
@@ -330,6 +383,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.store,
             practise_frames=args.practise_frames,
             log_file=args.log is not None,
+            emulator=args.emulator,
         )
     finally:
         if args.log is not None:

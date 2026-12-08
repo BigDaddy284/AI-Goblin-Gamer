@@ -26,10 +26,12 @@ dev = [
     "mypy>=1.10",
     "lupa>=2.0",
 ]
-# The test emulator on our side (T-747): a headless NES for the threads' tests and runs. The
-# Windows app doesn't carry it; nothing but ``adapters/headless.py`` imports it.
+# The test emulators on our side (T-747, T-747b): headless NES emulators for the threads' tests
+# and runs. The Windows app doesn't carry them; nothing but ``adapters/headless.py`` imports
+# cynes and nothing but ``adapters/retro.py`` imports stable-retro, which exists for Linux only.
 headless = [
     "cynes>=0.1.2",
+    "stable-retro>=1.0.2; sys_platform == 'linux'",
 ]
 
 [project.scripts]

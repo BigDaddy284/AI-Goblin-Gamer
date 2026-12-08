@@ -30,7 +30,10 @@ def test_the_seven_steps_on_our_cartridge_to_the_end(
     rom = write_cartridge(tmp_path)
     store, log = tmp_path / "store", tmp_path / "run.log"
     code = headless_run.main(
-        ["--rom", str(rom), "--store", str(store), "--log", str(log), "--practise-frames", "1"]
+        [
+            *("--rom", str(rom), "--store", str(store), "--log", str(log)),
+            *("--practise-frames", "1", "--emulator", "cynes"),
+        ]
     )
     out = capsys.readouterr()
     assert code == 0
@@ -70,7 +73,9 @@ def test_the_package_missing_exits_with_one_line(
 ) -> None:
     monkeypatch.setitem(sys.modules, "cynes", None)  # import cynes now fails, as if missing
     rom = write_cartridge(tmp_path)
-    code = headless_run.main(["--rom", str(rom), "--store", str(tmp_path / "store")])
+    code = headless_run.main(
+        ["--rom", str(rom), "--store", str(tmp_path / "store"), "--emulator", "cynes"]
+    )
     out = capsys.readouterr()
     assert code != 0
     assert _one_line(out.err) == f"{headless_run.PROG}: {MISSING}"
@@ -84,7 +89,9 @@ def test_a_game_the_emulator_cant_load_exits_with_one_line(
     other = tmp_path / "not-a-game.nes"
     other.write_bytes(b"no cartridge")
     log = tmp_path / "run.log"
-    code = headless_run.main(["--rom", str(other), "--store", str(tmp_path), "--log", str(log)])
+    code = headless_run.main(
+        ["--rom", str(other), "--store", str(tmp_path), "--log", str(log), "--emulator", "cynes"]
+    )
     out = capsys.readouterr()
     assert code != 0
     line = _one_line(out.err)
@@ -102,7 +109,10 @@ def test_an_error_in_the_run_exits_non_zero_with_one_line(
     monkeypatch.setattr(headless_run, "demonstrate", broken)
     rom, log = write_cartridge(tmp_path), tmp_path / "run.log"
     code = headless_run.main(
-        ["--rom", str(rom), "--store", str(tmp_path / "store"), "--log", str(log)]
+        [
+            *("--rom", str(rom), "--store", str(tmp_path / "store"), "--log", str(log)),
+            *("--emulator", "cynes"),
+        ]
     )
     out = capsys.readouterr()
     assert code != 0

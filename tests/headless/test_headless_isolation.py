@@ -25,7 +25,13 @@ LAB_PARTS = (
     "storage",
 )
 HEADLESS = "ai_goblin_gamer.adapters.headless"
+RETRO = "ai_goblin_gamer.adapters.retro"  # the second test emulator (T-747b)
+TEST_EMULATORS = (HEADLESS, RETRO)
+# What each imports (the distribution ``stable-retro`` installs the module ``stable_retro``).
+PACKAGES = ("cynes", "stable_retro")
+PACKAGE_NAMES = ("cynes", "stable_retro", "stable-retro")
 BLOCK = "import sys; sys.modules['cynes'] = None\n"  # the package as if not installed
+BLOCK_RETRO = "import sys; sys.modules['stable_retro'] = None\n"
 
 
 def _python(code: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -82,6 +88,56 @@ def test_the_headless_tests_skip_with_the_stated_reason() -> None:
     assert cartridge.needs_headless.kwargs["reason"] == cartridge.NO_PACKAGE
 
 
+# --- T-747b, AC 5 and 6: stable-retro, on Linux only ---------------------------------------------
+
+
+def test_without_stable_retro_the_adapter_says_how_to_install_it(tmp_path: Path) -> None:
+    rom = cartridge.write_cartridge(tmp_path)
+    done = _python(
+        BLOCK_RETRO
+        + f"from {RETRO} import RetroAdapter, available\n"
+        + "from ai_goblin_gamer.core import AdapterError\n"
+        + "print(available())\n"
+        + "try:\n    RetroAdapter(sys.argv[1])\n"
+        + "except AdapterError as exc:\n    print(exc)\n",
+        str(rom),
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [
+        "False",
+        "the emulator package stable-retro is not installed (it exists for Linux only); "
+        "install it with: pip install -e .[dev,headless] (Linux only)",
+    ]
+
+
+def test_the_app_never_loads_stable_retro() -> None:
+    done = _python(
+        "import sys\n"
+        "import ai_goblin_gamer, ai_goblin_gamer.cli, ai_goblin_gamer.ui.app\n"
+        "import ai_goblin_gamer.player.demonstration, ai_goblin_gamer.ui.main_window\n"
+        f"import {RETRO}, ai_goblin_gamer.headless_run\n"  # these alone don't load it either
+        f"{RETRO}.available()\n"
+        "print(sorted(m for m in sys.modules if m.split('.')[0] in ('stable_retro', 'retro')))\n"
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
+def test_the_stable_retro_tests_skip_with_the_stated_reason() -> None:
+    assert cartridge.NO_RETRO == "stable-retro is not installed (Linux only)"
+    assert cartridge.needs_retro.kwargs["reason"] == cartridge.NO_RETRO
+
+
+def test_stable_retro_is_in_the_extra_for_linux_only_and_not_in_the_app() -> None:
+    import tomllib  # noqa: PLC0415
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    headless = project["optional-dependencies"]["headless"]
+    assert "stable-retro>=1.0.2; sys_platform == 'linux'" in headless
+    assert "cynes>=0.1.2" in headless  # cynes stays, on every platform
+    assert not [d for d in project["dependencies"] if "retro" in d or "cynes" in d]
+
+
 # --- AC 7: no lab module imports the headless adapter -------------------------------------------
 
 
@@ -97,22 +153,26 @@ def _imports(path: Path) -> list[str]:
 
 
 def _bad(name: str) -> bool:
-    return name in (HEADLESS, "cynes") or name.startswith((HEADLESS + ".", "cynes."))
+    forbidden = (*TEST_EMULATORS, *PACKAGES, "retro")
+    return name in forbidden or name.startswith(tuple(f"{f}." for f in forbidden))
 
 
 def _offences(paths: list[Path]) -> list[str]:
     offences: list[str] = []
     for path in paths:
         offences.extend(f"{path}: {name}" for name in _imports(path) if _bad(name))
-        if "cynes" in path.read_text(encoding="utf-8"):
-            offences.append(f"{path}: names the package")
+        text = path.read_text(encoding="utf-8")
+        offences.extend(f"{path}: names {name}" for name in PACKAGE_NAMES if name in text)
     return offences
 
 
 def test_no_lab_module_imports_the_headless_adapter() -> None:
     lab = [p for part in LAB_PARTS for p in sorted((SOURCE / part).rglob("*.py"))]
     assert len(lab) > 50
-    others = [p for p in sorted((SOURCE / "adapters").rglob("*.py")) if p.name != "headless.py"]
+    test_emulators = ("headless.py", "retro.py")
+    others = [
+        p for p in sorted((SOURCE / "adapters").rglob("*.py")) if p.name not in test_emulators
+    ]
     others += [SOURCE / "__init__.py", SOURCE / "__main__.py", SOURCE / "cli.py"]
     assert _offences(lab + others) == []
 
@@ -125,6 +185,13 @@ def test_the_check_catches_an_import(tmp_path: Path) -> None:
             f"import {HEADLESS}",
             "def f():\n    import cynes",
             "PACKAGE = 'cynes'",
+            f"from {RETRO} import RetroAdapter",
+            "from ai_goblin_gamer.adapters import retro",
+            f"import {RETRO}",
+            "def f():\n    import stable_retro",
+            "import retro",
+            "PACKAGE = 'stable_retro'",
+            "NAME = 'stable-retro'",
         )
     ):
         path = tmp_path / f"x{number}.py"

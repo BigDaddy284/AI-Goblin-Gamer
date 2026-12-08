@@ -89,7 +89,14 @@ from ai_goblin_gamer.understanding.play_rules import (
     check_rule,
     make_rule,
 )
-from ai_goblin_gamer.understanding.playing import in_play, play_sign, usable_sign
+from ai_goblin_gamer.understanding.playing import (
+    CONTROL_SHARE,
+    Control,
+    control,
+    in_play,
+    play_sign,
+    usable_sign,
+)
 from ai_goblin_gamer.understanding.relationships import (
     MOST_KINDS,
     RelationKind,
@@ -145,6 +152,7 @@ from ai_goblin_gamer.understanding.views import NO_VIEWS, VIEWS, view_claim, vie
 
 __all__ = [
     "BIG_CHANGE",
+    "CONTROL_SHARE",
     "END_OF_GAME",
     "END_OF_LEVEL",
     "ESCAPES",
@@ -177,6 +185,7 @@ __all__ = [
     "Choice",
     "Condition",
     "Confidence",
+    "Control",
     "ControlEffect",
     "EndingLook",
     "EndingOutcome",
@@ -220,6 +229,7 @@ __all__ = [
     "candidate_series",
     "changes_by_region",
     "check_rule",
+    "control",
     "danger_moments",
     "end_of_game_not_seen",
     "end_of_level",

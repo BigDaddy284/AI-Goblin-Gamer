@@ -12,19 +12,34 @@ left out (A-030), so it may name bytes of an area the connected emulator no long
 Only its bytes in the areas still offered are read (``usable_sign``, T-739); a view's bytes are
 copies of the area it shows, whose own bytes are in the sign already when they moved. Nothing is
 translated or guessed: with no byte left, whether the game is in play can't be judged.
+
+``in_play`` says whether at least one byte of the sign answers. ``control`` (T-748b) says how
+many do: in steady play nearly all of the sign answers, while a screen that waits for a choice
+may keep a few of its bytes answering for good, and a jump or a hit leaves few or none answering
+for a moment. The game is in control when at least four fifths of the sign answer
+(``CONTROL_SHARE``), each byte judged by ``in_play``'s rule, each button held once.
 """
 
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
 from ai_goblin_gamer.understanding.findings import Finding
 from ai_goblin_gamer.understanding.notebook import Notebook
-from ai_goblin_gamer.understanding.starting import PLAY_START, Opposed, PlayStart, _step
+from ai_goblin_gamer.understanding.starting import (
+    PLAY_START,
+    Opposed,
+    PlayStart,
+    _read_places,
+    _spans,
+    _step,
+)
 
 PLAY_FRAMES = 20  # frames each button is held for, as in the control experiments
+CONTROL_SHARE = (4, 5)  # in control when at least this share of the sign answers (T-748b)
 
 
 def play_sign(notebook: Notebook) -> Opposed:
@@ -121,3 +136,112 @@ def in_play(
     adapter.set_buttons(())
     adapter.release_state(back)
     return found
+
+
+def _count(value: object, name: str, least: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < least:
+        raise InvalidValueError(f"{name} must be a whole number of at least {least}, got {value!r}")
+    return value
+
+
+@dataclass(frozen=True)
+class Control:
+    """How much of the sign of play answers at a moment (T-748b): ``answering`` of its ``of``
+    places. ``held`` when at least ``CONTROL_SHARE`` of them do."""
+
+    answering: int
+    of: int
+
+    def __post_init__(self) -> None:
+        _count(self.of, "of", 1)
+        _count(self.answering, "answering", 0)
+        if self.answering > self.of:
+            raise InvalidValueError(
+                f"answering ({self.answering}) can't be more than the sign's {self.of} places"
+            )
+
+    @property
+    def held(self) -> bool:
+        """Whether the game is in control: at least four fifths of the sign answer."""
+        part, whole = CONTROL_SHARE
+        return self.answering * whole >= self.of * part
+
+
+def _hold_reads(
+    adapter: EmulatorAdapter, button: str, frames: int, places: list[tuple[str, int]]
+) -> dict[tuple[str, int], list[int]]:
+    """Hold ``button`` for ``frames`` frames from where the game is, reading every one of
+    ``places`` after each frame (one read per span of a region, as ``moving`` does since
+    T-741): each place's reads, in order. The game is left where the hold ended."""
+    by_region: dict[str, list[int]] = {}
+    for region, address in places:
+        by_region.setdefault(region, []).append(address)
+    reads = [
+        (region, first, size)
+        for region in sorted(by_region)
+        for first, size in _spans(by_region[region])
+    ]
+    where = {
+        (region, address): (i, address - first)
+        for i, (region, first, size) in enumerate(reads)
+        for address in range(first, first + size)
+    }
+    at = [where[place] for place in places]
+    seen: list[list[int]] = [[] for _ in places]
+    adapter.set_buttons((Button(button),))
+    for _ in range(frames):
+        adapter.advance_frames(1)
+        for i, byte in enumerate(_read_places(adapter, reads, at)):
+            seen[i].append(byte)
+    return {place: seen[i] for i, place in enumerate(places)}
+
+
+def control(
+    adapter: EmulatorAdapter, opposed: Opposed, *, frames: int = PLAY_FRAMES
+) -> Control | None:
+    """How much of the sign of play answers at the current moment (T-748b).
+
+    The usable places as ``in_play`` takes them (``usable_sign``); None when none is left.
+    From the current moment each different button of those places is held once for ``frames``
+    frames, every place it raises or lowers read after each frame, the game put back after each
+    hold. A place (region, address, raising button, lowering button) answers by ``in_play``'s
+    rule: at some frame its read under its raising button's hold is above its read under its
+    lowering button's hold at that frame (a signed step modulo 256). The game is left at the
+    moment it was called at, no button held, the save state let go; on an error it is put back
+    the same way and the error raised. Nothing is written.
+    """
+    _count(frames, "frames", 1)
+    places = usable_sign(adapter, opposed)
+    if not places:
+        return None
+    buttons: list[str] = []
+    for _, _, raising, lowering in places:
+        for name in (raising, lowering):
+            if name not in buttons:
+                buttons.append(name)
+    back = adapter.save_state()
+    try:
+        reads: dict[str, dict[tuple[str, int], list[int]]] = {}
+        for name in buttons:
+            watched = sorted({(r, a) for r, a, u, d in places if name in (u, d)})
+            reads[name] = _hold_reads(adapter, name, frames, watched)
+            adapter.load_state(back)
+        answering = sum(
+            1
+            for region, address, raising, lowering in places
+            if any(
+                _step(lowered, raised) > 0
+                for raised, lowered in zip(
+                    reads[raising][region, address], reads[lowering][region, address], strict=True
+                )
+            )
+        )
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons(())
+            adapter.load_state(back)
+            adapter.release_state(back)
+        raise
+    adapter.set_buttons(())
+    adapter.release_state(back)
+    return Control(answering, len(places))

@@ -18,6 +18,7 @@ from ai_goblin_gamer.core import (
 from ai_goblin_gamer.player.learning import (
     EPISODE_FRAMES,
     LIVES_PENALTY,
+    LOST_CHECKS,
     PLAY_CHECK,
     GameEnvironment,
     practise,
@@ -151,16 +152,23 @@ def stepped(env: GameEnvironment, action: int) -> list[tuple[int, float, bool]]:
             return steps
 
 
-def test_ac5_the_attempt_ends_at_the_first_check_after_the_game_ends_with_the_penalty() -> None:
+def test_ac5_the_attempt_ends_at_the_fourth_check_after_the_game_ends_with_the_penalty() -> None:
+    """Updated on purpose by T-748b: the game counts as ended only when control stays away at
+    ``LOST_CHECKS`` (4) checks in a row. The old name was ``..._ends_at_the_first_check_...``
+    and the old lines: "the checks are at 300, 600, 900 (in play) and 1200 (not)",
+    ``assert len(steps) == 1200 // env.action_frames`` and
+    ``assert steps[-1] == (1200, LIVES_PENALTY, True)``."""
     game = Ender()
     game.connect()
     env = GameEnvironment(game, notebook(), start=game.save_state())
     assert env.sign == SIGN
     assert PLAY_CHECK == 300
+    assert LOST_CHECKS == 4
     steps = stepped(env, 0)  # nothing held: the attempt can end only by the check
-    # The game ends at frame 1000; the checks are at 300, 600, 900 (in play) and 1200 (not).
-    assert len(steps) == 1200 // env.action_frames
-    assert steps[-1] == (1200, LIVES_PENALTY, True)
+    # The game ends at frame 1000; the checks are at 300, 600, 900 (in play) and 1200, 1500,
+    # 1800 and 2100 (not): it ends at the fourth of those.
+    assert len(steps) == 2100 // env.action_frames
+    assert steps[-1] == (2100, LIVES_PENALTY, True)
     assert all(reward == 0.0 and not done for _, reward, done in steps[:-1])
     assert env.attempts == [LIVES_PENALTY]
     assert env.ended_games == 1
@@ -198,9 +206,12 @@ def test_ac5_practice_learns_on_attempts_that_end_with_the_game(seed: int) -> No
     game = Ender()
     game.connect()
     start = game.save_state()
-    practice = practise(game, CheatEngine(game), notebook(), start=start, frames=6000, seed=seed)
-    # Every attempt that reached the end of the game ended there, at 1200 frames, with the
-    # penalty: 6000 frames are five whole attempts.
-    assert len(practice.attempts) == 5
+    # Updated on purpose by T-748b (the game is lost at the fourth check without control, at
+    # 2100 frames). The old lines: ``frames=6000``, "ended there, at 1200 frames, with the
+    # penalty: 6000 frames are five whole attempts" and ``assert len(practice.attempts) == 5``.
+    practice = practise(game, CheatEngine(game), notebook(), start=start, frames=6300, seed=seed)
+    # Every attempt that reached the end of the game ended there, at 2100 frames, with the
+    # penalty: 6300 frames are three whole attempts.
+    assert len(practice.attempts) == 3
     assert all(score <= LIVES_PENALTY + 1.0 for score in practice.attempts)
     assert len(game.write_log) == 0

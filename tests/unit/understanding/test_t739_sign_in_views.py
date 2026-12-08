@@ -333,8 +333,11 @@ def test_ac3_practice_with_a_sign_in_both_areas_checks_ram_and_sees_the_end() ->
     env = GameEnvironment(game, notebook(BOTH), start=game.save_state())
     assert env.sign == IN_RAM
     steps = attempt(env)
-    # The checks are at 300, 600, 900 (in play) and 1200 (over): the attempt ends there.
-    assert len(steps) * env.action_frames == 1200
+    # Updated on purpose by T-748b (lost at the fourth check in a row without control). The
+    # old lines: "The checks are at 300, 600, 900 (in play) and 1200 (over): the attempt ends
+    # there." and ``assert len(steps) * env.action_frames == 1200``.
+    # The checks are at 300, 600, 900 (in play) and 1200 to 2100 (over): it ends at the fourth.
+    assert len(steps) * env.action_frames == 2100
     assert steps[-1] == (LIVES_PENALTY, True)
     assert env.ended_games == 1
     assert game.bus_reads() == []

@@ -42,13 +42,14 @@ from ai_goblin_gamer.understanding import (
     GAME_SCORE,
     STOP_BUTTONS,
     Confidence,
+    Control,
     Evidence,
     EvidenceKind,
     Finding,
     Notebook,
     Role,
 )
-from ai_goblin_gamer.understanding import in_play as understanding_in_play
+from ai_goblin_gamer.understanding import control as understanding_control
 
 PUPPET = GameId("TEST", "crc32", "00007341")
 LIVES, HEALTH, PROGRESS, SCORE, MOVED = 0, 1, 2, 3, 5
@@ -290,15 +291,25 @@ def test_t743_the_game_part_is_each_attempts_rewards_without_the_new_place_bonus
     assert rewards == [1.0, 1.0, -1.0, 0.01, 0.0, 0.0, -5.0]
     assert env.attempts == [pytest.approx(-3.99)]
     assert env.game_attempts == [pytest.approx(-4.0)]
-    # A second attempt: one new place (+0.01) and the game ends at its in-play check (-5).
+    # A second attempt: one new place (+0.01) and the game ends at its fourth in-play check
+    # without control (-5).
+    # Updated on purpose by T-748b (the game is lost only when control stays away at four
+    # checks in a row). The old lines were:
+    #     monkeypatch.setattr(learning_module, "in_play", lambda *_: False)
+    #     env.reset()
+    #     _, first, _ = env.step(2)  # RAM 0x0005 goes to 2: seen before, nothing
+    #     _, second, done = env.step(2)  # to 4, new; the check finds the game ended
+    #     assert (first, second, done) == (0.0, 0.01 + LIVES_PENALTY, True)
     game.script = {}
     monkeypatch.setattr(learning_module, "PLAY_CHECK", 4)
     env.sign = (("RAM", MOVED, "Right", "Left"),)
-    monkeypatch.setattr(learning_module, "in_play", lambda *_: False)
+    monkeypatch.setattr(learning_module, "control", lambda *_: Control(0, 1))
     env.reset()
     _, first, _ = env.step(2)  # RAM 0x0005 goes to 2: seen before, nothing
-    _, second, done = env.step(2)  # to 4, new; the check finds the game ended
-    assert (first, second, done) == (0.0, 0.01 + LIVES_PENALTY, True)
+    _, second, done = env.step(2)  # to 4, new; the first check without control
+    assert (first, second, done) == (0.0, 0.01, False)
+    rest = [env.step(0)[1:] for _ in range(6)]  # nothing held: nothing new; checks 2 to 4
+    assert rest == [(0.0, False)] * 5 + [(LIVES_PENALTY, True)]
     assert env.attempts == [pytest.approx(-3.99), pytest.approx(-4.99)]
     assert env.game_attempts == [pytest.approx(-4.0), pytest.approx(-5.0)]
     # Every attempt's score is its game part and its bonus for new places, no more.
@@ -388,7 +399,9 @@ def test_d1_with_a_cheat_on_a_fall_of_lives_doesnt_end_the_attempt_but_its_lengt
     monkeypatch.setattr(learning_module, "PLAY_CHECK", 2)
     env.sign = (("RAM", MOVED, "Right", "Left"),)
     checked: list[bool] = []
-    monkeypatch.setattr(learning_module, "in_play", lambda *_: checked.append(engine.any_on))
+    # Updated on purpose by T-748b: practice asks ``control`` where it asked ``in_play``; the
+    # old line spied on "in_play" the same way.
+    monkeypatch.setattr(learning_module, "control", lambda *_: checked.append(engine.any_on))
     env.reset()
     env.step(0)
     env.step(0)
@@ -508,13 +521,15 @@ def test_t736_no_save_state_is_taken_or_loaded_with_the_cheat_on(
 
         monkeypatch.setattr(game, name, spied)
     checks: list[bool] = []
-    real_in_play = understanding_in_play
+    # Updated on purpose by T-748b: practice asks ``control`` where it asked ``in_play``; the
+    # old spy wrapped ``in_play`` (imported as understanding_in_play) the same way.
+    real_control = understanding_control
 
-    def in_play(*args: object, **kwargs: object) -> bool | None:
+    def control(*args: object, **kwargs: object) -> Control | None:
         checks.append(engine.any_on)
-        return real_in_play(*args, **kwargs)  # type: ignore[arg-type]
+        return real_control(*args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(learning_module, "in_play", in_play)
+    monkeypatch.setattr(learning_module, "control", control)
     practice = practise(
         game,
         engine,

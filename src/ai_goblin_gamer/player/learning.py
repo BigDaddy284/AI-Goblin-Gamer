@@ -16,13 +16,18 @@ with the end of the step before:
 
 An attempt starts from ``start`` (a save state: the clean start) and ends when lives go down
 (when no cheat is on) or after ``episode_frames``. When the lab knows the sign of play (the
-"how play starts" finding's opposed bytes), it also asks every ``PLAY_CHECK`` frames whether the
-game is still in play (``in_play``, T-736): when it isn't, the game has ended, and the attempt
-ends with the lives penalty (unless lives already went down at that step). With a cheat
+"how play starts" finding's opposed bytes), it also asks every ``PLAY_CHECK`` frames how much of
+that sign answers (``control``, T-748b; T-736 asked ``in_play``). In control (at least four
+fifths of the sign answer) the count of checks without control goes back to 0; out of it the
+count goes up, and when it reaches ``LOST_CHECKS`` the game has ended, and the attempt ends with
+the lives penalty (unless lives already went down at that step). A jump or a hit in live play
+leaves control away for a check or two; a screen where a few bytes answer for good (a choice
+screen) is not in control. The count starts at 0 with each attempt. With a cheat
 given, it is on from the first action, and between actions too (T-736: switching it around
 every action was slow); it is switched off and verified off at every in-play check, when an
 attempt ends or the game is put back to the start, on an error and at the end, so no save state
-is taken or loaded with it on. Without one nothing is ever written.
+is taken or loaded with it on. Without one nothing is ever written. At the end of practice one log
+line says how many attempts ended because the game was no longer in play.
 """
 
 from __future__ import annotations
@@ -57,7 +62,7 @@ from ai_goblin_gamer.understanding import (
     EvidenceKind,
     Finding,
     Notebook,
-    in_play,
+    control,
     play_sign,
     stop_buttons,
     usable_sign,
@@ -74,6 +79,7 @@ LIVES_PENALTY = -5.0
 NEW_PLACE_REWARD = 0.01
 ACTION_FRAMES = 4
 PLAY_CHECK = 300  # frames between two looks at whether the game is still in play (T-736)
+LOST_CHECKS = 4  # checks in a row without control before the game counts as ended (T-748b)
 EPISODE_FRAMES = 3600
 AVERAGE_OF = 10  # the first and last attempts averaged in what practice says
 SCREEN_EVERY = 4  # a recorded practice keeps the screen every this many frames
@@ -160,6 +166,7 @@ class GameEnvironment:
         self.sign = usable_sign(adapter, play_sign(notebook))
         self.ended_games = 0  # attempts ended because the game was no longer in play
         self._next_check = PLAY_CHECK
+        self._away = 0  # checks in a row without control in the attempt under way (T-748b)
         self.on_attempt: Callable[[int, float], object] | None = None
         self._recorder: Recorder | None = None
         self._values: dict[str, int | None] = {}
@@ -181,6 +188,7 @@ class GameEnvironment:
         self.adapter.set_buttons(())
         self.score, self.game_score, self.frames, self._last = 0.0, 0.0, 0, None
         self._next_check = PLAY_CHECK
+        self._away = 0
         self._started = True
         if self.record:
             self._new_recording()
@@ -279,13 +287,21 @@ class GameEnvironment:
 
     def _game_ended(self) -> bool:
         """At each ``PLAY_CHECK`` frames of the attempt, with a sign of play known: whether the
-        game is no longer in play. The game is put back exactly; nothing is written."""
+        game is no longer in play, that is control was away at ``LOST_CHECKS`` checks in a row
+        (T-748b). The game is put back exactly; nothing is written."""
         if not self.sign or self.frames < self._next_check:
             return False
         self.cheat_off()  # the check plays from a save state: never with the cheat on (T-736)
         while self._next_check <= self.frames:
             self._next_check += PLAY_CHECK
-        if in_play(self.adapter, self.sign) is False:
+        now = control(self.adapter, self.sign)
+        if now is None:
+            return False
+        if now.held:
+            self._away = 0
+            return False
+        self._away += 1
+        if self._away >= LOST_CHECKS:
             self.ended_games += 1
             return True
         return False
@@ -478,6 +494,13 @@ def practise(  # noqa: PLR0913 - practice's parts, each a keyword after the firs
         tell(f"practice: starting a new network ({fresh})")
     ppo = PPO(net, seed=seed)
     updates = _train(adapter, engine, env, ppo, total, stretch, look, cheat)
+    LOG.info(
+        "Practice: %d of %d attempt(s) ended because the game was no longer in play "
+        "(control away at %d checks in a row)",
+        env.ended_games,
+        len(env.attempts),
+        LOST_CHECKS,
+    )
     if store is not None:
         store.save_network(net.to_bytes())
     finding = notebook.record(_finding(env, cheat))

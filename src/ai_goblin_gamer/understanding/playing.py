@@ -176,13 +176,14 @@ def _hold_areas(
 ) -> npt.NDArray[np.int16]:
     """Hold ``button`` for ``frames`` frames from where the game is, reading each of ``areas``
     (name, size) whole after each frame (one read an area): a row of the areas' bytes, one
-    after the other, for each frame. The game is left where the hold ended."""
+    after the other, for each frame. The game is left where the hold ended, the button still
+    held (as ``in_play``'s holds: the next hold sets its own, and ``control`` lets go at the
+    end, so the emulator is asked no more than ``in_play`` asked it)."""
     adapter.set_buttons((Button(button),))
     rows = []
     for _ in range(frames):
         adapter.advance_frames(1)
         rows.append(b"".join(adapter.read_memory(name, 0, size) for name, size in areas))
-    adapter.set_buttons(())
     return np.frombuffer(b"".join(rows), dtype=np.uint8).reshape(frames, -1).astype(np.int16)
 
 

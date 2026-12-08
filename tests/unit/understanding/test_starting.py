@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
 import pytest
 from scroller_game import Scroller
+from way_replay import spy_on_ways
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
@@ -45,6 +47,16 @@ from ai_goblin_gamer.understanding.starting import (
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "0000512a")
+
+
+@pytest.fixture(autouse=True)
+def _every_way_replays(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """T-748a plan change 3: every moment the further search judges is reached by its way."""
+    seen = spy_on_ways(monkeypatch)
+    yield
+    assert seen.wrong == []
+
+
 SCREEN, POS, AIR, NOISE, WAIT, PREVIOUS, CHOICE = range(7)
 BUTTONS = tuple(Button(n) for n in ("Left", "Right", "Jump", "Start", "Select"))
 LEFT, RIGHT, JUMP, START, SELECT = BUTTONS
@@ -518,7 +530,10 @@ def test_the_press_that_leaves_a_screen_is_followed_not_one_that_changes_a_choic
 
 def test_more_screens_than_presses_allowed_and_the_game_is_put_back() -> None:
     adapter = game(*[START] * 7)
-    start = reach_play(adapter)  # six presses at most
+    # Updated on purpose by T-748a (AC 7, plan change 3): the first search's six presses are
+    # checked without looking further (extra=0), as this test meant; was reach_play(adapter).
+    # Looking further now goes on from the sixth press into play (below).
+    start = reach_play(adapter, extra=0)  # six presses at most
     assert start.presses == ()
     assert start.responsive == ()
     assert adapter.ram[SCREEN] == 0
@@ -528,6 +543,13 @@ def test_more_screens_than_presses_allowed_and_the_game_is_put_back() -> None:
     further = reach_play(adapter, steps=8)
     assert [p.button for p in further.presses] == [START] * 7
     assert adapter.ram[SCREEN] == 7
+    # T-748a: with six presses at most, looking further presses Start from the sixth screen.
+    adapter.power_on()
+    looked = reach_play(adapter)
+    assert looked.shows_play
+    assert [(p.button, p.rested) for p in looked.presses] == [(START, 0)] * 6 + [(START, 270)]
+    assert (looked.reached, adapter.ram[SCREEN]) == (Frame(620), 7)
+    assert adapter.states == {}
 
 
 def test_in_play_a_press_to_the_same_buttons_is_still_not_followed(

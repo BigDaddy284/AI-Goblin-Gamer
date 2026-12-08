@@ -920,8 +920,13 @@ class _Further:
             _play(adapter, [[] for _ in range(bounds.long_settle)])
             self.played += bounds.long_settle
             rest += bounds.long_settle
-            if self._take(self._judge(source, at_source, None, rest), waited=True):
-                return True
+            mark = adapter.save_state()  # judging may move the game on (``_again``, ``_through``)
+            try:
+                if self._take(self._judge(source, at_source, None, rest), waited=True):
+                    return True
+                adapter.load_state(mark)  # the next wait goes on from here
+            finally:
+                adapter.release_state(mark)
         return False
 
     def _take(self, judged: _Judged | None, *, waited: bool) -> bool:
@@ -953,6 +958,9 @@ class _Further:
             _play(adapter, [[] for _ in range(bounds.long_settle)])
             self.played += bounds.long_settle
             rest += bounds.long_settle
+            # Only a moment where no button steers is waited on from, and there nothing is
+            # looked at again (``_again`` needs a held button that raises a value another
+            # lowers), so the game is still where this wait left it.
             now = self._judge(base, at_base, None, rest)
             if now is None:  # seen before: waiting leads nowhere new from here
                 break

@@ -16,10 +16,12 @@ through its adapter only.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
 import pytest
+from way_replay import spy_on_ways
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
@@ -41,6 +43,16 @@ from ai_goblin_gamer.understanding.starting import (
 from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "0000748a")
+
+
+@pytest.fixture(autouse=True)
+def _every_way_replays(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """T-748a plan change 3: every moment the further search judges is reached by its way."""
+    seen = spy_on_ways(monkeypatch)
+    yield
+    assert seen.wrong == []
+
+
 BUTTONS = tuple(Button(n) for n in ("Left", "Right", "Start", "A"))
 LEFT, RIGHT, START, A = BUTTONS
 # The bytes: what part of the game it is in (0 setting up, 1 to ``screens`` a screen, then
@@ -665,3 +677,160 @@ def test_ac8_moments_looked_at_again_are_known(monkeypatch: pytest.MonkeyPatch) 
     (further,) = runs
     assert len(looked) == 2  # frames 1310 and 1360
     assert set(looked) <= further.known
+
+
+# --- AC 9 (plan change 3): each wait step goes on from where its way says -----------------------
+
+
+class Dark(EmulatorAdapter):
+    """Scripted for plan change 3 (no game's facts), timed by the frame from power-on: until
+    ``dark`` A held raises a byte of its own (A steers, nothing lowers anything); from
+    ``dark`` nothing answers; from ``near`` a held direction moves the place only every eighth
+    frame (a near miss of the sign); from ``play`` every frame (play). Each part has its own
+    byte value, so each is its own moment. It opens on a title that a newly pressed Start
+    leaves; until then the parts don't begin."""
+
+    PART, HELD_A, PLACE_AT, PAD_AT = range(4)
+    TITLE = 4
+
+    def __init__(self, *, dark: int = 300, near: int = 0, play: int = 900) -> None:
+        super().__init__()
+        self.dark, self.near, self.play = dark, near, play
+        self.ram = bytearray(4)
+        self.frame = 0
+        self.held: frozenset[Button] = frozenset()
+        self.states: dict[str, tuple[bytes, int]] = {}
+        self.made = 0
+        self._do_power_on()
+
+    @property
+    def in_play(self) -> bool:
+        return self.ram[self.PART] == 3
+
+    def _do_connect(self) -> Capabilities:
+        return Capabilities(frozenset(Capability), (MemoryRegion("RAM", 4, True),), BUTTONS)
+
+    def _do_disconnect(self) -> None:
+        pass
+
+    def _do_game_id(self) -> GameId:
+        return GameId("TEST", "crc32", "0748a9a9")
+
+    def _do_current_frame(self) -> Frame:
+        return Frame(self.frame)
+
+    def _do_advance_frames(self, count: int) -> None:
+        for _ in range(count):
+            self._tick()
+            self.frame += 1
+
+    def _tick(self) -> None:
+        ram, frame = self.ram, self.frame
+        mask = sum(1 << BUTTONS.index(b) for b in self.held)
+        new = mask & ~ram[self.PAD_AT]
+        ram[self.PAD_AT] = mask
+        if ram[self.PART] == self.TITLE:
+            if new & (1 << BUTTONS.index(START)):
+                ram[self.PART] = 0
+            return
+        if frame < self.dark:
+            if A in self.held:
+                ram[self.HELD_A] = (ram[self.HELD_A] + 1) % 256
+            return
+        if frame >= self.play:
+            ram[self.PART] = 3
+        elif self.near and frame >= self.near:
+            ram[self.PART] = 2
+        else:
+            ram[self.PART] = 1
+            return
+        if ram[self.PART] == 2 and frame % 8:
+            return
+        if RIGHT in self.held:
+            ram[self.PLACE_AT] = (ram[self.PLACE_AT] + 1) % 256
+        if LEFT in self.held:
+            ram[self.PLACE_AT] = (ram[self.PLACE_AT] - 1) % 256
+
+    def _do_set_speed(self, percent: int) -> None:
+        pass
+
+    def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
+        return bytes(self.ram[address : address + length])
+
+    def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
+        self.ram[address : address + len(data)] = data
+
+    def _do_screen(self) -> ScreenImage:
+        return ScreenImage(1, 1, bytes(3))
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        self.held = pressed
+
+    def _do_save_state(self) -> StateHandle:
+        self.made += 1
+        handle = StateHandle(f"d{self.made}")
+        self.states[handle.id] = (bytes(self.ram), self.frame)
+        return handle
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        ram, self.frame = self.states[handle.id]
+        self.ram[:] = ram
+
+    def _do_release_state(self, handle: StateHandle) -> None:
+        del self.states[handle.id]
+
+    def _do_power_on(self) -> None:
+        self.ram[:] = bytes([self.TITLE, 0, 128, 0])
+        self.frame = 0
+
+
+def dark(**options: Any) -> Dark:
+    adapter = Dark(**options)
+    adapter.connect()
+    return adapter
+
+
+def test_ac9_play_met_on_a_wait_after_a_wait_through_is_retraced(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """From frame 50 (after Start, where A steers) the waits go on: 300 frames reach the dark
+    part, where nothing steers; it is waited through at once (300 more frames, to a moment
+    seen before), which moves the game on. The next wait step goes on from 600 frames after
+    the source, as its way says, and the one after that meets play."""
+    adapter = dark()
+    with caplog.at_level("INFO", logger="ai_goblin_gamer"):
+        way = reach_play(adapter)
+    lines = [r.getMessage() for r in caplog.records]
+    assert (
+        "Reaching play: looked further from frame 50: 300 frames of nothing; at frame 350 these "
+        "steer: none; no held button raises a value another lowers there"
+    ) in lines
+    assert lines[-1] == (
+        "Reaching play: looked further from frame 50: 900 frames of nothing; at frame 950 these "
+        "steer: Left, Right; it shows play: RAM 0x0002 (Right up, Left down)"
+    )
+    assert way.shows_play
+    assert adapter.in_play
+    assert pressed(way) == [(START, Press.TAP, 900)]
+    assert way.reached == Frame(950) == adapter.current_frame()
+    there = bytes(adapter.ram), adapter.frame
+    adapter.power_on()
+    assert retrace_play(adapter, way)
+    assert (bytes(adapter.ram), adapter.frame) == there
+    assert adapter.states == {}
+
+
+def test_ac9_play_met_by_a_look_again_in_a_wait_through_is_retraced() -> None:
+    """With a near miss before play (from frame 600 a held direction moves the place only
+    every eighth frame), a wait-through reaches it and looks again until play: the way keeps
+    the waits and the looks."""
+    adapter = dark(near=600)
+    way = reach_play(adapter)
+    assert way.shows_play
+    assert pressed(way) == [(START, Press.TAP, 0), (A, Press.TAP, 820)]
+    assert way.reached == Frame(920) == adapter.current_frame()
+    there = bytes(adapter.ram), adapter.frame
+    adapter.power_on()
+    assert retrace_play(adapter, way)
+    assert (bytes(adapter.ram), adapter.frame) == there
+    assert adapter.states == {}

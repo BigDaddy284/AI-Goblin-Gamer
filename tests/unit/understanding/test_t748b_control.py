@@ -1,11 +1,12 @@
-"""T-748b: "in control", how much of the sign of play answers (AC 1 to 3), and practice counting
-the game as lost only when control stays away at ``LOST_CHECKS`` checks in a row (AC 4, 5).
-Every game here is scripted in the test; nothing in it is any real game's."""
+"""T-748b: "in control", whether the pad steers something steadily at a moment (plan change 1:
+AC 1 to 3), and practice counting the game as lost only when control stays away at
+``LOST_CHECKS`` checks in a row (AC 4, 5). Every game here is scripted in the test, or is the
+practice game reached through its adapter; nothing in it is any real game's."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import pytest
 
@@ -30,7 +31,6 @@ from ai_goblin_gamer.player.learning import (
     practise,
 )
 from ai_goblin_gamer.understanding import (
-    CONTROL_SHARE,
     Confidence,
     Control,
     Evidence,
@@ -43,52 +43,64 @@ from ai_goblin_gamer.understanding import (
     in_play,
 )
 from ai_goblin_gamer.understanding.controls import Press
-from ai_goblin_gamer.understanding.playing import PLAY_FRAMES
-from ai_goblin_gamer.understanding.starting import StartPress
+from ai_goblin_gamer.understanding.playing import PLAY_FRAMES, usable_sign
+from ai_goblin_gamer.understanding.starting import MIN_MOVES, StartPress, reach_play
+from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "0748b001")
 LEFT, RIGHT, UP, DOWN = Button("Left"), Button("Right"), Button("Up"), Button("Down")
+SIZE = 16
 LIVES = 15  # a lives value that never falls
 PLACES = 5  # RAM 0 to 4: the sign's places
+ELSEWHERE = 8  # a byte of RAM that is not in the sign
 SIGN = tuple(("RAM", k, "Right", "Left") for k in range(PLACES))
 
-# How a place behaves at a frame: steered by its buttons, still, moved by the game itself (up
-# one a frame, or up and down by turns)
-STEER, STILL, DRIFT, SWAY = "steer", "still", "drift", "sway"
-Script = Callable[[int], tuple[str, ...]]
+# How a byte behaves at a frame (anything not named stays still):
+STEER = "steer"  # raised one a frame by its raising button, lowered one by its lowering one
+RAISE = "raise"  # raised one a frame by its raising button; its lowering one does nothing
+PRESS = "press"  # moved once per press: one up when Right is newly pressed, one down for Left
+SLOW3 = "slow3"  # a slow repeat: moved each way at the 1st, 8th and 15th frame of a hold
+SLOW4 = "slow4"  # at the 1st, 7th, 13th and 19th frame of a hold
+DRIFT = "drift"  # up one a frame by itself, whatever is held
+PAD = "pad"  # the pad's own state: 1 while Right is held, 2 while Left is, else 0
+Script = Callable[[int], Mapping[int, str]]
+PERIOD = {SLOW3: 7, SLOW4: 6}
 
 
-def steering(count: int) -> Script:
-    """The first ``count`` places steer, the rest stay still, at every frame."""
-    return lambda _frame: (STEER,) * count + (STILL,) * (PLACES - count)
+def sign_bytes(how: str) -> Script:
+    """The sign's five places all behave as ``how``, at every frame."""
+    return lambda _frame: dict.fromkeys(range(PLACES), how)
 
 
 class Steer(EmulatorAdapter):
-    """Five places RAM 0 to 4 (from 100). At each frame ``script(frame)`` says how each behaves:
-    STEER, raised by its raising button (Right, or Up for RAM 3 and 4 when ``mixed``) and lowered
-    by its lowering one (Left, or Down); STILL, nothing moves it; DRIFT, it goes up one a frame
-    by itself, whatever is held; SWAY, it goes up two frames and down two frames by itself,
-    whatever is held. An area BUS (not offered: left out) for a sign elsewhere.
-    ``fail_after``: advancing a frame fails after that many frames from now."""
+    """RAM of 16 bytes (the sign's places, RAM 0 to 4, from 100) and WORK of 8. At each frame
+    ``script(frame)`` says how each RAM byte behaves (see the kinds above); with ``mixed`` RAM 3
+    and 4 are steered by Up and Down instead of Right and Left, and WORK 0 by Right and Left
+    too. An area BUS (not offered: left out) for a sign elsewhere. ``fail_after``: advancing a
+    frame fails after that many frames from now."""
 
     def __init__(self, script: Script | None = None, *, mixed: bool = False) -> None:
         super().__init__()
-        self.ram = bytearray(16)
+        self.ram = bytearray(SIZE)
         self.ram[0:PLACES] = bytes([100] * PLACES)
+        self.ram[ELSEWHERE] = 100
         self.ram[LIVES] = 3
+        self.work = bytearray(8)
         self.frame = 0
-        self.script: Script = script or steering(PLACES)
+        self.script: Script = script or sign_bytes(STEER)
         self.mixed = mixed
         self.held: frozenset[Button] = frozenset()
-        self.states: dict[str, tuple[bytes, int]] = {}
+        self.was: frozenset[Button] = frozenset()  # held at the frame before
+        self.hold_frames = 0  # frames since the buttons were last set
+        self.states: dict[str, tuple[bytes, bytes, int]] = {}
         self.made = 0
         self.holds: list[tuple[str, ...]] = []  # every non-empty set of buttons set, in order
+        self.reads: list[str] = []  # every area read, in order
         self.fail_after: int | None = None
 
     def _do_connect(self) -> Capabilities:
-        return Capabilities(
-            frozenset(Capability), (MemoryRegion("RAM", 16, True),), (LEFT, RIGHT, UP, DOWN)
-        )
+        regions = (MemoryRegion("RAM", SIZE, True), MemoryRegion("WORK", 8, True))
+        return Capabilities(frozenset(Capability), regions, (LEFT, RIGHT, UP, DOWN))
 
     def _do_disconnect(self) -> None:
         pass
@@ -97,7 +109,25 @@ class Steer(EmulatorAdapter):
         return GAME
 
     def _buttons(self, place: int) -> tuple[Button, Button]:
-        return (UP, DOWN) if self.mixed and place >= 3 else (RIGHT, LEFT)
+        return (UP, DOWN) if self.mixed and place in (3, 4) else (RIGHT, LEFT)
+
+    def _change(  # noqa: PLR0911 - one return for each kind of byte
+        self, how: str, value: int, up: Button, down: Button
+    ) -> int:
+        way = (up in self.held) - (down in self.held)
+        if how == STEER:
+            return value + way
+        if how == RAISE:
+            return value + (up in self.held)
+        if how == PRESS:
+            return value + (up in self.held - self.was) - (down in self.held - self.was)
+        if how in PERIOD:
+            return value + (way if self.hold_frames % PERIOD[how] == 1 else 0)
+        if how == DRIFT:
+            return value + 1
+        if how == PAD:
+            return 1 if up in self.held else 2 if down in self.held else 0
+        return value
 
     def _do_advance_frames(self, count: int) -> None:
         for _ in range(count):
@@ -106,17 +136,13 @@ class Steer(EmulatorAdapter):
                     raise RuntimeError("the game stopped answering")
                 self.fail_after -= 1
             self.frame += 1
-            for place, how in enumerate(self.script(self.frame)):
+            self.hold_frames += 1
+            for place, how in self.script(self.frame).items():
                 up, down = self._buttons(place)
-                if how == STEER:
-                    step = (up in self.held) - (down in self.held)
-                elif how == DRIFT:
-                    step = 1
-                elif how == SWAY:
-                    step = 1 if self.frame // 2 % 2 else -1
-                else:
-                    step = 0
-                self.ram[place] = (self.ram[place] + step) % 256
+                self.ram[place] = self._change(how, self.ram[place], up, down) % 256
+            if self.mixed:
+                self.work[0] = self._change(STEER, self.work[0], RIGHT, LEFT) % 256
+            self.was = self.held
 
     def _do_current_frame(self) -> Frame:
         return Frame(self.frame)
@@ -125,7 +151,9 @@ class Steer(EmulatorAdapter):
         pass
 
     def _do_read_memory(self, region: str, address: int, length: int) -> bytes:
-        return bytes(self.ram[address : address + length])
+        self.reads.append(region)
+        data = self.ram if region == "RAM" else self.work
+        return bytes(data[address : address + length])
 
     def _do_write_memory(self, region: str, address: int, data: bytes) -> None:
         self.ram[address : address + len(data)] = data
@@ -135,18 +163,21 @@ class Steer(EmulatorAdapter):
 
     def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
         self.held = pressed
+        self.hold_frames = 0
         if pressed:
             self.holds.append(tuple(sorted(b.name for b in pressed)))
 
     def _do_save_state(self) -> StateHandle:
         self.made += 1
         handle = StateHandle(f"s{self.made}")
-        self.states[handle.id] = (bytes(self.ram), self.frame)
+        self.states[handle.id] = (bytes(self.ram), bytes(self.work), self.frame)
         return handle
 
     def _do_load_state(self, handle: StateHandle) -> None:
-        ram, self.frame = self.states[handle.id]
+        ram, work, self.frame = self.states[handle.id]
         self.ram[:] = ram
+        self.work[:] = work
+        self.was = frozenset()
 
     def _do_release_state(self, handle: StateHandle) -> None:
         del self.states[handle.id]
@@ -158,41 +189,72 @@ def connected(script: Script | None = None, *, mixed: bool = False) -> Steer:
     return game
 
 
-def moment(game: Steer) -> tuple[bytes, int, frozenset[Button], int]:
-    return bytes(game.ram), game.frame, game.held, len(game.states)
+def moment(game: Steer) -> tuple[bytes, bytes, int, frozenset[Button], int]:
+    return bytes(game.ram), bytes(game.work), game.frame, game.held, len(game.states)
 
 
-# --- AC 1: how much of the sign answers --------------------------------------------------------
+# --- AC 1: whether the pad steers something steadily ------------------------------------------
 
 
-def test_ac1_control_is_a_whole_number_of_answering_places_of_at_least_one() -> None:
-    assert CONTROL_SHARE == (4, 5)
-    assert Control(5, 5).held
-    assert Control(4, 5).held
-    assert not Control(3, 5).held
-    assert not Control(0, 5).held
+def test_ac1_controls_checks() -> None:
+    assert MIN_MOVES == 4
+    assert Control(20, 20).held
+    assert Control(4, 20).held
+    assert not Control(3, 20).held
+    assert not Control(0, 20).held
+    assert Control(2, 2).held  # fewer frames than MIN_MOVES: every frame
+    assert not Control(1, 2).held
     assert Control(1, 1).held
     assert not Control(0, 1).held
-    assert Control(8, 10).held
-    assert not Control(7, 10).held
-    for bad in ((-1, 5), (6, 5), (0, 0), (1, 0), (True, 5), (1, True), (1.0, 5), ("1", 5)):
+    for bad in ((-1, 20), (21, 20), (0, 0), (1, 0), (True, 20), (1, True), (1.0, 20), ("1", 20)):
         with pytest.raises(InvalidValueError):
             Control(*bad)
 
 
 @pytest.mark.parametrize(
-    ("count", "held"), [(5, True), (4, True), (3, False), (2, False), (1, False), (0, False)]
+    ("how", "moves", "held"),
+    [
+        (STEER, PLAY_FRAMES, True),  # both opposed buttons move it, one step a frame each way
+        (RAISE, PLAY_FRAMES, True),  # only the raising button moves it, every frame
+        (PRESS, 1, False),  # a choice: once per press
+        (SLOW3, 3, False),  # a slow repeat, three times in 20 frames
+        (SLOW4, 4, True),  # and four times
+        (DRIFT, 0, False),  # the game playing itself: the same under both holds
+        (PAD, 1, False),  # the pad's own state: a fixed difference from the first frame
+        (None, 0, False),  # nothing moves
+    ],
 )
-def test_ac1_control_counts_the_places_that_answer(count: int, held: bool) -> None:
-    game = connected(steering(count))
+def test_ac1_how_steadily_a_pair_pushes_a_byte_apart(
+    how: str | None, moves: int, held: bool
+) -> None:
+    game = connected(sign_bytes(how) if how else (lambda _f: {}))
     game.advance_frames(30)
     before = moment(game)
     found = control(game, SIGN)
-    assert found == Control(count, PLACES)
+    assert found == Control(moves, PLAY_FRAMES)
     assert found.held is held
     assert moment(game) == before  # the same frame and memory, no button held, state let go
     assert game.held == frozenset()
     assert len(game.write_log) == 0
+
+
+def test_ac1_a_byte_not_in_the_sign_steered_steadily_is_control() -> None:
+    """Another scene: none of the sign's own bytes answers, but a byte of its area that the sign
+    doesn't name is pushed apart by the pair every frame."""
+    game = connected(lambda _f: {ELSEWHERE: STEER})
+    assert [in_play(game, (place,)) for place in SIGN] == [False] * PLACES
+    found = control(game, SIGN)
+    assert found == Control(PLAY_FRAMES, PLAY_FRAMES)
+    assert found.held
+
+
+def test_ac1_a_byte_that_wraps_255_to_0_is_counted_through_the_wrap() -> None:
+    game = connected(lambda _f: {0: RAISE})
+    game.ram[0] = 250  # under Right: 251 ... 255, 0, 1 ...; under Left it stays
+    assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES)
+    game = connected(lambda _f: {0: STEER})
+    game.ram[0] = 255  # under Right 0, 1, 2 ...; under Left 254, 253 ...
+    assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES)
 
 
 def test_ac1_an_empty_sign_or_one_wholly_in_areas_left_out_is_none() -> None:
@@ -202,17 +264,10 @@ def test_ac1_an_empty_sign_or_one_wholly_in_areas_left_out_is_none() -> None:
     assert control(game, (("BUS", 0, "Right", "Left"), ("BUS", 1, "Right", "Left"))) is None
     assert moment(game) == before
     assert game.made == 0  # nothing saved, nothing played
-    # Places in an area left out are not counted among the sign's places.
-    mixed = (("BUS", 0, "Right", "Left"), *SIGN)
-    assert control(game, mixed) == Control(PLACES, PLACES)
-
-
-@pytest.mark.parametrize(("count", "held"), [(2, True), (1, False), (0, False)])
-def test_ac1_a_sign_of_two_places_is_held_only_with_both(count: int, held: bool) -> None:
-    game = connected(lambda _f: (STEER,) * count + (STILL,) * (PLACES - count))
-    found = control(game, SIGN[:2])
-    assert found == Control(min(count, 2), 2)
-    assert found.held is held
+    assert game.reads == []
+    # Places in an area left out are left aside; the others are asked.
+    assert control(game, (("BUS", 0, "Right", "Left"), *SIGN)) == Control(20, 20)
+    assert set(game.reads) == {"RAM"}
 
 
 def test_ac1_a_hold_that_fails_part_way_puts_the_game_back_and_raises() -> None:
@@ -229,30 +284,39 @@ def test_ac1_a_hold_that_fails_part_way_puts_the_game_back_and_raises() -> None:
     assert len(game.write_log) == 0
 
 
-# --- AC 2: each button held once; frames checked -----------------------------------------------
+# --- AC 2: each button held once, each area read once a frame; frames checked ------------------
 
 
-def test_ac2_each_different_button_is_held_once_however_many_places_name_it() -> None:
+def test_ac2_each_button_held_once_and_each_area_read_once_a_frame() -> None:
     game = connected()
-    assert control(game, SIGN) == Control(PLACES, PLACES)
+    assert control(game, SIGN) == Control(PLAY_FRAMES, PLAY_FRAMES)
     assert game.holds == [("Right",), ("Left",)]  # five places, two holds
-    # A sign whose places name four buttons, some places sharing one: each held once, in the
-    # order the places first need them.
-    game = connected(mixed=True)
+    assert game.reads == ["RAM"] * (2 * PLAY_FRAMES)
+    # Places in two areas naming four buttons, some sharing them: each button held once, in
+    # the order the places first name them (raising before lowering); each area read once a
+    # frame of each hold.
+    game = connected(sign_bytes(STEER), mixed=True)
     sign = (
         ("RAM", 0, "Right", "Left"),
-        ("RAM", 1, "Right", "Left"),
-        ("RAM", 2, "Right", "Left"),
+        ("WORK", 0, "Right", "Left"),
         ("RAM", 3, "Up", "Down"),
+        ("RAM", 1, "Left", "Right"),  # the same pair the other way round
         ("RAM", 4, "Up", "Down"),
-        # Right raises RAM 1 above where Down, which does nothing to it, leaves it: it answers.
-        ("RAM", 1, "Right", "Down"),
+        ("WORK", 1, "Down", "Up"),
     )
-    assert control(game, sign) == Control(6, 6)
+    assert control(game, sign) == Control(PLAY_FRAMES, PLAY_FRAMES)
     assert game.holds == [("Right",), ("Left",), ("Up",), ("Down",)]
+    assert game.reads == ["RAM", "WORK"] * (4 * PLAY_FRAMES)
 
 
-@pytest.mark.parametrize("frames", [1, 3, PLAY_FRAMES])
+def test_ac2_each_pair_is_asked_whichever_raises() -> None:
+    """Only Up and Down push RAM 3 apart; the pair is named with Down raising."""
+    game = connected(lambda _f: {3: STEER}, mixed=True)
+    assert control(game, (("RAM", 0, "Right", "Left"),)) == Control(0, PLAY_FRAMES)
+    assert control(game, (("RAM", 3, "Down", "Up"),)) == Control(PLAY_FRAMES, PLAY_FRAMES)
+
+
+@pytest.mark.parametrize("frames", [1, 3, PLAY_FRAMES, 40])
 def test_ac2_each_hold_lasts_the_frames_asked(frames: int) -> None:
     game = connected()
     advanced: list[int] = []
@@ -263,7 +327,7 @@ def test_ac2_each_hold_lasts_the_frames_asked(frames: int) -> None:
         real(count)
 
     game._do_advance_frames = counting  # type: ignore[method-assign]
-    assert control(game, SIGN, frames=frames) == Control(PLACES, PLACES)
+    assert control(game, SIGN, frames=frames) == Control(frames, frames)
     assert sum(advanced) == 2 * frames
 
 
@@ -275,57 +339,22 @@ def test_ac2_frames_is_checked(frames: object) -> None:
     assert game.made == 0
 
 
-# --- AC 3: control and in_play agree -----------------------------------------------------------
+# --- AC 3: the practice game, in control at the lab's own way in -------------------------------
 
 
-def changing(frame: int) -> tuple[str, ...]:
-    """A game whose places change behaviour as it goes: at each stretch a different mix of
-    steered, still and self-moving places."""
-    stretch = frame // 100
-    return (
-        (STEER, STEER, STEER, STEER, STEER),
-        (STEER, DRIFT, STILL, STEER, SWAY),  # two places move by themselves under both holds
-        (STILL, STILL, STILL, STILL, STILL),
-        (DRIFT, SWAY, DRIFT, SWAY, DRIFT),
-        (STEER, STILL, STILL, STILL, STILL),
-        (STEER, STEER, STEER, STEER, STILL),
-    )[stretch % 6]
-
-
-def test_ac3_control_agrees_with_in_play_place_by_place() -> None:
-    game = connected(changing)
-    counts = []
-    for at in range(50, 600, 100):
-        game.advance_frames(at - game.frame)
-        found = control(game, SIGN)
-        assert found is not None
-        alone = [in_play(game, (place,)) for place in SIGN]
-        assert found.answering == alone.count(True)
-        assert (found.answering > 0) is in_play(game, SIGN)
-        counts.append(found.answering)
-    assert counts == [5, 2, 0, 0, 1, 4]
-
-
-@pytest.mark.parametrize("how", [DRIFT, SWAY])
-def test_ac3_a_place_the_game_moves_by_itself_does_not_answer(how: str) -> None:
-    """Under both holds the game moves it the same way: no frame has it higher under the raising
-    hold. (Swaying, it moves up and down under each hold, as a steered place would.)"""
-    game = connected(lambda _f: (how,) * PLACES)
-    game.advance_frames(7)
-    assert control(game, SIGN) == Control(0, PLACES)
-    assert in_play(game, SIGN) is False
-    # Beside steered places: only those answer.
-    game = connected(lambda _f: (STEER, how, STEER, how, STEER))
-    assert control(game, SIGN) == Control(3, PLACES)
-
-
-def test_ac3_a_place_that_wraps_around_255_to_0_answers() -> None:
-    game = connected(steering(PLACES))
-    game.ram[0] = 255
-    game.ram[1] = 0
-    found = control(game, SIGN)
-    assert found == Control(PLACES, PLACES)
-    assert [in_play(game, (place,)) for place in SIGN[:2]] == [True, True]
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6, 7, 13, 99])
+def test_ac3_the_practice_game_is_in_control_at_the_way_in(seed: int) -> None:
+    adapter = PracticeAdapter(seed)
+    adapter.connect()
+    adapter.power_on()
+    way = reach_play(adapter)
+    assert way.shows_play
+    sign = usable_sign(adapter, way.opposed)
+    found = control(adapter, sign)
+    assert found is not None
+    assert found.held
+    assert in_play(adapter, sign) is True
+    assert len(adapter.write_log) == 0
 
 
 # --- AC 4: practice, lost only when control stays away ------------------------------------------
@@ -365,15 +394,15 @@ def notebook(sign: tuple[tuple[str, int, str, str], ...] = SIGN) -> Notebook:
     return book
 
 
-def away_at(checks: set[int], answering: int = 0) -> Script:
+def away_at(checks: set[int], how: str | None = None) -> Script:
     """In control except around the given checks (as attempt frames: the game starts each
-    attempt at frame 0), where only ``answering`` places steer."""
+    attempt at frame 0), where the sign's places behave as ``how`` (None: they stay still)."""
 
-    def script(frame: int) -> tuple[str, ...]:
+    def script(frame: int) -> Mapping[int, str]:
         for check in checks:
             if check - 50 < frame <= check + 50:
-                return steering(answering)(frame)
-        return steering(PLACES)(frame)
+                return sign_bytes(how)(frame) if how else {}
+        return sign_bytes(STEER)(frame)
 
     return script
 
@@ -421,11 +450,11 @@ def test_ac4_the_count_goes_back_to_0_when_control_comes_back() -> None:
     assert env.ended_games == 1
 
 
-@pytest.mark.parametrize("answering", [0, 3])
+@pytest.mark.parametrize("how", [None, PRESS, SLOW3])
 def test_ac4_control_away_at_four_checks_in_a_row_ends_the_attempt_at_the_fourth(
-    answering: int,
+    how: str | None,
 ) -> None:
-    game = connected(away_at({600, 900, 1200, 1500}, answering))
+    game = connected(away_at({600, 900, 1200, 1500}, how))
     env = GameEnvironment(game, notebook(), start=game.save_state())
     steps = attempt(env)
     assert steps[-1] == (1500, LIVES_PENALTY, True)
@@ -435,12 +464,13 @@ def test_ac4_control_away_at_four_checks_in_a_row_ends_the_attempt_at_the_fourth
     assert env.attempts == [LIVES_PENALTY]
 
 
-def test_ac4_a_screen_where_three_of_five_answer_for_good_ends_at_the_fourth_check() -> None:
-    game = connected(steering(3))
+def test_ac4_a_screen_where_a_byte_moves_once_per_press_ends_at_the_fourth_check() -> None:
+    """Plan change 1's AC 4 case: a byte moves once per press and nothing moves steadily."""
+    game = connected(sign_bytes(PRESS))
     # in_play says True there: main's rule (the first check where nothing answers) never
     # ends it.
     assert in_play(game, SIGN) is True
-    assert control(game, SIGN) == Control(3, PLACES)
+    assert control(game, SIGN) == Control(1, PLAY_FRAMES)
     env = GameEnvironment(game, notebook(), start=game.save_state())
     steps = attempt(env)
     assert steps[-1] == (LOST_CHECKS * PLAY_CHECK, LIVES_PENALTY, True)
@@ -463,7 +493,7 @@ def test_ac4_the_count_starts_again_at_each_attempt() -> None:
 def test_ac4_with_a_cheat_on_it_is_switched_off_before_each_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    game = connected(steering(0))  # control away at every check
+    game = connected(lambda _f: {})  # control away at every check
     book = notebook()
     engine = CheatEngine(game)
     cheat = infinite_lives(book)
@@ -493,7 +523,7 @@ def test_ac5_practice_says_how_many_attempts_ended_out_of_play(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # Away from the attempt's 600th frame for good: every attempt that gets to 1500 ends there.
-    game = connected(lambda f: steering(PLACES if f <= 550 else 0)(f))
+    game = connected(lambda f: sign_bytes(STEER)(f) if f <= 550 else {})
     caplog.set_level(logging.INFO, logger="ai_goblin_gamer.player.learning")
     practice = practise(
         game,

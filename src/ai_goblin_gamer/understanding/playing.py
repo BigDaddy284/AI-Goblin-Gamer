@@ -13,11 +13,13 @@ Only its bytes in the areas still offered are read (``usable_sign``, T-739); a v
 copies of the area it shows, whose own bytes are in the sign already when they moved. Nothing is
 translated or guessed: with no byte left, whether the game is in play can't be judged.
 
-``in_play`` says whether at least one byte of the sign answers. ``control`` (T-748b) says how
-many do: in steady play nearly all of the sign answers, while a screen that waits for a choice
-may keep a few of its bytes answering for good, and a jump or a hit leaves few or none answering
-for a moment. The game is in control when at least four fifths of the sign answer
-(``CONTROL_SHARE``), each byte judged by ``in_play``'s rule, each button held once.
+``in_play`` says whether at least one byte of the sign answers. ``control`` (T-748b, plan
+change 1) asks afresh at the moment whether the pad steers something steadily: two opposed
+buttons of the sign, each held, push some byte of the sign's memory areas apart at
+``MIN_MOVES`` frames or more. Not only the sign's own bytes: in a second kind of scene other
+bytes may hold the position. A choice that moves once per press, the pad's own state (a fixed
+difference) and the game moving something by itself the same under both holds are not
+control. A screen where the pad steers something steadily does count (a known limit).
 """
 
 from __future__ import annotations
@@ -25,21 +27,22 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 
+import numpy as np
+import numpy.typing as npt
+
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
 from ai_goblin_gamer.understanding.findings import Finding
 from ai_goblin_gamer.understanding.notebook import Notebook
 from ai_goblin_gamer.understanding.starting import (
+    MIN_MOVES,
     PLAY_START,
     Opposed,
     PlayStart,
-    _read_places,
-    _spans,
     _step,
 )
 
 PLAY_FRAMES = 20  # frames each button is held for, as in the control experiments
-CONTROL_SHARE = (4, 5)  # in control when at least this share of the sign answers (T-748b)
 
 
 def play_sign(notebook: Notebook) -> Opposed:
@@ -146,67 +149,69 @@ def _count(value: object, name: str, least: int) -> int:
 
 @dataclass(frozen=True)
 class Control:
-    """How much of the sign of play answers at a moment (T-748b): ``answering`` of its ``of``
-    places. ``held`` when at least ``CONTROL_SHARE`` of them do."""
+    """Whether the pad steers something steadily at a moment (T-748b, plan change 1): of
+    ``frames`` frames, the most ``moves`` at which two opposed buttons of the sign pushed some
+    byte's gap one way. ``held`` when that is at least ``MIN_MOVES`` (or every frame, when there
+    are fewer frames than that)."""
 
-    answering: int
-    of: int
+    moves: int
+    frames: int
 
     def __post_init__(self) -> None:
-        _count(self.of, "of", 1)
-        _count(self.answering, "answering", 0)
-        if self.answering > self.of:
+        _count(self.frames, "frames", 1)
+        _count(self.moves, "moves", 0)
+        if self.moves > self.frames:
             raise InvalidValueError(
-                f"answering ({self.answering}) can't be more than the sign's {self.of} places"
+                f"moves ({self.moves}) can't be more than the {self.frames} frames"
             )
 
     @property
     def held(self) -> bool:
-        """Whether the game is in control: at least four fifths of the sign answer."""
-        part, whole = CONTROL_SHARE
-        return self.answering * whole >= self.of * part
+        """Whether the game is in control: some byte was pushed apart at ``MIN_MOVES`` frames."""
+        return self.moves >= min(MIN_MOVES, self.frames)
 
 
-def _hold_reads(
-    adapter: EmulatorAdapter, button: str, frames: int, places: list[tuple[str, int]]
-) -> dict[tuple[str, int], list[int]]:
-    """Hold ``button`` for ``frames`` frames from where the game is, reading every one of
-    ``places`` after each frame (one read per span of a region, as ``moving`` does since
-    T-741): each place's reads, in order. The game is left where the hold ended."""
-    by_region: dict[str, list[int]] = {}
-    for region, address in places:
-        by_region.setdefault(region, []).append(address)
-    reads = [
-        (region, first, size)
-        for region in sorted(by_region)
-        for first, size in _spans(by_region[region])
-    ]
-    where = {
-        (region, address): (i, address - first)
-        for i, (region, first, size) in enumerate(reads)
-        for address in range(first, first + size)
-    }
-    at = [where[place] for place in places]
-    seen: list[list[int]] = [[] for _ in places]
+def _hold_areas(
+    adapter: EmulatorAdapter, button: str, frames: int, areas: list[tuple[str, int]]
+) -> npt.NDArray[np.int16]:
+    """Hold ``button`` for ``frames`` frames from where the game is, reading each of ``areas``
+    (name, size) whole after each frame (one read an area): a row of the areas' bytes, one
+    after the other, for each frame. The game is left where the hold ended."""
     adapter.set_buttons((Button(button),))
+    rows = []
     for _ in range(frames):
         adapter.advance_frames(1)
-        for i, byte in enumerate(_read_places(adapter, reads, at)):
-            seen[i].append(byte)
-    return {place: seen[i] for i, place in enumerate(places)}
+        rows.append(b"".join(adapter.read_memory(name, 0, size) for name, size in areas))
+    adapter.set_buttons(())
+    return np.frombuffer(b"".join(rows), dtype=np.uint8).reshape(frames, -1).astype(np.int16)
+
+
+def _most_moves(one: npt.NDArray[np.int16], other: npt.NDArray[np.int16]) -> int:
+    """For each byte, the gap between two holds' reads at each frame (modulo 256), and from one
+    frame to the next (from a gap of 0 before the first) whether it grew or shrank, by the
+    signed step modulo 256 (``_step``); the byte's moves are the larger count. The most of any
+    byte."""
+    gaps = (one - other) % 256
+    before = np.vstack([np.zeros((1, gaps.shape[1]), dtype=np.int16), gaps[:-1]])
+    steps = (gaps - before + 128) % 256 - 128
+    grew = (steps > 0).sum(axis=0)
+    shrank = (steps < 0).sum(axis=0)
+    return int(max(grew.max(initial=0), shrank.max(initial=0)))
 
 
 def control(
     adapter: EmulatorAdapter, opposed: Opposed, *, frames: int = PLAY_FRAMES
 ) -> Control | None:
-    """How much of the sign of play answers at the current moment (T-748b).
+    """Whether the pad steers something steadily at the current moment (T-748b, plan change 1).
 
-    The usable places as ``in_play`` takes them (``usable_sign``); None when none is left.
-    From the current moment each different button of those places is held once for ``frames``
-    frames, every place it raises or lowers read after each frame, the game put back after each
-    hold. A place (region, address, raising button, lowering button) answers by ``in_play``'s
-    rule: at some frame its read under its raising button's hold is above its read under its
-    lowering button's hold at that frame (a signed step modulo 256). The game is left at the
+    The usable places as ``in_play`` takes them (``usable_sign``); None when none is left. Asked
+    afresh at the moment, not of the sign's own bytes alone (a second kind of scene may hold
+    the position in other bytes): each different button the places name (in order of first
+    appearance, raising before lowering) is held once for ``frames`` frames from the current
+    moment, every memory area the places are in read whole after each frame, the game put back
+    after each hold. For each different pair of buttons a place opposes (whichever raises) and
+    each byte of those areas, the gap between the two holds' reads is followed frame by frame
+    (``_most_moves``); ``moves`` is the most over all pairs and bytes. The game is left at the
     moment it was called at, no button held, the save state let go; on an error it is put back
     the same way and the error raised. Nothing is written.
     """
@@ -214,28 +219,22 @@ def control(
     places = usable_sign(adapter, opposed)
     if not places:
         return None
-    buttons: list[str] = []
-    for _, _, raising, lowering in places:
-        for name in (raising, lowering):
-            if name not in buttons:
-                buttons.append(name)
+    buttons = list(dict.fromkeys(name for _, _, up, down in places for name in (up, down)))
+    pairs = list(dict.fromkeys(frozenset((up, down)) for _, _, up, down in places))
+    areas = [
+        (name, adapter.capabilities.region(name).size)
+        for name in dict.fromkeys(region for region, _, _, _ in places)
+    ]
     back = adapter.save_state()
     try:
-        reads: dict[str, dict[tuple[str, int], list[int]]] = {}
+        reads: dict[str, npt.NDArray[np.int16]] = {}
         for name in buttons:
-            watched = sorted({(r, a) for r, a, u, d in places if name in (u, d)})
-            reads[name] = _hold_reads(adapter, name, frames, watched)
+            reads[name] = _hold_areas(adapter, name, frames, areas)
             adapter.load_state(back)
-        answering = sum(
-            1
-            for region, address, raising, lowering in places
-            if any(
-                _step(lowered, raised) > 0
-                for raised, lowered in zip(
-                    reads[raising][region, address], reads[lowering][region, address], strict=True
-                )
-            )
-        )
+        moves = 0
+        for pair in pairs:
+            one, other = sorted(pair)  # two buttons: a place never opposes a button to itself
+            moves = max(moves, _most_moves(reads[one], reads[other]))
     except BaseException:
         with contextlib.suppress(GoblinError):
             adapter.set_buttons(())
@@ -244,4 +243,4 @@ def control(
         raise
     adapter.set_buttons(())
     adapter.release_state(back)
-    return Control(answering, len(places))
+    return Control(moves, frames)

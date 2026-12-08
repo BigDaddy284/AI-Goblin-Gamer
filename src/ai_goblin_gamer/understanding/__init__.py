@@ -90,7 +90,6 @@ from ai_goblin_gamer.understanding.play_rules import (
     make_rule,
 )
 from ai_goblin_gamer.understanding.playing import (
-    CONTROL_SHARE,
     Control,
     control,
     in_play,
@@ -152,7 +151,6 @@ from ai_goblin_gamer.understanding.views import NO_VIEWS, VIEWS, view_claim, vie
 
 __all__ = [
     "BIG_CHANGE",
-    "CONTROL_SHARE",
     "END_OF_GAME",
     "END_OF_LEVEL",
     "ESCAPES",

@@ -35,6 +35,20 @@ NO_RETRO = "stable-retro is not installed (Linux only)"
 HAS_RETRO = importlib.util.find_spec("stable_retro") is not None
 needs_retro = pytest.mark.skipif(not HAS_RETRO, reason=NO_RETRO)
 
+
+def let_go_of_retro() -> None:
+    """Disconnect the adapter holding stable-retro's one emulator in the process if it is
+    still connected (a test that failed half-way), so that one failure doesn't make every
+    later stable-retro test fail with "one game at a time". Run after each such test."""
+    if not HAS_RETRO:
+        return
+    from ai_goblin_gamer.adapters import retro  # noqa: PLC0415
+
+    holder = retro._holder() if retro._holder is not None else None
+    if holder is not None and holder.is_connected:
+        holder.disconnect()
+
+
 # A board (mapper) of the same cartridge whose emulators map no cartridge RAM at 0x6000 (UxROM;
 # with one 16 KiB bank the program is seen at 0x8000 and at 0xC000 as on mapper 0).
 NO_CARTRIDGE_RAM_BOARD = 2

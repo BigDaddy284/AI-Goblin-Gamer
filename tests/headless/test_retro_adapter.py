@@ -18,6 +18,7 @@ from cartridge import (
     NO_CARTRIDGE_RAM_BOARD,
     POSITION,
     cartridge_bytes,
+    let_go_of_retro,
     needs_retro,
     write_cartridge,
 )
@@ -34,6 +35,13 @@ from ai_goblin_gamer.core import (
 )
 
 pytestmark = needs_retro
+
+
+@pytest.fixture(autouse=True)
+def _let_go() -> Iterator[None]:
+    yield
+    let_go_of_retro()
+
 
 RIGHT, LEFT, A = Button("P1 Right"), Button("P1 Left"), Button("P1 A")
 _STRETCHES: list[tuple[tuple[Button, ...], int]] = [

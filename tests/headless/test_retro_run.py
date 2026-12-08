@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from cartridge import needs_headless, needs_retro, write_cartridge
+from cartridge import let_go_of_retro, needs_headless, needs_retro, write_cartridge
 
 from ai_goblin_gamer import headless_run
 from ai_goblin_gamer.adapters.retro import MISSING
@@ -18,6 +19,12 @@ from ai_goblin_gamer.understanding import PLAY_START, Notebook
 
 ROOT = Path(__file__).resolve().parents[2]
 BLOCK_RETRO = "import sys; sys.modules['stable_retro'] = None\n"  # as if not installed
+
+
+@pytest.fixture(autouse=True)
+def _let_go() -> Iterator[None]:
+    yield
+    let_go_of_retro()
 
 
 def _one_line(text: str) -> str:

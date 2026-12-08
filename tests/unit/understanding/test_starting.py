@@ -351,8 +351,13 @@ def test_when_nothing_ever_answers_the_game_is_put_back(monkeypatch: pytest.Monk
     # further, from frame 7, and judges two more moments: a press followed by 300 frames of
     # nothing (frame 327; every other press leads to the same moment) and 300 frames of nothing
     # (frame 307; 600 is past the patience). Was: [7, 107, 207, 307, 407]. The way in is as before.
+    # Updated on purpose by T-748a (AC 7, plan change 1): every press leads where doing nothing
+    # does after 20 + 30 frames, so none is followed (no 327); at frame 307 no button steers,
+    # so it is waited through at once: 300 more frames (frame 607; 600 is past the patience),
+    # and that moment is looked from, by presses only (it was reached by waiting). Was (T-724):
+    # [7, 107, 207, 307, 407, 327, 307].
     assert len(learned) == 7
-    assert learned == [7, 107, 207, 307, 407, 327, 307]
+    assert learned == [7, 107, 207, 307, 407, 307, 607]
     assert adapter.states == {}
     assert "waited" not in start.to_finding().evidence[0].details
 
@@ -441,7 +446,10 @@ def test_patience_is_the_most_frames_waited(monkeypatch: pytest.MonkeyPatch) -> 
     # 400 frames of waiting is still within it. Updated on purpose by T-724 (AC 6, the
     # planner's accepted exception): looking further judges a press and its 300 frames of
     # nothing (frame 320) and 300 frames of nothing (frame 300). Was: [0, 100, 200, 300, 400].
-    assert learned == [0, 100, 200, 300, 400, 320, 300]
+    # Updated on purpose by T-748a (AC 7, plan change 1; see the test above). Was (T-724):
+    # [0, 100, 200, 300, 400, 320, 300]. The patience still bounds every wait: one wait of
+    # 300 frames from the start and one through the moment where nothing steers.
+    assert learned == [0, 100, 200, 300, 400, 300, 600]
 
 
 class WithCartridge(Opening):
@@ -1149,11 +1157,15 @@ NOT_SURE = (
 @pytest.mark.parametrize(
     ("extra", "further"),
     [
-        # Each press there costs 20 + 100 frames: Left (tap, hold), Right (tap, hold), Select
-        # (tap, hold), Start (tap, hold); then waits of 100 frames up to 300.
-        (700, 600),  # five presses; a sixth would make 720
-        (1000, 960),  # every press; a wait would make 1060
-        (30_000, 1260),  # everything: eight presses and three waits
+        # Updated on purpose by T-748a (AC 7, plan change 1): a press is first played for
+        # 20 + 30 frames (after 50 frames of nothing from the moment) and followed for the
+        # other 70 only when it leads somewhere new; each new moment reached where a button
+        # steers is looked from in its turn. Was (T-724): (700, 600), five presses of 120;
+        # (1000, 960), every press; (30_000, 1260), eight presses and three waits.
+        (600, 560),  # Start isn't followed yet
+        (700, 680),  # Start followed
+        (1000, 930),
+        (30_000, 29_990),  # until the next step would pass 30,000
     ],
 )
 def test_t3_t724_a_game_that_never_shows_play_stops_after_extra_frames(
@@ -1173,7 +1185,7 @@ def test_t3_t724_a_game_that_never_shows_play_stops_after_extra_frames(
     assert finding.claim.endswith(NOT_SURE)
     assert finding.confidence in (Confidence.MEDIUM, Confidence.UNKNOWN)
     assert adapter.states == {}
-    if extra == 700:  # Start was never tried: the start is where most buttons steer
+    if extra == 600:  # Start was never followed: the start is where most buttons steer
         assert (start.presses, start.reached, start.responsive) == ((), Frame(0), ("Right",))
         assert finding.confidence is Confidence.UNKNOWN
         back = 0
@@ -1187,7 +1199,7 @@ def test_t3_t724_a_game_that_never_shows_play_stops_after_extra_frames(
         )
         assert finding.confidence is Confidence.MEDIUM
         back = 120
-    steering = "Right" if extra == 700 else "Left, Right"
+    steering = "Right" if extra == 600 else "Left, Right"
     assert caplog.records[-1].getMessage() == (
         f"Reaching play: no moment was found where a held button raises a value another "
         f"lowers, after {further} frames of looking further; back at frame {back}, where these "

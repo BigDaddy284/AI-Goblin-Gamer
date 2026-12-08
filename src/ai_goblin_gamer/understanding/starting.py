@@ -17,7 +17,12 @@ Steering alone is not play: on a title menu a held direction can keep moving a c
 lowers, each against doing nothing from the same moment, as a character's position moves.
 When the moment the search would end at doesn't show that, the lab goes on looking, within a
 bound: from each moment it reached, each press followed by a longer wait (a game may take a
-while to leave its title screen), and longer waits alone. It ends at the best moment it saw
+while to leave its title screen), and longer waits alone. Each new moment this reaches, by a
+press or by waiting, is looked from in its turn (T-748a: a game may need a press, a wait and
+another press after its first screens); a moment where no button steers is waited through
+first. Where the controls almost show the sign (a value one held button raises and another
+lowers, but not for long), the moment is looked at again a little later, for a while: a
+character may move only at some moments. It ends at the best moment it saw
 (one that shows play first, then the most buttons steering, then the fewest presses) and says
 whether it found the sign.
 
@@ -50,6 +55,7 @@ LOG = logging.getLogger(__name__)
 PLAY_START = "how play starts"
 EXTRA_FRAMES = 30_000  # the most frames the further search plays to reach moments (T-724)
 LONG_SETTLE = 300  # frames of nothing after a press in the further search, and each wait alone
+NEAR_STEP = 50  # frames of nothing between looks again at a near miss of the sign (T-748a)
 MIN_MOVES = 4  # frames of a hold at which a byte of the sign must move the button's way (T-736)
 
 # (region, address, the button whose hold raises it, the button whose hold lowers it)
@@ -603,9 +609,14 @@ def reach_play(
     reached in order (the start, then after each press): each press that did something there
     followed by ``long_settle`` frames of nothing, then ``long_settle`` frames of nothing at a
     time for up to ``patience`` frames, judging each moment it hasn't seen yet, until one
-    shows play or the next would take the frames played this way past ``extra``. (The trials
-    that judge a moment are not counted in ``extra``: they are always the same few, and the
-    game is put back after them.)
+    shows play or the next would take the frames played this way past ``extra``. Each moment
+    judged that wasn't seen before is looked from in the same way after those (T-748a), with
+    the whole way to it kept: a press is followed past ``frames + settle`` only when it leads
+    somewhere doing nothing, an earlier press or a moment seen before doesn't; a moment reached
+    by waiting is looked from by presses only; and one where no button steers is waited
+    through at once, up to ``patience``, and the moment where a button steers is looked from
+    instead. (The trials that judge a moment are not counted in ``extra``:
+    they are always the same few, and the game is put back after them.)
     """
     _whole(frames, "frames", 1)
     _whole(settle, "settle", 0)
@@ -794,11 +805,20 @@ def _look_further(
     return best
 
 
+# A moment judged by the further search: the way to it (with a save state of it), the
+# controls learned there, and its frame.
+_Judged = tuple[_Reached, tuple[ControlEffect, ...], int]
+
+
 class _Further:
     """The further search for a moment that shows play, from each moment reached (see
-    ``reach_play``). ``best`` is the best moment seen, by the same order; ``played`` the frames
-    played to reach the moments judged; the save states it makes are in ``made``, for the
-    caller to let go."""
+    ``reach_play``). ``queue`` holds the moments to look from, in turn: first those the first
+    search reached, then each new moment judged here where a button steers (T-748a), each
+    with the way to it, the controls learned there, its frame and whether it was reached by
+    waiting. ``best`` is the best moment seen, by the same order; ``played`` the frames played
+    to reach the moments judged; ``cut`` the presses not followed past ``frames + settle``
+    (they led where doing nothing or an earlier press led, or to a moment already seen); the
+    save states it makes are in ``made``, for the caller to let go."""
 
     def __init__(
         self,
@@ -811,16 +831,17 @@ class _Further:
         first = sources[0][1]
         self.aside = frozenset(first[0].set_aside) if first else frozenset()
         self.known: set[str] = set()
+        self.queue: list[tuple[_Reached, tuple[ControlEffect, ...], int, bool]] = []
         self.made: list[StateHandle] = []
         self.played = 0
+        self.cut = 0
 
     def run(self) -> None:
         adapter, bounds = self.adapter, self.bounds
-        froms: list[int] = []  # the frame of each source
-        for moment, _ in self.sources:
+        for moment, effects in self.sources:
             adapter.load_state(moment.state)
             self.known.add(_moment(adapter, self.aside))
-            froms.append(adapter.current_frame().number)
+            self.queue.append((moment, effects, adapter.current_frame().number, False))
         LOG.info(
             "Reaching play: no moment so far shows play (a held button that raises a value "
             "another lowers); looking further from %d moment%s, with %d frames of nothing after "
@@ -830,23 +851,67 @@ class _Further:
             bounds.long_settle,
             bounds.extra,
         )
-        for (source, effects), at_source in zip(self.sources, froms, strict=True):
-            if self._from(source, effects, at_source):
+        turn = 0
+        while turn < len(self.queue):  # the queue grows as new moments are judged
+            source, effects, at_source, waited = self.queue[turn]
+            turn += 1
+            if self._from(source, effects, at_source, waited=waited):
                 return
 
-    def _from(self, source: _Reached, effects: tuple[ControlEffect, ...], at_source: int) -> bool:
-        """Look from one moment: True when a moment shows play or the frames are spent."""
+    def _from(
+        self,
+        source: _Reached,
+        effects: tuple[ControlEffect, ...],
+        at_source: int,
+        *,
+        waited: bool,
+    ) -> bool:
+        """Look from one moment: True when a moment shows play or the frames are spent. Each
+        press is looked at after ``frames + settle`` first, and followed by the rest of
+        ``long_settle`` only when it leads somewhere new (T-748a plan change 1a); waits alone
+        only from a moment not itself reached by waiting (1b)."""
+        if self._presses(source, effects, at_source):
+            return True
+        return not waited and self._waits(source, at_source)
+
+    def _presses(
+        self, source: _Reached, effects: tuple[ControlEffect, ...], at_source: int
+    ) -> bool:
+        """Each press that did something from ``source`` (see ``_from``)."""
         adapter, bounds = self.adapter, self.bounds
-        for effect in effects:
-            if not (effect.repeatable and effect.did_something):
-                continue
-            if self.played + bounds.frames + bounds.long_settle > bounds.extra:
+        short = bounds.frames + bounds.settle
+        presses = [e for e in effects if e.repeatable and e.did_something]
+        led: set[str] = set()  # where doing nothing and each press followed led, short
+        if presses:
+            if self.played + short > bounds.extra:
                 return True
             adapter.load_state(source.state)
-            _play(adapter, _steps(effect, bounds.frames, bounds.long_settle))
-            self.played += bounds.frames + bounds.long_settle
-            if self._judge(source, at_source, effect, 0):
+            _play(adapter, [[] for _ in range(short)])
+            self.played += short
+            led.add(_moment(adapter, self.aside))
+        for effect in presses:
+            if self.played + short > bounds.extra:
                 return True
+            adapter.load_state(source.state)
+            _play(adapter, _steps(effect, bounds.frames, bounds.settle))
+            self.played += short
+            moment = _moment(adapter, self.aside)
+            if moment in led or moment in self.known:
+                self.cut += 1
+                continue
+            led.add(moment)
+            rest = bounds.long_settle - bounds.settle
+            if self.played + rest > bounds.extra:
+                return True
+            _play(adapter, [[] for _ in range(rest)])
+            self.played += rest
+            if self._take(self._judge(source, at_source, effect, 0), waited=False):
+                return True
+        return False
+
+    def _waits(self, source: _Reached, at_source: int) -> bool:
+        """Waits alone from ``source``, up to ``patience`` (see ``_from``)."""
+        adapter, bounds = self.adapter, self.bounds
         adapter.load_state(source.state)
         rest = 0
         while rest + bounds.long_settle <= bounds.patience:
@@ -855,40 +920,78 @@ class _Further:
             _play(adapter, [[] for _ in range(bounds.long_settle)])
             self.played += bounds.long_settle
             rest += bounds.long_settle
-            if self._judge(source, at_source, None, rest):
+            if self._take(self._judge(source, at_source, None, rest), waited=True):
                 return True
         return False
 
+    def _take(self, judged: _Judged | None, *, waited: bool) -> bool:
+        """What follows a moment judged (None: one seen before, nothing): True when it shows
+        play (the search ends) or the frames are spent. One where no button steers is waited
+        through at once (T-748a plan change 1c); otherwise it is queued."""
+        if judged is None:
+            return False
+        if judged[0].opposed:
+            return True
+        if not judged[0].steering:
+            return self._through(judged, waited=waited)
+        self._queue(judged, waited=waited)
+        return False
+
+    def _through(self, judged: _Judged, *, waited: bool) -> bool:
+        """Wait from a moment where no button steers, ``long_settle`` frames at a time for up
+        to ``patience``, judging each moment, until one where a button steers (queued) or one
+        that shows play (the search ends); when the patience runs out, or the wait leads to a
+        moment seen before, the last moment judged is queued. True when the search ends or the
+        frames are spent."""
+        adapter, bounds = self.adapter, self.bounds
+        base, _, at_base = judged
+        last = judged
+        rest = 0
+        while rest + bounds.long_settle <= bounds.patience:
+            if self.played + bounds.long_settle > bounds.extra:
+                return True
+            _play(adapter, [[] for _ in range(bounds.long_settle)])
+            self.played += bounds.long_settle
+            rest += bounds.long_settle
+            now = self._judge(base, at_base, None, rest)
+            if now is None:  # seen before: waiting leads nowhere new from here
+                break
+            last, waited = now, True
+            if now[0].opposed:
+                return True
+            if now[0].steering:
+                break
+        self._queue(last, waited=waited)
+        return False
+
+    def _queue(self, judged: _Judged, *, waited: bool) -> None:
+        moment, effects, at = judged
+        self.queue.append((moment, effects, at, waited))
+        LOG.info("Reaching play: a new moment to look from: frame %d", at)
+
     def _judge(
         self, source: _Reached, at_source: int, effect: ControlEffect | None, rest: int
-    ) -> bool:
+    ) -> _Judged | None:
         """Judge the moment the game is at, reached from ``source`` (at frame ``at_source``)
-        by a press (``effect``) and its wait, or by ``rest`` frames of nothing: does it show
-        play? A moment already seen is not judged again."""
+        by a press (``effect``) and its wait, or by ``rest`` frames of nothing: the way to it,
+        the controls there and its frame; None for a moment already seen, which is not judged
+        again. A near miss is looked at again (``_again``): the moment judged is then the one
+        where the sign answered, or the last one looked at, with the waits in its way."""
         adapter, bounds = self.adapter, self.bounds
         here = _moment(adapter, self.aside)
         if here in self.known:
-            return False
+            return None
         self.known.add(here)
         at = adapter.current_frame().number
         effects = learn_controls(adapter, frames=bounds.frames)
         adapter.set_buttons([])  # the trials end with the last button held
         after, signs = _responsive(effects), moving(adapter, opposed(effects), bounds.frames)
         if effect is not None:
-            rested = bounds.long_settle - bounds.settle
-            press = StartPress(effect.button, effect.press, after, rested)
-            way = (source.waited, source.before, (*source.presses, press))
             how = (
                 f"pressed {effect.button.name} ({effect.press.value}), then "
                 f"{bounds.long_settle} frames of nothing"
             )
-        elif source.presses:
-            last = source.presses[-1]
-            longer = replace(last, responsive_after=after, rested=last.rested + rest)
-            way = (source.waited, source.before, (*source.presses[:-1], longer))
-            how = f"{rest} frames of nothing"
         else:
-            way = (source.waited + rest, after, ())
             how = f"{rest} frames of nothing"
         LOG.info(
             "Reaching play: looked further from frame %d: %s; at frame %d these steer: %s; %s",
@@ -900,11 +1003,60 @@ class _Further:
             if signs
             else "no held button raises a value another lowers there",
         )
-        candidate = _Reached(*way, signs, source.state)
+        looked = 0
+        if not signs and opposed(effects):
+            looked, again = self._again()
+            at = adapter.current_frame().number
+            if again is not None:
+                effects, signs = again
+                after = _responsive(effects)
+        if effect is not None:
+            rested = bounds.long_settle - bounds.settle + looked
+            press = StartPress(effect.button, effect.press, after, rested)
+            way = (source.waited, source.before, (*source.presses, press))
+        elif source.presses:
+            last = source.presses[-1]
+            longer = replace(last, responsive_after=after, rested=last.rested + rest + looked)
+            way = (source.waited, source.before, (*source.presses[:-1], longer))
+        else:
+            way = (source.waited + rest + looked, after, ())
+        candidate = _Reached(*way, signs, adapter.save_state())
+        self.made.append(candidate.state)
         if candidate.rank > self.best.rank:
-            self.best = replace(candidate, state=adapter.save_state())
-            self.made.append(self.best.state)
-        return bool(signs)
+            self.best = candidate
+        return candidate, effects, at
+
+    def _again(self) -> tuple[int, tuple[tuple[ControlEffect, ...], Opposed] | None]:
+        """A near miss (a value one held button raises and another lowers, but not for long
+        enough to pass ``moving``) looked at again (T-748a plan change 2d): ``NEAR_STEP``
+        frames of nothing at a time, for up to ``patience`` frames, counted in ``extra``,
+        until the sign answers. Each moment passed is a known moment. The frames waited, and
+        the controls and sign where it answered (None if it didn't); the game is left at the
+        last moment looked at."""
+        adapter, bounds = self.adapter, self.bounds
+        looked = 0
+        while looked + NEAR_STEP <= bounds.patience:
+            if self.played + NEAR_STEP > bounds.extra:
+                break
+            _play(adapter, [[] for _ in range(NEAR_STEP)])
+            self.played += NEAR_STEP
+            looked += NEAR_STEP
+            self.known.add(_moment(adapter, self.aside))
+            effects = learn_controls(adapter, frames=bounds.frames)
+            adapter.set_buttons([])  # the trials end with the last button held
+            signs = moving(adapter, opposed(effects), bounds.frames)
+            LOG.info(
+                "Reaching play: looked again %d frames later (frame %d): these steer: %s; %s",
+                looked,
+                adapter.current_frame().number,
+                ", ".join(_responsive(effects)) or "none",
+                f"it shows play: {_said(signs)}"
+                if signs
+                else "no held button raises a value another lowers there",
+            )
+            if signs:
+                return looked, (effects, signs)
+        return looked, None
 
 
 def _next_press(

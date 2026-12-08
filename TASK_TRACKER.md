@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-748a (step 1, part 1: the way in works on all four of the user's games). The user agreed step 1's four parts on 8 December (12:15). Each part is planned after the one before has run on the user's four games here.
+- **Current task:** none in build; T-748a done (280bf8e: the lab gets into play on all four of the user's games here). Next: T-748b (step 1, part 2: the "in control" check), to be planned from what part 1 showed.
 - **Last approved checkpoint:** `main` after T-512b2b
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -223,7 +223,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-746 | A fall is a small step: jumps read as falls no longer count as costs or as spent; spent values most falls first; five lives tries; then version 0.1.0rc19 | 7 | Done | 9c12ac4 | 3639 passed, 5 skipped (Linux 3.13; new and changed tests also 3.11); CI green on 9c12ac4; check PASS |
 | T-747 | Step 0 of the route agreed with the user on 7 December: a test emulator on our side, so real NES games are played here through the same adapter interface, with a runner for the seven steps without a window | 7 | Done | 9daf80b | 3688 passed, 5 skipped (Linux 3.13 with cynes); 3650 passed, 43 skipped (3.11 without); CI green on 9daf80b; check PASS |
 | T-747b | Step 0, finished: a second test emulator on our side (stable-retro, Linux only), because cynes doesn't run the user's first game; the runner picks it when installed | 7 | Done | 54e2e3b | 3742 passed, 5 skipped (Linux 3.11 and 3.13, both packages); CI green on 54e2e3b (Windows skips the 45 stable-retro tests: Linux only); check PASS |
-| T-748a | Step 1, part 1: the way into play works on all four of the user's games: every new moment the further search reaches (by a press or by waiting) is itself searched with presses | 7 | Done (check pending) | see branch `t-748a-way-in` | 3762 passed, 5 skipped (Linux 3.13, both packages); `tests/unit/understanding` 824 passed on 3.11; CI on the pushed commit |
+| T-748a | Step 1, part 1: the way into play works on all four of the user's games: every new moment the further search reaches (by a press or by waiting) is itself searched with presses | 7 | Done | 280bf8e | 3,764 passed, 5 skipped; all four of the user's games show play and retrace; CI green; check PASS (after FAIL 1) |
 | T-748b | Step 1, part 2: "in control" measured as most of the play sign answering, over a few moments, not "any byte of it" | 7 | Outline | – | – |
 | T-748c | Step 1, part 3: after a setback, the lab finds its own way back into play (the way-in search from that moment) | 7 | Outline | – | – |
 | T-748d | Step 1, part 4: the setback finder: stretches out of control, the values a little lower after each and rarely changing otherwise, what ends a go; proved by avoiding one | 7 | Outline | – | – |

@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-747b (step 0 finished: stable-retro beside cynes, so all four of the user's games run here). T-747 merged at 9daf80b after the check thread's PASS. Then T-748 (setback finder), planned on the real games.
+- **Current task:** none in build; step 1 (T-748) to be planned once the user agrees its four parts (asked 8 December, 02:30). T-747b merged at 54e2e3b after the check thread's PASS: all four of the user's games run here.
 - **Last approved checkpoint:** `main` after T-512b2b
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -222,7 +222,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-745 | The user's run of 0.1.0rc18 on the second game read: play reached in 3 minutes (was 36); the running-out search tried 216 of 3,153 holds; its holds that cost something made 6 to 61 values go down at once, most of them bytes jumping from 0 to 128 or more (read as falls modulo 256), so no health was named | 7 | Done | – | documents only |
 | T-746 | A fall is a small step: jumps read as falls no longer count as costs or as spent; spent values most falls first; five lives tries; then version 0.1.0rc19 | 7 | Done | 9c12ac4 | 3639 passed, 5 skipped (Linux 3.13; new and changed tests also 3.11); CI green on 9c12ac4; check PASS |
 | T-747 | Step 0 of the route agreed with the user on 7 December: a test emulator on our side, so real NES games are played here through the same adapter interface, with a runner for the seven steps without a window | 7 | Done | 9daf80b | 3688 passed, 5 skipped (Linux 3.13 with cynes); 3650 passed, 43 skipped (3.11 without); CI green on 9daf80b; check PASS |
-| T-747b | Step 0, finished: a second test emulator on our side (stable-retro, Linux only), because cynes doesn't run the user's first game; the runner picks it when installed | 7 | Done (check pending) | 54/54 new (45 skipped on Windows, stated reason), 3,742/3,742 total on Linux 3.11 and 3.13 + gates; CI 5/5 on the final commit | t-747b-retro |
+| T-747b | Step 0, finished: a second test emulator on our side (stable-retro, Linux only), because cynes doesn't run the user's first game; the runner picks it when installed | 7 | Done | 54e2e3b | 3742 passed, 5 skipped (Linux 3.11 and 3.13, both packages); CI green on 54e2e3b (Windows skips the 45 stable-retro tests: Linux only); check PASS |
 | T-748 | Step 1: the setback finder: moments the lab loses control, the values that drop at each and at no other time, what ends a go; proved by avoiding one from a save state; no assumption of lives | 7 | Outline (planned in detail after T-747, on the real game) | – | – |
 | T-749 | Step 2: remember and practise: a later run skips relearning and practises for as long as allowed, the score of each go shown | 7 | Outline | – | – |
 | T-750 | Step 3: challenges made from what the lab found in this game | 7 | Outline | – | – |
@@ -2665,6 +2665,7 @@ Run by the planner through `HeadlessAdapter` (cynes) with scripts outside the re
 - **First game (dcd64d1b):** waits for T-747b.
 
 ### Notes for later tasks (planner)
+- T-747b's check: on the first game step 2 confirms lives, yet step 3 says "lives isn't named" (look at it in T-748); stable-retro maps 0x6000-0x7FFF for mappers 0, 1, 3 and 4 whatever the cartridge has; no test reads the log's first line on a cynes run.
 - T-747's check: four mutations survive (the screen-restore asserts can't fail on our cartridge, whose screen never changes after frame 1; held buttons across `power_on` untested; the runner's final notebook save masked by batch saves; the AC 7 test reads absolute imports only).
 - T-743's check: the big-endian path in `_spent` is untested; AC 6 (training unchanged) was measured, not an automated test; `_run_out_value` takes `held_at` from the spent finding (accepted by the planner); risk on a real game: fewest falls first may put one-fall bytes ahead of the real lives counter, with `LIVES_TRIES` 3. Read the spent finding's order in the next real run.
 - T-739's check: nothing tests that `usable_sign` keeps the sign's order. T-741's check: two mutations survive: `_same_moment` compared on the frame only (no test has the same frame with different memory), and the without-plays' own repeat check ignored (the noisy test breaks the with-plays too). Add tests for both in a later task.

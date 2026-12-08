@@ -305,3 +305,64 @@ def test_reach_play_finds_play_and_the_right_left_sign(adapter: EmulatorAdapter)
     assert found.presses == ()
     assert {"P1 Right", "P1 Left"} <= set(found.responsive)
     assert adapter.write_log.is_clean  # it only pressed buttons
+
+
+# --- the package's unset frame flag at power-on (seen on Windows CI) -------------------------
+
+
+class _FakeNES:
+    """Stands in for the package's emulator: its state is [frame ready, frames run, cpu ticks],
+    and a new one's frame-ready flag is whatever ``flag`` says (the package leaves it unset)."""
+
+    flag = 0
+
+    def __init__(self, _path: str) -> None:
+        import numpy as np  # noqa: PLC0415
+
+        self._np = np
+        self.state = np.array([type(self).flag, 0, 0], dtype=np.uint8)
+        self.controller = 0
+
+    def save(self) -> object:
+        return self.state.copy()
+
+    def load(self, dump: object) -> None:
+        self.state = self._np.array(dump, dtype=self._np.uint8)
+
+    def step(self, frames: int = 1) -> object:
+        for _ in range(frames):
+            if self.state[0]:  # as the package does: a frame said ready runs nothing
+                self.state[0] = 0
+                continue
+            self.state[1] += 1
+            self.state[2] += 7
+        return self._np.zeros((240, 256, 3), dtype=self._np.uint8)
+
+    @property
+    def has_crashed(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize("flag", [0, 1, 0x5A])
+def test_power_on_is_the_same_whatever_the_unset_flag_holds(
+    flag: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types  # noqa: PLC0415
+
+    from ai_goblin_gamer.adapters import headless  # noqa: PLC0415
+
+    fake = types.SimpleNamespace(NES=_FakeNES)
+    monkeypatch.setattr(headless, "_load_package", lambda: fake)
+    monkeypatch.setattr(_FakeNES, "flag", flag)
+    made = headless.HeadlessAdapter(write_cartridge(tmp_path))
+    made.connect()
+    nes = made._nes
+    assert isinstance(nes, _FakeNES)
+    assert nes.state.tolist() == [0, 0, 0]  # no frame ready, none played
+    assert made.current_frame().number == 0
+    made.advance_frames(1)
+    assert nes.state.tolist() == [0, 1, 7]  # the first frame played is a whole frame
+    made.power_on()
+    assert made._nes is not nes
+    assert made._nes.state.tolist() == [0, 0, 0]
+    made.disconnect()

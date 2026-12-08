@@ -72,6 +72,25 @@ def _load_package() -> Any:
         raise AdapterError(MISSING) from exc
 
 
+def _settled(nes: Any) -> Any:
+    """The new emulator at the same power-on every time.
+
+    The package (0.1.2) leaves one flag of a new emulator unset: whether a frame is ready.
+    Where the memory it gets happens to say yes (seen on Windows), the first frame played
+    after power-on runs nothing at all, so two power-ons could differ by a frame. Here the
+    flag is settled to "no frame ready" by playing one frame with no button held: if that ran
+    nothing, only the flag changed and the emulator is kept as it now is; if it ran a frame,
+    the state from before it is loaded back. Either way no frame has been played, and the
+    game's memory is as the emulator powered on with it.
+    """
+    before = nes.save().copy()
+    nes.controller = 0
+    nes.step(1)
+    if int((nes.save() != before).sum()) > 1:  # a whole frame ran: undo it
+        nes.load(before)
+    return nes
+
+
 @dataclass(frozen=True, slots=True)
 class _Saved:
     """A save state held here: the package's dump, the frame number and the screen."""
@@ -110,7 +129,7 @@ class HeadlessAdapter(EmulatorAdapter):
 
     def _start(self) -> None:
         """Power the console on with the game: a new emulator, from frame 0."""
-        self._nes = self._package.NES(str(self._path))
+        self._nes = _settled(self._package.NES(str(self._path)))
         self._frame = 0
         self._screen = bytes(WIDTH * HEIGHT * 3)  # nothing drawn yet
         self._nes.controller = self._controller

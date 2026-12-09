@@ -20,11 +20,18 @@ buttons of the sign, each held, push some byte of the sign's memory areas apart 
 bytes may hold the position. A choice that moves once per press, the pad's own state (a fixed
 difference) and the game moving something by itself the same under both holds are not
 control. A screen where the pad steers something steadily does count (a known limit).
+
+``back_into_play`` (T-748c) gets the game back into play by itself when control has stayed
+away: some games go on by themselves, so it first plays ``BACK_CHECK`` frames of nothing at a
+time, up to ``BACK_PATIENCE``, asking ``control`` after each; if control is still away it runs
+the way-in search (``reach_play``) from the moment the game is at, then asks ``control`` once
+more. It writes nothing and leaves no button held.
 """
 
 from __future__ import annotations
 
 import contextlib
+import logging
 from dataclasses import dataclass
 
 import numpy as np
@@ -40,9 +47,14 @@ from ai_goblin_gamer.understanding.starting import (
     Opposed,
     PlayStart,
     _step,
+    reach_play,
 )
 
+LOG = logging.getLogger(__name__)
+
 PLAY_FRAMES = 20  # frames each button is held for, as in the control experiments
+BACK_CHECK = 300  # frames of nothing between two looks at control while waiting (T-748c)
+BACK_PATIENCE = 1800  # the most frames of nothing played before the way-in search (T-748c)
 
 
 def play_sign(notebook: Notebook) -> Opposed:
@@ -245,3 +257,67 @@ def control(
     adapter.set_buttons(())
     adapter.release_state(back)
     return Control(moves, frames)
+
+
+@dataclass(frozen=True)
+class WayBack:
+    """What ``back_into_play`` did (T-748c): whether control is back; the frames of nothing
+    played before control came back by itself or before the search began; and what the way-in
+    search found from that moment (None when it wasn't run)."""
+
+    back: bool
+    waited: int
+    way: PlayStart | None
+
+
+def back_into_play(
+    adapter: EmulatorAdapter,
+    opposed: Opposed,
+    *,
+    check: int = BACK_CHECK,
+    patience: int = BACK_PATIENCE,
+) -> WayBack | None:
+    """Get back into play from where the game is, when control has stayed away (T-748c).
+
+    ``control`` is asked at the current moment: None (no usable sign): None, nothing played.
+    In control: back, nothing played. Else, while fewer than ``patience`` frames of nothing
+    have been played: ``check`` frames of nothing, then ``control`` again; in control: back,
+    with the frames waited. Still away: the way-in search (``reach_play``, its own bounds) from
+    the moment the game is at, then ``control`` once more; the game is left where the search
+    left it. Nothing is written; no button is left held, on an error too.
+    """
+    _count(check, "check", 1)
+    _count(patience, "patience", 1)
+    try:
+        now = control(adapter, opposed)
+        if now is None:
+            return None
+        if now.held:
+            LOG.info("Back into play: control came back by itself after 0 frames")
+            return WayBack(True, 0, None)
+        waited = 0
+        while waited < patience:
+            adapter.set_buttons(())
+            adapter.advance_frames(check)
+            waited += check
+            now = control(adapter, opposed)
+            if now is not None and now.held:
+                LOG.info("Back into play: control came back by itself after %d frames", waited)
+                return WayBack(True, waited, None)
+        adapter.set_buttons(())
+        way = reach_play(adapter)
+        adapter.set_buttons(())
+        now = control(adapter, opposed)
+        back = now is not None and now.held
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons(())
+        raise
+    LOG.info(
+        "Back into play: after %d frames of nothing the way-in search pressed %d button(s): "
+        "control is %s",
+        waited,
+        len(way.presses),
+        "back" if back else "still away",
+    )
+    return WayBack(back, waited, way)

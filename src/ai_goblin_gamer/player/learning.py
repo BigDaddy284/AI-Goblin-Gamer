@@ -14,20 +14,21 @@ with the end of the step before:
 - +0.01 for each (area, address, value) of the explore places (``aims_for``) never seen
   before in this practice (counted over the whole practice, not each attempt).
 
-An attempt starts from ``start`` (a save state: the clean start) and ends when lives go down
-(when no cheat is on) or after ``episode_frames``. When the lab knows the sign of play (the
-"how play starts" finding's opposed bytes), it also asks every ``PLAY_CHECK`` frames how much of
-that sign answers (``control``, T-748b; T-736 asked ``in_play``). In control (at least four
-fifths of the sign answer) the count of checks without control goes back to 0; out of it the
-count goes up, and when it reaches ``LOST_CHECKS`` the game has ended, and the attempt ends with
-the lives penalty (unless lives already went down at that step). A jump or a hit in live play
-leaves control away for a check or two; a screen where a few bytes answer for good (a choice
-screen) is not in control. The count starts at 0 with each attempt. With a cheat
-given, it is on from the first action, and between actions too (T-736: switching it around
-every action was slow); it is switched off and verified off at every in-play check, when an
-attempt ends or the game is put back to the start, on an error and at the end, so no save state
-is taken or loaded with it on. Without one nothing is ever written. At the end of practice one log
-line says how many attempts ended because the game was no longer in play.
+An attempt starts from ``start`` (a save state: the clean start) and ends when lives go down (when
+no cheat is on) or after ``episode_frames``. When the lab knows the sign of play (the "how play
+starts" finding's opposed bytes), it also asks every ``PLAY_CHECK`` frames whether the pad steers
+something steadily (``control``, T-748b; T-736 asked ``in_play``). In control (two opposed buttons
+of the sign, each held, push some byte of the sign's memory areas steadily apart, at ``MIN_MOVES``
+frames or more of the hold) the count of checks without control goes back to 0; out of it the count
+goes up, and when it reaches ``LOST_CHECKS`` the game has ended, and the attempt ends with the
+lives penalty (unless lives already went down at that step). A jump or a hit in live play leaves
+control away for a check or two; a screen where a byte moves once per press (a choice screen) is
+not in control. The count starts at 0 with each attempt. With a cheat given, it is on from the
+first action, and between actions too (T-736: switching it around every action was slow); it is
+switched off and verified off at every in-play check, when an attempt ends or the game is put back
+to the start, on an error and at the end, so no save state is taken or loaded with it on. Without
+one nothing is ever written. At the end of practice one log line says how many attempts ended
+because the game was no longer in play.
 """
 
 from __future__ import annotations

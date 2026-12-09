@@ -1,7 +1,7 @@
-"""T-748b2: ``control`` corrected. A byte counts only when one button of an opposed pair pushes it
-up and the other pushes it down, each measured against holding nothing from the same moment;
-and the game is in control only if it also goes on by itself ("alive", the bytes that change
-while nothing is held) at ``alive_least`` or more, a quarter of alive at the start of play
+"""T-748b2 (with its plan change 1): ``control`` asks that the game also goes on by itself.
+``moves`` stays T-748b's rule (the gap between two opposed buttons' holds); the game is in
+control only if it also goes on by itself ("alive", the bytes that change while nothing is held
+from the same moment) at ``alive_least`` or more, a quarter of alive at the start of play
 (``alive_least_of``). ``back_into_play`` and practice hand that least on.
 
 Every game here is scripted in the test (AC 1 to 7); nothing in it is any real game's.
@@ -67,6 +67,11 @@ SIGN = (("RAM", 0, "Right", "Left"),)
 # A rule says a byte's next value from (its value, the buttons held, the buttons newly pressed,
 # frames since the buttons were last set, the game itself); anything without a rule stays still.
 Rule = Callable[[int, frozenset[Button], frozenset[Button], int, "Scripted"], int]
+
+
+def wall(value: int, held: frozenset[Button], *_: object) -> int:
+    """Against a wall: Right can't move it; one down a frame under Left."""
+    return value - (LEFT in held)
 
 
 def steer(value: int, held: frozenset[Button], *_: object) -> int:
@@ -234,15 +239,24 @@ def moment(game: Scripted) -> tuple[bytes, bytes, int, frozenset[Button], int]:
     )
 
 
-# --- AC 1: the rule, each button against doing nothing -------------------------------------------
+# --- AC 1: moves, T-748b's rule (the gap between the two holds of a pair) ------------------------
+
+
+def test_ac1_a_wall_is_held() -> None:
+    """Plan change 1's test: the raising button can't move the byte (a wall) while the lowering
+    one moves it every frame: held."""
+    game = connected(ram(b0=wall))
+    found = control(game, SIGN)
+    assert found == Control(PLAY_FRAMES, PLAY_FRAMES, 0)
+    assert found.held
 
 
 @pytest.mark.parametrize(
     ("rule", "moves"),
     [
-        (steer, PLAY_FRAMES),  # one button up a step a frame, the other down; nothing leaves it
-        (raise_only, 0),  # only Right moves it: Left leaves it as nothing does
-        (lower_only, 0),  # only Left moves it
+        (steer, PLAY_FRAMES),  # one button up a step a frame, the other down
+        (raise_only, PLAY_FRAMES),  # only Right moves it (T-748b's rule counts it)
+        (lower_only, PLAY_FRAMES),  # only Left moves it
         (floor, PLAY_FRAMES),  # the game moves it; the buttons push it further and back
         (drift, 0),  # the game moves it the same under every hold
         (press, 1),  # once per press: at most 1
@@ -251,7 +265,7 @@ def moment(game: Scripted) -> tuple[bytes, bytes, int, frozenset[Button], int]:
         (pad, 1),  # a fixed difference from the first frame
     ],
 )
-def test_ac1_a_byte_counts_only_pushed_both_ways_against_nothing(rule: Rule, moves: int) -> None:
+def test_ac1_moves_are_the_gap_between_the_two_holds(rule: Rule, moves: int) -> None:
     game = connected(ram(b0=rule))
     game.advance_frames(30)
     before = moment(game)
@@ -307,6 +321,7 @@ def test_ac1_a_pair_named_either_way_round_is_asked_the_same() -> None:
 
 
 def test_ac2_alive_counts_the_bytes_that_change_while_nothing_is_held() -> None:
+    # (plan change 1's mutation: alive counted over the buttons' holds would count RAM 4 and 5)
     rules = {
         **ram(b1=drift, b2=toggle, b3=once, b4=steer, b5=raise_only),
         ("WORK", 0): drift,  # an area the sign has no place in: not read
@@ -685,18 +700,19 @@ def test_ac7_no_least_line_without_a_sign(caplog: pytest.LogCaptureFixture) -> N
 
 def test_ac7_the_module_texts_say_the_rule() -> None:
     text = " ".join((playing.__doc__ or "").split())
-    assert "one button of an opposed pair pushes it up and the other pushes it down" in text
-    assert "each measured against doing nothing" in text
-    assert "A byte only one button moves" in text
+    assert "the gap between the two holds, as T-748b" in text
+    assert "A character that can go only one way (against a wall) is still steered" in text
     assert '"Alive" is how many bytes of those areas change while nothing is held' in text
     assert "a quarter of alive at the start of play" in text
     assert "Every ``control`` it asks is handed the same ``alive_least``" in text
     text = " ".join((learning_module.__doc__ or "").split())
-    assert "each against holding nothing from the same moment" in text
+    assert "two opposed buttons of the sign, each held, push some byte" in text
+    assert "change while nothing is held from the same moment (alive)" in text
     assert "at least a quarter (``ALIVE_SHARE``) of what they were at the start of play" in text
     assert "worked out once, at the first start of the practice" in text
     assert "scrolls a picture while nothing goes on by itself, is not in control" in text
     text = " ".join((control.__doc__ or "").split())
     assert "First nothing is held for ``frames`` frames" in text
+    assert "(the hold of nothing is used for this only)" in text
     assert "``alive``: the bytes of those areas" in text
     assert BACK_CHECK == 300

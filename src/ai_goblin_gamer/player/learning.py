@@ -17,24 +17,24 @@ with the end of the step before:
 An attempt starts from ``start`` (a save state: the clean start) and ends when lives go down (when
 no cheat is on) or after ``episode_frames``. When the lab knows the sign of play (the "how play
 starts" finding's opposed bytes), it also asks every ``PLAY_CHECK`` frames whether the pad steers
-something steadily while the game goes on by itself (``control``, T-748b corrected by T-748b2;
-T-736 asked ``in_play``). In control: one button of an opposed pair of the sign pushes some byte of
-the sign's memory areas up and the other pushes it down, each against holding nothing from the same
-moment, at ``MIN_MOVES`` frames or more of the hold, and the bytes that change while nothing is
-held (alive) are at least a quarter (``ALIVE_SHARE``) of what they were at the start of play. That
-least is worked out once, at the first start of the practice (``alive_least_of``), and handed to
-every check. In control the count of checks without control goes back to 0; out of it the count
-goes up, and when it reaches ``LOST_CHECKS`` the game has ended, and the attempt ends with the
-lives penalty (unless lives already went down at that step). A jump or a hit in live play leaves
-control away for a check or two; a screen where a byte moves once per press (a choice screen), or
-where the pad scrolls a picture while nothing goes on by itself, is not in control. The count
-starts at 0 with each attempt. With a cheat given, it is on from the first action, and between
-actions too (T-736: switching it around every action was slow); it is switched off and verified off
-at every in-play check, when an attempt ends or the game is put back to the start, on an error and
-at the end, so no save state is taken or loaded with it on (the look at the first start too).
-Without one nothing is ever written. At the first start one log line says how many bytes changed
-while nothing was held and the least for in control; at the end of practice one says how many
-attempts ended because the game was no longer in play.
+something steadily while the game goes on by itself (``control``, T-748b with T-748b2's alive;
+T-736 asked ``in_play``). In control: two opposed buttons of the sign, each held, push some byte of
+the sign's memory areas steadily apart, at ``MIN_MOVES`` frames or more of the hold, and the bytes
+that change while nothing is held from the same moment (alive) are at least a quarter
+(``ALIVE_SHARE``) of what they were at the start of play. That least is worked out once, at the
+first start of the practice (``alive_least_of``), and handed to every check. In control the count
+of checks without control goes back to 0; out of it the count goes up, and when it reaches
+``LOST_CHECKS`` the game has ended, and the attempt ends with the lives penalty (unless lives
+already went down at that step). A jump or a hit in live play leaves control away for a check or
+two; a screen where a byte moves once per press (a choice screen), or where the pad scrolls a
+picture while nothing goes on by itself, is not in control. The count starts at 0 with each
+attempt. With a cheat given, it is on from the first action, and between actions too (T-736:
+switching it around every action was slow); it is switched off and verified off at every in-play
+check, when an attempt ends or the game is put back to the start, on an error and at the end, so no
+save state is taken or loaded with it on (the look at the first start too). Without one nothing is
+ever written. At the first start one log line says how many bytes changed while nothing was held
+and the least for in control; at the end of practice one says how many attempts ended because the
+game was no longer in play.
 """
 
 from __future__ import annotations

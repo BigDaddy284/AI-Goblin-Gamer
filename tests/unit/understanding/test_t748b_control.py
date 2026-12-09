@@ -214,23 +214,16 @@ def test_ac1_controls_checks() -> None:
             Control(*(*bad, 0))
 
 
-# Updated on purpose by T-748b2 (a byte counts only when one button pushes it up and the other
-# down, each against holding nothing; ``Control`` has ``alive``). Two rows changed; the old ones:
-#         (RAISE, PLAY_FRAMES, True),  # only the raising button moves it, every frame
-#         (PAD, 1, False),  # the pad's own state: a fixed difference from the first frame
-# and the old line ``assert found == Control(moves, PLAY_FRAMES)``. The pad's state here is 1
-# under Right and 2 under Left: both raise it against nothing, neither lowers it. A pad byte one
-# button raises and the other lowers is T-748b2's own test (moves 1).
 @pytest.mark.parametrize(
     ("how", "moves", "held"),
     [
         (STEER, PLAY_FRAMES, True),  # both opposed buttons move it, one step a frame each way
-        (RAISE, 0, False),  # only the raising button moves it: Left leaves it as nothing does
+        (RAISE, PLAY_FRAMES, True),  # only the raising button moves it, every frame
         (PRESS, 1, False),  # a choice: once per press
         (SLOW3, 3, False),  # a slow repeat, three times in 20 frames
         (SLOW4, 4, True),  # and four times
         (DRIFT, 0, False),  # the game playing itself: the same under both holds
-        (PAD, 0, False),  # the pad's own state, 1 and 2: both buttons raise it
+        (PAD, 1, False),  # the pad's own state: a fixed difference from the first frame
         (None, 0, False),  # nothing moves
     ],
 )
@@ -241,8 +234,9 @@ def test_ac1_how_steadily_a_pair_pushes_a_byte_apart(
     game.advance_frames(30)
     before = moment(game)
     found = control(game, SIGN)
-    alive = PLACES if how == DRIFT else 0  # the five drifting places change with nothing held
-    assert found == Control(moves, PLAY_FRAMES, alive)
+    # T-748b2: was ``assert found == Control(moves, PLAY_FRAMES)`` (``Control`` has ``alive``:
+    # the five drifting places change while nothing is held)
+    assert found == Control(moves, PLAY_FRAMES, PLACES if how == DRIFT else 0)
     assert found.held is held
     assert moment(game) == before  # the same frame and memory, no button held, state let go
     assert game.held == frozenset()
@@ -260,15 +254,10 @@ def test_ac1_a_byte_not_in_the_sign_steered_steadily_is_control() -> None:
     assert found.held
 
 
-# Updated on purpose by T-748b2: a byte only one button moves counts no more, so the first case
-# is a byte both buttons move, wrapping under Right. The old first case:
-#     game = connected(lambda _f: {0: RAISE})
-#     game.ram[0] = 250  # under Right: 251 ... 255, 0, 1 ...; under Left it stays
-#     assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES)
-# and the second's line read ``== Control(PLAY_FRAMES, PLAY_FRAMES)``.
+# T-748b2: its two lines read ``== Control(PLAY_FRAMES, PLAY_FRAMES)`` (``Control`` has ``alive``)
 def test_ac1_a_byte_that_wraps_255_to_0_is_counted_through_the_wrap() -> None:
-    game = connected(lambda _f: {0: STEER})
-    game.ram[0] = 250  # under Right: 251 ... 255, 0, 1 ...; under Left 249, 248 ...
+    game = connected(lambda _f: {0: RAISE})
+    game.ram[0] = 250  # under Right: 251 ... 255, 0, 1 ...; under Left it stays
     assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES, 0)
     game = connected(lambda _f: {0: STEER})
     game.ram[0] = 255  # under Right 0, 1, 2 ...; under Left 254, 253 ...

@@ -405,14 +405,10 @@ def test_ac8_control_asks_every_pair_of_the_sign() -> None:
 
 
 def test_ac8_learning_says_the_measure_of_t748b_plan_change_1() -> None:
-    # Updated on purpose by T-748b2 (the module's text says the corrected rule, AC 7). The old
-    # lines were:
-    #     assert "two opposed buttons of the sign" in text
-    #     assert "steadily apart" in text
     text = " ".join((learning.__doc__ or "").split())
     assert "four fifths" not in text
-    assert "one button of an opposed pair of the sign pushes some byte" in text
-    assert "up and the other pushes it down, each against holding nothing" in text
+    assert "two opposed buttons of the sign" in text
+    assert "steadily apart" in text
 
 
 def test_ac6_a_search_that_fails_holding_a_button_is_let_go(

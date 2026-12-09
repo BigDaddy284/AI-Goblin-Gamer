@@ -14,18 +14,25 @@ copies of the area it shows, whose own bytes are in the sign already when they m
 translated or guessed: with no byte left, whether the game is in play can't be judged.
 
 ``in_play`` says whether at least one byte of the sign answers. ``control`` (T-748b, plan
-change 1) asks afresh at the moment whether the pad steers something steadily: two opposed
-buttons of the sign, each held, push some byte of the sign's memory areas apart at
-``MIN_MOVES`` frames or more. Not only the sign's own bytes: in a second kind of scene other
-bytes may hold the position. A choice that moves once per press, the pad's own state (a fixed
-difference) and the game moving something by itself the same under both holds are not
-control. A screen where the pad steers something steadily does count (a known limit).
+change 1; corrected by T-748b2) asks afresh at the moment whether the pad steers something
+steadily while the game goes on by itself. From the same moment it holds nothing, then each
+button of the sign, reading every memory area the sign's places are in after each frame. A
+byte counts only when one button of an opposed pair pushes it up and the other pushes it down,
+each measured against doing nothing, at ``MIN_MOVES`` frames or more. Not only the sign's own
+bytes: in a second kind of scene other bytes may hold the position. A byte only one button
+moves, a choice that moves once per press, the pad's own state (a fixed difference) and the
+game moving something by itself the same under every hold are not control. "Alive" is how
+many bytes of those areas change while nothing is held: in play the game goes on by itself,
+and a screen where the pad only scrolls a picture hardly does. So control also asks that
+alive is at least ``alive_least``; the lab takes a quarter of alive at the start of play
+(``ALIVE_SHARE``, ``alive_least_of``).
 
 ``back_into_play`` (T-748c) gets the game back into play by itself when control has stayed
 away: some games go on by themselves, so it first plays ``BACK_CHECK`` frames of nothing at a
 time, up to ``BACK_PATIENCE``, asking ``control`` after each; if control is still away it runs
 the way-in search (``reach_play``) from the moment the game is at, then asks ``control`` once
-more. It writes nothing and leaves no button held.
+more. Every ``control`` it asks is handed the same ``alive_least`` (T-748b2). It writes nothing
+and leaves no button held.
 """
 
 from __future__ import annotations
@@ -55,6 +62,7 @@ LOG = logging.getLogger(__name__)
 PLAY_FRAMES = 20  # frames each button is held for, as in the control experiments
 BACK_CHECK = 300  # frames of nothing between two looks at control while waiting (T-748c)
 BACK_PATIENCE = 1800  # the most frames of nothing played before the way-in search (T-748c)
+ALIVE_SHARE = (1, 4)  # in control, alive is at least this share of alive at the start (T-748b2)
 
 
 def play_sign(notebook: Notebook) -> Opposed:
@@ -161,17 +169,24 @@ def _count(value: object, name: str, least: int) -> int:
 
 @dataclass(frozen=True)
 class Control:
-    """Whether the pad steers something steadily at a moment (T-748b, plan change 1): of
-    ``frames`` frames, the most ``moves`` at which two opposed buttons of the sign pushed some
-    byte's gap one way. ``held`` when that is at least ``MIN_MOVES`` (or every frame, when there
-    are fewer frames than that)."""
+    """Whether the pad steers something steadily at a moment while the game goes on by itself
+    (T-748b, plan change 1; T-748b2): of ``frames`` frames, the most ``moves`` at which one
+    button of an opposed pair of the sign pushed some byte up and the other pushed it down,
+    each against doing nothing; ``alive``, the bytes that changed while nothing was held; and
+    ``alive_least``, the least alive asked. ``held`` when the moves are at least ``MIN_MOVES``
+    (or every frame, when there are fewer frames than that) and alive is at least
+    ``alive_least``."""
 
     moves: int
     frames: int
+    alive: int
+    alive_least: int = 0
 
     def __post_init__(self) -> None:
         _count(self.frames, "frames", 1)
         _count(self.moves, "moves", 0)
+        _count(self.alive, "alive", 0)
+        _count(self.alive_least, "alive_least", 0)
         if self.moves > self.frames:
             raise InvalidValueError(
                 f"moves ({self.moves}) can't be more than the {self.frames} frames"
@@ -179,19 +194,29 @@ class Control:
 
     @property
     def held(self) -> bool:
-        """Whether the game is in control: some byte was pushed apart at ``MIN_MOVES`` frames."""
-        return self.moves >= min(MIN_MOVES, self.frames)
+        """Whether the game is in control: some byte was pushed both ways at ``MIN_MOVES``
+        frames, and the game went on by itself at ``alive_least`` bytes or more."""
+        return self.moves >= min(MIN_MOVES, self.frames) and self.alive >= self.alive_least
+
+
+def alive_least_of(control: Control) -> int:
+    """The least alive for in control from a ``Control`` taken at the start of play: its
+    ``alive`` times ``ALIVE_SHARE``, rounded up (T-748b2)."""
+    if not isinstance(control, Control):
+        raise InvalidValueError(f"expected a Control, got {control!r}")
+    share, whole = ALIVE_SHARE
+    return -(-control.alive * share // whole)
 
 
 def _hold_areas(
-    adapter: EmulatorAdapter, button: str, frames: int, areas: list[tuple[str, int]]
+    adapter: EmulatorAdapter, button: str | None, frames: int, areas: list[tuple[str, int]]
 ) -> npt.NDArray[np.int16]:
-    """Hold ``button`` for ``frames`` frames from where the game is, reading each of ``areas``
-    (name, size) whole after each frame (one read an area): a row of the areas' bytes, one
-    after the other, for each frame. The game is left where the hold ended, the button still
-    held (as ``in_play``'s holds: the next hold sets its own, and ``control`` lets go at the
-    end, so the emulator is asked no more than ``in_play`` asked it)."""
-    adapter.set_buttons((Button(button),))
+    """Hold ``button`` (None: nothing) for ``frames`` frames from where the game is, reading
+    each of ``areas`` (name, size) whole after each frame (one read an area): a row of the
+    areas' bytes, one after the other, for each frame. The game is left where the hold ended,
+    the button still held (as ``in_play``'s holds: the next hold sets its own, and ``control``
+    lets go at the end, so the emulator is asked no more than ``in_play`` asked it)."""
+    adapter.set_buttons(() if button is None else (Button(button),))
     rows = []
     for _ in range(frames):
         adapter.advance_frames(1)
@@ -199,36 +224,59 @@ def _hold_areas(
     return np.frombuffer(b"".join(rows), dtype=np.uint8).reshape(frames, -1).astype(np.int16)
 
 
-def _most_moves(one: npt.NDArray[np.int16], other: npt.NDArray[np.int16]) -> int:
-    """For each byte, the gap between two holds' reads at each frame (modulo 256), and from one
-    frame to the next (from a gap of 0 before the first) whether it grew or shrank, by the
-    signed step modulo 256 (``_step``); the byte's moves are the larger count. The most of any
-    byte."""
-    gaps = (one - other) % 256
+def _ways(
+    held: npt.NDArray[np.int16], nothing: npt.NDArray[np.int16]
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    """For each byte, the gap between a button's hold and the hold of nothing at each frame
+    (modulo 256), and from one frame to the next (from a gap of 0 before the first) whether it
+    grew or shrank, by the signed step modulo 256 (``_step``): the frames it grew, and the
+    frames it shrank (T-748b2)."""
+    gaps = (held - nothing) % 256
     before = np.vstack([np.zeros((1, gaps.shape[1]), dtype=np.int16), gaps[:-1]])
     steps = (gaps - before + 128) % 256 - 128
-    grew = (steps > 0).sum(axis=0)
-    shrank = (steps < 0).sum(axis=0)
-    return int(max(np.max(grew), np.max(shrank))) if grew.size else 0
+    return (steps > 0).sum(axis=0), (steps < 0).sum(axis=0)
+
+
+def _most_moves(
+    one: tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]],
+    other: tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]],
+) -> int:
+    """For a pair's two buttons' (up, down) against nothing: for each byte, the frames one
+    pushed it up while the other pushed it down, the fewer of the two, either way round. The
+    most of any byte."""
+    (up_one, down_one), (up_other, down_other) = one, other
+    both = np.maximum(np.minimum(up_one, down_other), np.minimum(down_one, up_other))
+    return int(np.max(both)) if both.size else 0
 
 
 def control(
-    adapter: EmulatorAdapter, opposed: Opposed, *, frames: int = PLAY_FRAMES
+    adapter: EmulatorAdapter,
+    opposed: Opposed,
+    *,
+    frames: int = PLAY_FRAMES,
+    alive_least: int = 0,
 ) -> Control | None:
-    """Whether the pad steers something steadily at the current moment (T-748b, plan change 1).
+    """Whether the pad steers something steadily at the current moment while the game goes on
+    by itself (T-748b, plan change 1; corrected by T-748b2).
 
     The usable places as ``in_play`` takes them (``usable_sign``); None when none is left. Asked
     afresh at the moment, not of the sign's own bytes alone (a second kind of scene may hold
-    the position in other bytes): each different button the places name (in order of first
-    appearance, raising before lowering) is held once for ``frames`` frames from the current
-    moment, every memory area the places are in read whole after each frame, the game put back
-    after each hold. For each different pair of buttons a place opposes (whichever raises) and
-    each byte of those areas, the gap between the two holds' reads is followed frame by frame
-    (``_most_moves``); ``moves`` is the most over all pairs and bytes. The game is left at the
-    moment it was called at, no button held, the save state let go; on an error it is put back
-    the same way and the error raised. Nothing is written.
+    the position in other bytes). First nothing is held for ``frames`` frames from the current
+    moment; then each different button the places name (in order of first appearance, raising
+    before lowering) is held once for ``frames`` frames from the same moment; every memory area
+    the places are in is read whole after each frame, and the game is put back after each hold.
+    ``alive``: the bytes of those areas whose read at some frame of the hold of nothing differs
+    from their read at its first frame. For each button and byte, the gap to the hold of
+    nothing is followed frame by frame (``_ways``): the frames it grew and the frames it shrank.
+    For each different pair of buttons a place opposes and each byte, the frames one button
+    pushed it up while the other pushed it down, the fewer, either way round (``_most_moves``);
+    ``moves`` is the most over all pairs and bytes. ``alive_least`` (0 or more) is the least
+    alive asked for in control. The game is left at the moment it was called at, no button
+    held, the save state let go; on an error it is put back the same way and the error raised.
+    Nothing is written.
     """
     _count(frames, "frames", 1)
+    _count(alive_least, "alive_least", 0)
     places = usable_sign(adapter, opposed)
     if not places:
         return None
@@ -240,14 +288,17 @@ def control(
     ]
     back = adapter.save_state()
     try:
-        reads: dict[str, npt.NDArray[np.int16]] = {}
+        nothing = _hold_areas(adapter, None, frames, areas)
+        adapter.load_state(back)
+        ways = {}
         for name in buttons:
-            reads[name] = _hold_areas(adapter, name, frames, areas)
+            ways[name] = _ways(_hold_areas(adapter, name, frames, areas), nothing)
             adapter.load_state(back)
+        alive = int(np.count_nonzero((nothing != nothing[0]).any(axis=0)))
         moves = 0
         for pair in pairs:
             one, other = sorted(pair)  # two buttons: a place never opposes a button to itself
-            moves = max(moves, _most_moves(reads[one], reads[other]))
+            moves = max(moves, _most_moves(ways[one], ways[other]))
     except BaseException:
         with contextlib.suppress(GoblinError):
             adapter.set_buttons(())
@@ -256,7 +307,7 @@ def control(
         raise
     adapter.set_buttons(())
     adapter.release_state(back)
-    return Control(moves, frames)
+    return Control(moves, frames, alive, alive_least)
 
 
 @dataclass(frozen=True)
@@ -274,6 +325,7 @@ def back_into_play(
     adapter: EmulatorAdapter,
     opposed: Opposed,
     *,
+    alive_least: int = 0,
     check: int = BACK_CHECK,
     patience: int = BACK_PATIENCE,
 ) -> WayBack | None:
@@ -284,12 +336,14 @@ def back_into_play(
     have been played: ``check`` frames of nothing, then ``control`` again; in control: back,
     with the frames waited. Still away: the way-in search (``reach_play``, its own bounds) from
     the moment the game is at, then ``control`` once more; the game is left where the search
-    left it. Nothing is written; no button is left held, on an error too.
+    left it. Every ``control`` is asked with ``alive_least`` (a whole number, 0 or more; T-748b2).
+    Nothing is written; no button is left held, on an error too.
     """
+    _count(alive_least, "alive_least", 0)
     _count(check, "check", 1)
     _count(patience, "patience", 1)
     try:
-        now = control(adapter, opposed)
+        now = control(adapter, opposed, alive_least=alive_least)
         if now is None:
             return None
         if now.held:
@@ -300,14 +354,14 @@ def back_into_play(
             adapter.set_buttons(())
             adapter.advance_frames(check)
             waited += check
-            now = control(adapter, opposed)
+            now = control(adapter, opposed, alive_least=alive_least)
             if now is not None and now.held:
                 LOG.info("Back into play: control came back by itself after %d frames", waited)
                 return WayBack(True, waited, None)
         adapter.set_buttons(())
         way = reach_play(adapter)
         adapter.set_buttons(())
-        now = control(adapter, opposed)
+        now = control(adapter, opposed, alive_least=alive_least)
         back = now is not None and now.held
     except BaseException:
         with contextlib.suppress(GoblinError):

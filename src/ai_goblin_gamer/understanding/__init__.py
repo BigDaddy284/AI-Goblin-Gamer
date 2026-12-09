@@ -90,10 +90,12 @@ from ai_goblin_gamer.understanding.play_rules import (
     make_rule,
 )
 from ai_goblin_gamer.understanding.playing import (
+    ALIVE_SHARE,
     BACK_CHECK,
     BACK_PATIENCE,
     Control,
     WayBack,
+    alive_least_of,
     back_into_play,
     control,
     in_play,
@@ -154,6 +156,7 @@ from ai_goblin_gamer.understanding.together import TOGETHER, Held, Together, lea
 from ai_goblin_gamer.understanding.views import NO_VIEWS, VIEWS, view_claim, views_finding
 
 __all__ = [
+    "ALIVE_SHARE",
     "BACK_CHECK",
     "BACK_PATIENCE",
     "BIG_CHANGE",
@@ -230,6 +233,7 @@ __all__ = [
     "Verdict",
     "Watched",
     "WayBack",
+    "alive_least_of",
     "allowed_confidence",
     "back_into_play",
     "candidate_series",

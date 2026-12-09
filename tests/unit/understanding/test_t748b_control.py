@@ -196,31 +196,41 @@ def moment(game: Steer) -> tuple[bytes, bytes, int, frozenset[Button], int]:
 # --- AC 1: whether the pad steers something steadily ------------------------------------------
 
 
+# Updated on purpose by T-748b2: ``Control`` has ``alive`` (the bytes that change while nothing
+# is held), given here as 0; the checks are T-748b's. The old lines read ``Control(20, 20)``,
+# ``Control(4, 20)`` and so on, and ``Control(*bad)``.
 def test_ac1_controls_checks() -> None:
     assert MIN_MOVES == 4
-    assert Control(20, 20).held
-    assert Control(4, 20).held
-    assert not Control(3, 20).held
-    assert not Control(0, 20).held
-    assert Control(2, 2).held  # fewer frames than MIN_MOVES: every frame
-    assert not Control(1, 2).held
-    assert Control(1, 1).held
-    assert not Control(0, 1).held
+    assert Control(20, 20, 0).held
+    assert Control(4, 20, 0).held
+    assert not Control(3, 20, 0).held
+    assert not Control(0, 20, 0).held
+    assert Control(2, 2, 0).held  # fewer frames than MIN_MOVES: every frame
+    assert not Control(1, 2, 0).held
+    assert Control(1, 1, 0).held
+    assert not Control(0, 1, 0).held
     for bad in ((-1, 20), (21, 20), (0, 0), (1, 0), (True, 20), (1, True), (1.0, 20), ("1", 20)):
         with pytest.raises(InvalidValueError):
-            Control(*bad)
+            Control(*(*bad, 0))
 
 
+# Updated on purpose by T-748b2 (a byte counts only when one button pushes it up and the other
+# down, each against holding nothing; ``Control`` has ``alive``). Two rows changed; the old ones:
+#         (RAISE, PLAY_FRAMES, True),  # only the raising button moves it, every frame
+#         (PAD, 1, False),  # the pad's own state: a fixed difference from the first frame
+# and the old line ``assert found == Control(moves, PLAY_FRAMES)``. The pad's state here is 1
+# under Right and 2 under Left: both raise it against nothing, neither lowers it. A pad byte one
+# button raises and the other lowers is T-748b2's own test (moves 1).
 @pytest.mark.parametrize(
     ("how", "moves", "held"),
     [
         (STEER, PLAY_FRAMES, True),  # both opposed buttons move it, one step a frame each way
-        (RAISE, PLAY_FRAMES, True),  # only the raising button moves it, every frame
+        (RAISE, 0, False),  # only the raising button moves it: Left leaves it as nothing does
         (PRESS, 1, False),  # a choice: once per press
         (SLOW3, 3, False),  # a slow repeat, three times in 20 frames
         (SLOW4, 4, True),  # and four times
         (DRIFT, 0, False),  # the game playing itself: the same under both holds
-        (PAD, 1, False),  # the pad's own state: a fixed difference from the first frame
+        (PAD, 0, False),  # the pad's own state, 1 and 2: both buttons raise it
         (None, 0, False),  # nothing moves
     ],
 )
@@ -231,7 +241,8 @@ def test_ac1_how_steadily_a_pair_pushes_a_byte_apart(
     game.advance_frames(30)
     before = moment(game)
     found = control(game, SIGN)
-    assert found == Control(moves, PLAY_FRAMES)
+    alive = PLACES if how == DRIFT else 0  # the five drifting places change with nothing held
+    assert found == Control(moves, PLAY_FRAMES, alive)
     assert found.held is held
     assert moment(game) == before  # the same frame and memory, no button held, state let go
     assert game.held == frozenset()
@@ -244,17 +255,24 @@ def test_ac1_a_byte_not_in_the_sign_steered_steadily_is_control() -> None:
     game = connected(lambda _f: {ELSEWHERE: STEER})
     assert [in_play(game, (place,)) for place in SIGN] == [False] * PLACES
     found = control(game, SIGN)
-    assert found == Control(PLAY_FRAMES, PLAY_FRAMES)
+    # T-748b2: was ``Control(PLAY_FRAMES, PLAY_FRAMES)`` (``Control`` has ``alive``)
+    assert found == Control(PLAY_FRAMES, PLAY_FRAMES, 0)
     assert found.held
 
 
+# Updated on purpose by T-748b2: a byte only one button moves counts no more, so the first case
+# is a byte both buttons move, wrapping under Right. The old first case:
+#     game = connected(lambda _f: {0: RAISE})
+#     game.ram[0] = 250  # under Right: 251 ... 255, 0, 1 ...; under Left it stays
+#     assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES)
+# and the second's line read ``== Control(PLAY_FRAMES, PLAY_FRAMES)``.
 def test_ac1_a_byte_that_wraps_255_to_0_is_counted_through_the_wrap() -> None:
-    game = connected(lambda _f: {0: RAISE})
-    game.ram[0] = 250  # under Right: 251 ... 255, 0, 1 ...; under Left it stays
-    assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES)
+    game = connected(lambda _f: {0: STEER})
+    game.ram[0] = 250  # under Right: 251 ... 255, 0, 1 ...; under Left 249, 248 ...
+    assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES, 0)
     game = connected(lambda _f: {0: STEER})
     game.ram[0] = 255  # under Right 0, 1, 2 ...; under Left 254, 253 ...
-    assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES)
+    assert control(game, SIGN[:1]) == Control(PLAY_FRAMES, PLAY_FRAMES, 0)
 
 
 def test_ac1_an_empty_sign_or_one_wholly_in_areas_left_out_is_none() -> None:
@@ -266,7 +284,8 @@ def test_ac1_an_empty_sign_or_one_wholly_in_areas_left_out_is_none() -> None:
     assert game.made == 0  # nothing saved, nothing played
     assert game.reads == []
     # Places in an area left out are left aside; the others are asked.
-    assert control(game, (("BUS", 0, "Right", "Left"), *SIGN)) == Control(20, 20)
+    # T-748b2: was ``== Control(20, 20)`` (``Control`` has ``alive``)
+    assert control(game, (("BUS", 0, "Right", "Left"), *SIGN)) == Control(20, 20, 0)
     assert set(game.reads) == {"RAM"}
 
 
@@ -287,11 +306,15 @@ def test_ac1_a_hold_that_fails_part_way_puts_the_game_back_and_raises() -> None:
 # --- AC 2: each button held once, each area read once a frame; frames checked ------------------
 
 
+# Updated on purpose by T-748b2: a hold of nothing comes first (its frames read too; ``holds``
+# lists only the sets of buttons held, so it doesn't show there), and ``Control`` has ``alive``.
+# The old lines: ``== Control(PLAY_FRAMES, PLAY_FRAMES)`` (twice), ``game.reads == ["RAM"] * (2 *
+# PLAY_FRAMES)`` and ``game.reads == ["RAM", "WORK"] * (4 * PLAY_FRAMES)``.
 def test_ac2_each_button_held_once_and_each_area_read_once_a_frame() -> None:
     game = connected()
-    assert control(game, SIGN) == Control(PLAY_FRAMES, PLAY_FRAMES)
+    assert control(game, SIGN) == Control(PLAY_FRAMES, PLAY_FRAMES, 0)
     assert game.holds == [("Right",), ("Left",)]  # five places, two holds
-    assert game.reads == ["RAM"] * (2 * PLAY_FRAMES)
+    assert game.reads == ["RAM"] * (3 * PLAY_FRAMES)
     # Places in two areas naming four buttons, some sharing them: each button held once, in
     # the order the places first name them (raising before lowering); each area read once a
     # frame of each hold.
@@ -304,16 +327,17 @@ def test_ac2_each_button_held_once_and_each_area_read_once_a_frame() -> None:
         ("RAM", 4, "Up", "Down"),
         ("WORK", 1, "Down", "Up"),
     )
-    assert control(game, sign) == Control(PLAY_FRAMES, PLAY_FRAMES)
+    assert control(game, sign) == Control(PLAY_FRAMES, PLAY_FRAMES, 0)
     assert game.holds == [("Right",), ("Left",), ("Up",), ("Down",)]
-    assert game.reads == ["RAM", "WORK"] * (4 * PLAY_FRAMES)
+    assert game.reads == ["RAM", "WORK"] * (5 * PLAY_FRAMES)
 
 
 def test_ac2_each_pair_is_asked_whichever_raises() -> None:
     """Only Up and Down push RAM 3 apart; the pair is named with Down raising."""
     game = connected(lambda _f: {3: STEER}, mixed=True)
-    assert control(game, (("RAM", 0, "Right", "Left"),)) == Control(0, PLAY_FRAMES)
-    assert control(game, (("RAM", 3, "Down", "Up"),)) == Control(PLAY_FRAMES, PLAY_FRAMES)
+    # T-748b2: were ``Control(0, PLAY_FRAMES)`` and ``Control(PLAY_FRAMES, PLAY_FRAMES)``
+    assert control(game, (("RAM", 0, "Right", "Left"),)) == Control(0, PLAY_FRAMES, 0)
+    assert control(game, (("RAM", 3, "Down", "Up"),)) == Control(PLAY_FRAMES, PLAY_FRAMES, 0)
 
 
 @pytest.mark.parametrize("frames", [1, 3, PLAY_FRAMES, 40])
@@ -327,8 +351,9 @@ def test_ac2_each_hold_lasts_the_frames_asked(frames: int) -> None:
         real(count)
 
     game._do_advance_frames = counting  # type: ignore[method-assign]
-    assert control(game, SIGN, frames=frames) == Control(frames, frames)
-    assert sum(advanced) == 2 * frames
+    # T-748b2: were ``== Control(frames, frames)`` and ``== 2 * frames`` (a hold of nothing first)
+    assert control(game, SIGN, frames=frames) == Control(frames, frames, 0)
+    assert sum(advanced) == 3 * frames
 
 
 @pytest.mark.parametrize("frames", [0, -1, True, 1.5, "20", None])
@@ -470,7 +495,7 @@ def test_ac4_a_screen_where_a_byte_moves_once_per_press_ends_at_the_fourth_check
     # in_play says True there: main's rule (the first check where nothing answers) never
     # ends it.
     assert in_play(game, SIGN) is True
-    assert control(game, SIGN) == Control(1, PLAY_FRAMES)
+    assert control(game, SIGN) == Control(1, PLAY_FRAMES, 0)  # T-748b2: was Control(1, PLAY_FRAMES)
     env = GameEnvironment(game, notebook(), start=game.save_state())
     steps = attempt(env)
     assert steps[-1] == (LOST_CHECKS * PLAY_CHECK, LIVES_PENALTY, True)
@@ -501,9 +526,13 @@ def test_ac4_with_a_cheat_on_it_is_switched_off_before_each_check(
     on_at_check: list[bool] = []
     real = control
 
-    def spy(adapter: EmulatorAdapter, sign: object) -> Control | None:
+    # Updated on purpose by T-748b2: ``control`` gets the least alive as a keyword, and is asked
+    # once more at the first start (the cheat off there too). The old lines were
+    # ``def spy(adapter: EmulatorAdapter, sign: object) -> Control | None:``,
+    # ``return real(adapter, sign)`` and ``assert on_at_check == [False] * LOST_CHECKS``.
+    def spy(adapter: EmulatorAdapter, sign: object, **options: int) -> Control | None:
         on_at_check.append(engine.any_on)
-        return real(adapter, sign)  # type: ignore[arg-type]
+        return real(adapter, sign, **options)  # type: ignore[arg-type]
 
     monkeypatch.setattr(learning_module, "control", spy)
     env = GameEnvironment(
@@ -511,7 +540,7 @@ def test_ac4_with_a_cheat_on_it_is_switched_off_before_each_check(
     )
     steps = attempt(env)
     assert steps[-1] == (LOST_CHECKS * PLAY_CHECK, LIVES_PENALTY, True)
-    assert on_at_check == [False] * LOST_CHECKS
+    assert on_at_check == [False] * (1 + LOST_CHECKS)
     assert not engine.any_on
     assert env.ended_games == 1
 
@@ -535,9 +564,11 @@ def test_ac5_practice_says_how_many_attempts_ended_out_of_play(
     )
     assert len(practice.attempts) == 5
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Practice: ")]
+    # T-748b2: the first line is new (the least alive, worked out at the first start)
     assert lines == [
+        "Practice: at the start 0 byte(s) change while nothing is held; in control needs 0 or more",
         "Practice: 5 of 5 attempt(s) ended because the game was no longer in play "
-        "(control away at 4 checks in a row)"
+        "(control away at 4 checks in a row)",
     ]
 
 
@@ -556,7 +587,9 @@ def test_ac5_the_log_line_counts_only_the_attempts_that_ended_out_of_play(
     )
     assert len(practice.attempts) == 3
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Practice: ")]
+    # T-748b2: the first line is new (the least alive, worked out at the first start)
     assert lines == [
+        "Practice: at the start 0 byte(s) change while nothing is held; in control needs 0 or more",
         "Practice: 0 of 3 attempt(s) ended because the game was no longer in play "
-        "(control away at 4 checks in a row)"
+        "(control away at 4 checks in a row)",
     ]

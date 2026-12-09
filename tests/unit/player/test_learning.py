@@ -303,7 +303,10 @@ def test_t743_the_game_part_is_each_attempts_rewards_without_the_new_place_bonus
     game.script = {}
     monkeypatch.setattr(learning_module, "PLAY_CHECK", 4)
     env.sign = (("RAM", MOVED, "Right", "Left"),)
-    monkeypatch.setattr(learning_module, "control", lambda *_: Control(0, 1))
+    # Updated on purpose by T-748b2 (``Control`` has ``alive``; practice hands ``control`` the
+    # least alive, a keyword, and asks it at the first start with a sign too). The old line was:
+    #     monkeypatch.setattr(learning_module, "control", lambda *_: Control(0, 1))
+    monkeypatch.setattr(learning_module, "control", lambda *_, **__: Control(0, 1, 0))
     env.reset()
     _, first, _ = env.step(2)  # RAM 0x0005 goes to 2: seen before, nothing
     _, second, done = env.step(2)  # to 4, new; the first check without control
@@ -399,13 +402,24 @@ def test_d1_with_a_cheat_on_a_fall_of_lives_doesnt_end_the_attempt_but_its_lengt
     monkeypatch.setattr(learning_module, "PLAY_CHECK", 2)
     env.sign = (("RAM", MOVED, "Right", "Left"),)
     checked: list[bool] = []
+
     # Updated on purpose by T-748b: practice asks ``control`` where it asked ``in_play``; the
     # old line spied on "in_play" the same way.
-    monkeypatch.setattr(learning_module, "control", lambda *_: checked.append(engine.any_on))
+    # Updated on purpose by T-748b2: ``control`` gets the least alive as a keyword, and is asked
+    # once more, at the first start with the sign, for that least (the cheat off there too). The
+    # old lines were:
+    #     monkeypatch.setattr(learning_module, "control", lambda *_: checked.append(engine.any_on))
+    #     ...
+    #     assert checked == [False, False]
+    def spy(*_: object, **__: object) -> Control:
+        checked.append(engine.any_on)
+        return Control(0, 1, 0)
+
+    monkeypatch.setattr(learning_module, "control", spy)
     env.reset()
     env.step(0)
     env.step(0)
-    assert checked == [False, False]
+    assert checked == [False, False, False]
     assert verified == [False] * 3
     # an error while the game plays: off and verified off before it reaches the caller
     env.reset()

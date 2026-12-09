@@ -1526,6 +1526,36 @@ T741_WHOLE_REQUESTS = {
 T741_SCROLLER_PLAYED = -120
 
 
+# Updated on purpose by T-748b2: ``control`` holds nothing for its frames before the buttons'
+# holds (one more hold, put back, of 20 frames: 20 frames, 20 reads and 20 frame numbers, a
+# set of the buttons and a load), and practice asks ``control`` once at its first start, with
+# the sign, to work out the least alive (a whole call: a save state, three holds, three loads,
+# four sets of the buttons, a let-go). Measured on its branch and on main at b61a109 in the
+# same Python 3.13 run: everything said and recorded is the same (the steps' and findings'
+# digests); with SMALL (seeds 13 and 99) the two practices' first looks and no check, 120
+# frames more; with WHOLE (seed 13) one first look and 64 checks, 60 + 64 x 20 = 1,340 more.
+T748B2_SMALL_PLAYED = 120
+T748B2_SMALL_REQUESTS = {
+    "advance_frames": 120,
+    "current_frame": 120,
+    "load_state": 6,
+    "read_memory": 120,
+    "release_state": 2,
+    "save_state": 2,
+    "set_buttons": 8,
+}
+T748B2_WHOLE_PLAYED = 1340
+T748B2_WHOLE_REQUESTS = {
+    "advance_frames": 1340,
+    "current_frame": 1340,
+    "load_state": 67,
+    "read_memory": 1340,
+    "release_state": 1,
+    "save_state": 1,
+    "set_buttons": 68,
+}
+
+
 def with_t741(requests: Mapping[str, int], changes: Mapping[str, int]) -> dict[str, int]:
     """``requests`` with T-741's ``changes`` made."""
     names = set(requests) | set(changes)
@@ -1602,13 +1632,22 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
     assert digest(findings) == MAIN_FINDINGS
     assert not any(BY_REGION.strip() in f for f in findings)  # a log line, never a finding
     assert game.played == (  # T-736 (with Part F); T-741: + T741_SMALL_PLAYED
-        MAIN_PLAYED + ADDED_PLAYED + T734_PLAYED + T736_PLAYED + PART_F_PLAYED + T741_SMALL_PLAYED
+        MAIN_PLAYED
+        + ADDED_PLAYED
+        + T734_PLAYED
+        + T736_PLAYED
+        + PART_F_PLAYED
+        + T741_SMALL_PLAYED
+        + T748B2_SMALL_PLAYED  # T-748b2: + T748B2_SMALL_PLAYED
     )
-    assert dict(game.requests) == with_t741(  # T-741: was with_t736(...) alone
-        with_t741(  # T-743: + T743_SMALL_REQUESTS
-            with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)), T741_SMALL_REQUESTS
+    assert dict(game.requests) == with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+        with_t741(  # T-741: was with_t736(...) alone
+            with_t741(  # T-743: + T743_SMALL_REQUESTS
+                with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)), T741_SMALL_REQUESTS
+            ),
+            T743_SMALL_REQUESTS,
         ),
-        T743_SMALL_REQUESTS,
+        T748B2_SMALL_REQUESTS,
     )
 
 
@@ -1784,13 +1823,17 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
                 + T736_PLAYED
                 + PART_F_PLAYED
                 + T741_SMALL_PLAYED
+                + T748B2_SMALL_PLAYED  # T-748b2: + T748B2_SMALL_PLAYED
             )
-            assert dict(game.requests) == with_t741(  # T-741: was with_t736(...) alone
-                with_t741(  # T-743: + T743_SMALL_REQUESTS
-                    with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                    T741_SMALL_REQUESTS,
+            assert dict(game.requests) == with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+                with_t741(  # T-741: was with_t736(...) alone
+                    with_t741(  # T-743: + T743_SMALL_REQUESTS
+                        with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                        T741_SMALL_REQUESTS,
+                    ),
+                    T743_SMALL_REQUESTS,
                 ),
-                T743_SMALL_REQUESTS,
+                T748B2_SMALL_REQUESTS,
             )
         else:  # the side-scroller: step 3 skipped, as on main
             # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED; T-741: + its own
@@ -1801,13 +1844,19 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     # T-713: one value, on every Python and under every hash seed (see the comment above MAIN_ON)
     # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED and PART_F_REQUESTS
     # T-741: + T741_WHOLE_PLAYED and T741_WHOLE_REQUESTS
-    assert sum(frames) == played + ADDED_PLAYED + PART_F_PLAYED + T741_WHOLE_PLAYED
-    assert dict(game.requests) == with_t741(  # T-743: + T743_WHOLE_REQUESTS
-        with_t741(
-            dict(Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)),
-            T741_WHOLE_REQUESTS,
+    # T-748b2: + T748B2_WHOLE_PLAYED and T748B2_WHOLE_REQUESTS
+    assert sum(frames) == (
+        played + ADDED_PLAYED + PART_F_PLAYED + T741_WHOLE_PLAYED + T748B2_WHOLE_PLAYED
+    )
+    assert dict(game.requests) == with_t741(
+        with_t741(  # T-743: + T743_WHOLE_REQUESTS
+            with_t741(
+                dict(Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)),
+                T741_WHOLE_REQUESTS,
+            ),
+            T743_WHOLE_REQUESTS,
         ),
-        T743_WHOLE_REQUESTS,
+        T748B2_WHOLE_REQUESTS,
     )
     # without T-704's work, in this same run: the frames and requests it adds and nothing else
     plain = Counted(13)

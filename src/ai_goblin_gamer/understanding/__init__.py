@@ -138,13 +138,20 @@ from ai_goblin_gamer.understanding.setbacks import (
     LONG_FRAMES,
     LONG_LOST,
     MOVE_FRAMES,
+    PROOF_PLACES,
+    PROOF_RANDOM,
+    PROOF_STEP,
+    PROOF_STRETCHES,
     Check,
     PlayRecord,
+    ProofVerdict,
     Stretch,
     long_play,
 )
 from ai_goblin_gamer.understanding.setbacks import Candidate as SetbackCandidate
+from ai_goblin_gamer.understanding.setbacks import Proof as SetbackProof
 from ai_goblin_gamer.understanding.setbacks import candidates as setback_candidates
+from ai_goblin_gamer.understanding.setbacks import prove as prove_setback
 from ai_goblin_gamer.understanding.settings import (
     SETTING,
     SETTINGS,
@@ -196,6 +203,10 @@ __all__ = [
     "MOVE_FRAMES",
     "NO_VIEWS",
     "PLAY_START",
+    "PROOF_PLACES",
+    "PROOF_RANDOM",
+    "PROOF_STEP",
+    "PROOF_STRETCHES",
     "SEARCH_LIMITS",
     "SETTING",
     "SETTINGS",
@@ -237,6 +248,7 @@ __all__ = [
     "PlayStart",
     "Press",
     "Progress",
+    "ProofVerdict",
     "RegionChanges",
     "Rejudged",
     "RelationKind",
@@ -250,6 +262,7 @@ __all__ = [
     "RuleCheckOutcome",
     "ScoreRise",
     "SetbackCandidate",
+    "SetbackProof",
     "StartPress",
     "StopButtons",
     "Stretch",
@@ -296,6 +309,7 @@ __all__ = [
     "name_values",
     "named_values",
     "play_sign",
+    "prove_setback",
     "reach_play",
     "record_roles",
     "rejudge_end_of_level",

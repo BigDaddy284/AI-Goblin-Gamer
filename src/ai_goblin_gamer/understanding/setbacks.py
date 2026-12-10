@@ -14,7 +14,9 @@ T-748c), and hands back the record (``long_play``, a ``PlayRecord``):
   control earlier, for the proof that is to come (T-748d3).
 
 Every ``MOVE_FRAMES`` play frames the next move is drawn from the caller's moves with one
-``random.Random(seed)`` for the whole play, and held until the next move or check. The frames
+``random.Random(seed)`` for the whole play, and held until the next move or check; but while
+the last check was away no button is held until the next check in control (a check by the way
+back counts; T-748d3), the move still drawn at every multiple of ``MOVE_FRAMES``. The frames
 ``control`` and the way back play are not play frames: ``control`` puts the game back, and the
 way back's frames are its own. Nothing is written; no button is left held; every save state the
 play took and the record does not hold is let go, on an error too. Nothing in the app calls it
@@ -27,11 +29,22 @@ across stretches, ``IN_CONTROL_SHARE``), and shows a staircase: of the stretches
 across, two in a row were small falls and the value after the first is the value before the
 second. No play and no emulator: a reading of the record. Nothing about lives is assumed; a
 game with no such value gives none.
+
+A candidate is believed only after an experiment, ``prove`` (T-748d3), the proof by avoiding:
+from the save state before a stretch it fell across, the lab finds, step by step with save
+states, a way that keeps control past the end of that stretch with the value the same along
+it. Each step is ``PROOF_STEP`` play frames; its tries, from the state reached so far, are
+nothing, each one-button move, then ``PROOF_RANDOM`` random moves, until one keeps control with
+the value the same, whose state is the next step's start. Avoided so at ``PROOF_PLACES`` of the
+first ``PROOF_STRETCHES`` stretches it fell at: ``PROVED``; the value falling in control more
+than ``IN_CONTROL_SHARE`` as often as it holds: ``REFUTED``; else ``NOT_SHOWN``. Nothing is
+written.
 """
 
 from __future__ import annotations
 
 import contextlib
+import enum
 import logging
 import random
 from collections import deque
@@ -55,6 +68,10 @@ LONG_LOST = 12  # checks away in a row before the way back is asked
 MOVE_FRAMES = 8  # play frames each move is held for
 KEPT_BACK = 3  # checks in control before a stretch's own that its earlier state is from
 IN_CONTROL_SHARE = (1, 10)  # changes in control at most this share of changes across stretches
+PROOF_STRETCHES = 6  # the first stretches a candidate fell at that the proof tries
+PROOF_PLACES = 2  # stretches the setback must be avoided at
+PROOF_STEP = 100  # play frames of one step of the way round a setback
+PROOF_RANDOM = 12  # random tries of a step, after nothing and each one-button move
 
 
 @dataclass(frozen=True)
@@ -183,9 +200,11 @@ def long_play(
     stretch is closed with it (``pressed`` when the way-in search pressed something, ``waited``
     the way back's) and its state kept as for any check in control; not back, ``not_back`` and
     the play stops. Then the move is held for the frames up to the next move or check (or the
-    end) in one advance. A stretch still open at the end is dropped. Every state the record
-    does not hold is let go; no button is left held; nothing is written. On an error every
-    state taken is let go, no button held, and the error raised.
+    end) in one advance; while the last check was away no button is held instead, until the next
+    check in control (a check by the way back counts), and the move is drawn all the same, so
+    the draws at each play frame are unchanged (T-748d3). A stretch still open at the end is
+    dropped. Every state the record does not hold is let go; no button is left held; nothing
+    is written. On an error every state taken is let go, no button held, and the error raised.
     """
     chosen = _moves(adapter, moves)
     _whole(frames, "frames", 1)
@@ -288,7 +307,7 @@ class _Play:
             if k % LONG_CHECK == 0 and not self._check(k):
                 not_back = True
                 break
-            adapter.set_buttons(move)
+            adapter.set_buttons(move if self.away == 0 else ())
             step = min((k // MOVE_FRAMES + 1) * MOVE_FRAMES, (k // LONG_CHECK + 1) * LONG_CHECK)
             step = min(step, frames) - k
             adapter.advance_frames(step)
@@ -413,3 +432,225 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
             )
     found.sort(key=lambda item: (-item[1].falls, item[1].in_control, item[0], item[1].address))
     return tuple(candidate for _, candidate in found)
+
+
+class ProofVerdict(enum.Enum):
+    """What the proof by avoiding showed (T-748d3)."""
+
+    PROVED = "proved"
+    REFUTED = "refuted"
+    NOT_SHOWN = "not shown"
+
+
+@dataclass(frozen=True)
+class Proof:
+    """The proof by avoiding of one candidate (T-748d3): the verdict; ``places``, the indexes in
+    the record's stretches of those avoided at, in order; the tally of its tries: ``kept_same``
+    (in control, the value the same), ``kept_fell`` (in control, lower), ``kept_rose`` (in
+    control, higher), ``lost`` (not in control); ``frames``, the play frames of its tries
+    (``tries * PROOF_STEP``)."""
+
+    verdict: ProofVerdict
+    places: tuple[int, ...]
+    tries: int
+    kept_same: int
+    kept_fell: int
+    kept_rose: int
+    lost: int
+    frames: int
+
+
+def _proof_inputs(record: object, candidate: object) -> tuple[PlayRecord, Candidate]:
+    if not isinstance(record, PlayRecord):
+        raise InvalidValueError(f"expected a PlayRecord, got {record!r}")
+    if not record.checks:
+        raise InvalidValueError("the record holds no check")
+    if not isinstance(candidate, Candidate):
+        raise InvalidValueError(f"expected a setback Candidate, got {candidate!r}")
+    area = record.checks[0].memory.get(candidate.region)
+    if area is None:
+        raise InvalidValueError(f"the record's checks hold no area {candidate.region!r}")
+    address = candidate.address
+    if isinstance(address, bool) or not isinstance(address, int) or not 0 <= address < len(area):
+        raise InvalidValueError(f"the address {address!r} is not inside {candidate.region!r}")
+    if not isinstance(candidate.fell_at, tuple):
+        raise InvalidValueError(f"fell_at must be a tuple, got {candidate.fell_at!r}")
+    for index in candidate.fell_at:
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise InvalidValueError(f"a stretch's index must be a whole number: {index!r}")
+        if not 0 <= index < len(record.stretches):
+            raise InvalidValueError(f"the record has no stretch {index}")
+    return record, candidate
+
+
+def prove(
+    adapter: EmulatorAdapter,
+    opposed: Opposed,
+    record: PlayRecord,
+    candidate: Candidate,
+    moves: Sequence[Sequence[Button]],
+    *,
+    seed: int = 0,
+) -> Proof:
+    """The proof by avoiding (T-748d3): a candidate is believed only when, from the save state
+    before a stretch it fell across, a way is found step by step that keeps control past the
+    end of that stretch with the value the same along it, at ``PROOF_PLACES`` stretches.
+
+    Refused before anything is played (``InvalidValueError``): ``record`` not a ``PlayRecord``
+    with one check or more; ``candidate`` not a ``Candidate`` whose area is in the record's
+    checks, whose address is inside it and whose ``fell_at`` are indexes of the record's
+    stretches; ``moves`` as ``long_play`` checks them; ``seed`` not a whole number.
+
+    One ``random.Random(seed)`` for the whole proof. The fixed tries: nothing, then each move of
+    ``moves`` that is exactly one button, in ``moves``' order. For each of the first
+    ``PROOF_STRETCHES`` of ``candidate.fell_at`` in order, two starts in turn: the stretch's
+    ``state`` (its check is ``before``), then its ``earlier`` (its check the oldest of the last
+    ``KEPT_BACK + 1`` checks in control at or before ``before``). A start's window is the play
+    frames from its check to the stretch's ``after`` check, and ``PROOF_STEP`` more; its steps,
+    the window divided by ``PROOF_STEP``. A step: tries in order (the fixed tries, then
+    ``PROOF_RANDOM`` random tries) from the state reached so far (first the start). A try: that
+    state loaded, the candidate's byte read, ``PROOF_STEP`` frames played with the buttons set
+    at every multiple of ``MOVE_FRAMES`` (a fixed try its buttons each time, a random try
+    ``rng.choice(moves)`` each time), then no button held, ``control`` asked with the record's
+    ``alive_least``, and the byte read again. Not in control (None too): ``lost``; in control
+    and lower: ``kept_fell``; higher: ``kept_rose``; the same: ``kept_same``, the game's state
+    saved as the state reached and the step done. A step no try did: the start is not avoided;
+    the next start. Every step done: the stretch is avoided, its index joins ``places`` and its
+    second start is not tried. The proof stops at ``PROOF_PLACES`` places or when the stretches
+    are used up.
+
+    ``REFUTED`` when ``kept_fell`` is more than ``IN_CONTROL_SHARE`` of ``kept_same``; else
+    ``PROVED`` with ``PROOF_PLACES`` places; else ``NOT_SHOWN``. Every state the proof saved is
+    let go when its start is done with, on an error too; the record's states are not let go
+    here. At the end no button is held, the game left where the last try left it. Nothing is
+    written. On an error: no button held, the proof's states let go, the error raised.
+    """
+    record, candidate = _proof_inputs(record, candidate)
+    chosen = _moves(adapter, moves)
+    _whole(seed, "seed", None)
+    proof = _Proof(adapter, opposed, record, candidate, chosen, seed)
+    try:
+        found = proof.run()
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons(())
+        raise
+    LOG.info(
+        "The proof by avoiding of %s 0x%04X: %s at stretches %s; %d tries "
+        "(%d kept the same, %d fell, %d rose, %d lost), %d frames",
+        candidate.region,
+        candidate.address,
+        found.verdict.name,
+        list(found.places),
+        found.tries,
+        found.kept_same,
+        found.kept_fell,
+        found.kept_rose,
+        found.lost,
+        found.frames,
+    )
+    return found
+
+
+class _Proof:
+    """One proof by avoiding under way: its generator, fixed tries, places and tally."""
+
+    def __init__(
+        self,
+        adapter: EmulatorAdapter,
+        opposed: Opposed,
+        record: PlayRecord,
+        candidate: Candidate,
+        moves: tuple[tuple[Button, ...], ...],
+        seed: int,
+    ) -> None:
+        self.adapter, self.opposed, self.record = adapter, opposed, record
+        self.candidate, self.moves = candidate, moves
+        self.rng = random.Random(seed)
+        self.fixed: tuple[tuple[Button, ...], ...] = ((), *(m for m in moves if len(m) == 1))
+        self.places: list[int] = []
+        self.tries = self.kept_same = self.kept_fell = self.kept_rose = self.lost = 0
+
+    def _byte(self) -> int:
+        return self.adapter.read_memory(self.candidate.region, self.candidate.address, 1)[0]
+
+    def _try(self, at: StateHandle, fixed: tuple[Button, ...] | None) -> StateHandle | None:
+        """One try from ``at``: the state reached when it kept control with the value the
+        same, else None."""
+        adapter = self.adapter
+        adapter.load_state(at)
+        was = self._byte()
+        for k in range(0, PROOF_STEP, MOVE_FRAMES):
+            adapter.set_buttons(fixed if fixed is not None else self.rng.choice(self.moves))
+            adapter.advance_frames(min(MOVE_FRAMES, PROOF_STEP - k))
+        adapter.set_buttons(())
+        now = control(adapter, self.opposed, alive_least=self.record.alive_least)
+        change = self._byte() - was
+        self.tries += 1
+        if now is None or not now.held:
+            self.lost += 1
+        elif change < 0:
+            self.kept_fell += 1
+        elif change > 0:
+            self.kept_rose += 1
+        else:
+            self.kept_same += 1
+            return adapter.save_state()
+        return None
+
+    def _start(self, state: StateHandle, steps: int) -> bool:
+        """Whether every step of a start was done; the states saved are let go after."""
+        saved: list[StateHandle] = []
+        at = state
+        done = True
+        try:
+            for _ in range(steps):
+                for t in range(len(self.fixed) + PROOF_RANDOM):
+                    reached = self._try(at, self.fixed[t] if t < len(self.fixed) else None)
+                    if reached is not None:
+                        saved.append(reached)
+                        at = reached
+                        break
+                else:
+                    done = False
+                    break
+        except BaseException:
+            with contextlib.suppress(GoblinError):
+                _let_go(self.adapter, saved)
+            raise
+        _let_go(self.adapter, saved)
+        return done
+
+    def run(self) -> Proof:
+        record = self.record
+        held = [i for i, check in enumerate(record.checks) if check.held]
+        for index in self.candidate.fell_at[:PROOF_STRETCHES]:
+            stretch = record.stretches[index]
+            last = [i for i in held if i <= stretch.before][-(KEPT_BACK + 1) :]
+            oldest = last[0] if last else stretch.before
+            end = record.checks[stretch.after].frame + PROOF_STEP
+            for state, first in ((stretch.state, stretch.before), (stretch.earlier, oldest)):
+                window = end - record.checks[first].frame
+                if self._start(state, window // PROOF_STEP):
+                    self.places.append(index)
+                    break
+            if len(self.places) >= PROOF_PLACES:
+                break
+        self.adapter.set_buttons(())
+        share, whole = IN_CONTROL_SHARE
+        if self.kept_fell * whole > self.kept_same * share:
+            verdict = ProofVerdict.REFUTED
+        elif len(self.places) >= PROOF_PLACES:
+            verdict = ProofVerdict.PROVED
+        else:
+            verdict = ProofVerdict.NOT_SHOWN
+        return Proof(
+            verdict=verdict,
+            places=tuple(self.places),
+            tries=self.tries,
+            kept_same=self.kept_same,
+            kept_fell=self.kept_fell,
+            kept_rose=self.kept_rose,
+            lost=self.lost,
+            frames=self.tries * PROOF_STEP,
+        )

@@ -105,6 +105,8 @@ class Long(EmulatorAdapter):
         self.writes = 0
         self.fail_after: int | None = None
         self.ticks: dict[int, frozenset[Button]] = {}
+        self.inside = 0  # inside a control or a way back (T-748d3's spies)
+        self.own: list[frozenset[Button]] = []  # the play's own frames, in order
 
     def _do_connect(self) -> Capabilities:
         return Capabilities(
@@ -135,6 +137,8 @@ class Long(EmulatorAdapter):
                     raise RuntimeError("the game stopped answering")
                 self.fail_after -= 1
             self.ticks[self.frame] = self.held
+            if not self.inside:
+                self.own.append(self.held)
             self._tick()
             self.frame += 1
             self.advanced += 1
@@ -242,14 +246,25 @@ def spies(monkeypatch: pytest.MonkeyPatch) -> Spies:
     return found
 
 
-def played(game: Long, frames: int, seed: int) -> None:
+def played(game: Long, frames: int, seed: int, record: PlayRecord | None = None) -> None:
     """The play's own held buttons are the generator's choices, ``MOVE_FRAMES`` frames each
-    (the game frames are the play frames when no way back was asked)."""
+    (the game frames are the play frames when no way back was asked); with ``record``, nothing
+    is held at a play frame whose last check was away (T-748d3)."""
+    assert [game.ticks[k] for k in range(frames)] == expected_held(frames, seed, record)
+
+
+def expected_held(frames: int, seed: int, record: PlayRecord | None) -> list[frozenset[Button]]:
+    """At each play frame, the move the generator drew at the last multiple of ``MOVE_FRAMES``,
+    or nothing when the last check at or before it (the later of two at the same frame) was
+    away (T-748d3)."""
     rng = random.Random(seed)
     chosen = [frozenset(rng.choice(MOVES)) for _ in range(0, frames, MOVE_FRAMES)]
-    assert [game.ticks[k] for k in range(frames)] == [
-        chosen[k // MOVE_FRAMES] for k in range(frames)
-    ]
+    held = []
+    for k in range(frames):
+        last = [c for c in (record.checks if record else ()) if c.frame <= k]
+        away = bool(last) and not last[-1].held
+        held.append(frozenset() if away else chosen[k // MOVE_FRAMES])
+    return held
 
 
 def play(game: Long, **options: Any) -> PlayRecord:
@@ -332,6 +347,88 @@ def test_ac1_the_move_is_held_again_after_a_check_between_two_moves() -> None:
     assert game.ticks[99] == game.ticks[100] == game.ticks[103]
 
 
+# --- T-748d3 step 2: nothing held while control is away -----------------------------------------
+
+
+@pytest.fixture
+def apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The frames ``control`` and the way back play are counted apart from the play's own."""
+    ask, back = playing.control, playing.back_into_play
+
+    def control_spy(adapter: Any, opposed: Any, **options: Any) -> Control | None:
+        adapter.inside += 1
+        try:
+            return ask(adapter, opposed, **options)
+        finally:
+            adapter.inside -= 1
+
+    def back_spy(adapter: Any, opposed: Any, **options: Any) -> WayBack | None:
+        adapter.inside += 1
+        try:
+            return back(adapter, opposed, **options)
+        finally:
+            adapter.inside -= 1
+
+    monkeypatch.setattr(setbacks, "control", control_spy)
+    monkeypatch.setattr(setbacks, "back_into_play", back_spy)
+
+
+def drawn(frames: int, seed: int) -> list[frozenset[Button]]:
+    """The generator's draw held at each play frame, as if control were never away."""
+    return expected_held(frames, seed, None)
+
+
+@pytest.mark.usefixtures("apart")
+def test_t748d3_nothing_held_after_a_check_away_until_one_in_control() -> None:
+    game = connected(screens=[(300, 600)])
+    record = play(game, frames=1000, seed=1)
+    assert [c.held for c in record.checks] == [True] * 3 + [False] * 3 + [True] * 4
+    assert len(game.own) == 1000  # every play frame, and only those
+    assert game.own == expected_held(1000, 1, record)
+    every = drawn(1000, 1)
+    assert game.own[:300] == every[:300]
+    assert all(held == frozenset() for held in game.own[300:600])
+    assert game.own[600:] == every[600:]  # the draws went on while away: unchanged
+    assert any(held for held in every[300:600])  # moves were drawn there, and not held
+
+
+@pytest.mark.usefixtures("apart")
+def test_t748d3_back_at_a_check_between_two_moves_holds_the_move_drawn_before_it() -> None:
+    """Away at 300 and 400, in control at 500 (not a multiple of 8): from 500 the move drawn
+    at 496, the one the generator gave at that frame, is held; the same before the first
+    check away (296 to 299)."""
+    game = connected(screens=[(250, 500)])
+    record = play(game, frames=800, seed=7)
+    assert [c.held for c in record.checks] == [True] * 3 + [False] * 2 + [True] * 3
+    every = drawn(800, 7)
+    assert game.own == expected_held(800, 7, record)
+    assert game.own[296:300] == every[296:300] == [every[296]] * 4
+    assert all(held == frozenset() for held in game.own[300:500])
+    assert game.own[500:504] == every[496:500] == [every[496]] * 4
+    assert game.own[500:] == every[500:]
+
+
+@pytest.mark.usefixtures("apart")
+def test_t748d3_with_the_way_back_nothing_held_up_to_it_and_the_moves_after() -> None:
+    game = connected(stuck_at=300)
+    record = play(game, frames=2000, seed=1)
+    assert record.checks[14].frame == record.checks[15].frame == 1400
+    assert (record.checks[14].held, record.checks[15].held) == (False, True)
+    assert len(game.own) == 2000  # the way back's frames are its own
+    every = drawn(2000, 1)
+    assert game.own[:300] == every[:300]
+    assert all(held == frozenset() for held in game.own[300:1400])
+    assert game.own[1400:] == every[1400:]  # the second check, by the way back, counts
+    assert game.own == expected_held(2000, 1, record)
+
+
+@pytest.mark.usefixtures("apart")
+def test_t748d3_in_control_throughout_unchanged() -> None:
+    game = connected()
+    play(game, frames=1000, seed=3)
+    assert game.own == drawn(1000, 3)
+
+
 # --- AC 2: control away at 3 checks and back -------------------------------------------------
 
 
@@ -343,7 +440,7 @@ def test_ac2_away_at_three_checks_one_stretch(spies: Spies) -> None:
     stretch = record.stretches[0]
     assert (stretch.before, stretch.after, stretch.pressed, stretch.waited) == (2, 6, False, 0)
     assert spies.backs == []
-    played(game, 1000, 1)
+    played(game, 1000, 1, record)
     game.load_state(stretch.state)
     assert game.frame == 200
     assert game.memory() == dict(record.checks[2].memory)

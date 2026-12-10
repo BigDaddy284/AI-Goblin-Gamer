@@ -1,14 +1,17 @@
 """The long play's record: what the setback finder rests on (T-748d1).
 
 From the moment the game is at (the caller has reached play), the lab plays on for a long
-while with moves chosen at random, asks ``control`` (T-748b2) at regular checks and reads every
-memory area there, gets itself back into play when control stays away (``back_into_play``,
-T-748c), and hands back the record (``long_play``, a ``PlayRecord``):
+while with moves chosen at random, asks ``control`` (T-748b2) at regular checks and reads the
+memory areas it watches there, gets itself back into play when control stays away
+(``back_into_play``, T-748c), and hands back the record (``long_play``, a ``PlayRecord``):
 
 - the checks: every ``LONG_CHECK`` play frames, with no button held, whether the game is in
-  control and a snapshot of every memory area the emulator offers (``Check``); when control has
+  control and a snapshot of the memory (``Check``); when control has
   been away at ``LONG_LOST`` checks in a row the way back is asked, and a second check is taken
-  at the same play frame;
+  at the same play frame; the areas are those the lab watches (the writable ones, in the
+  emulator's order; all of them when none is writable), and an area whose bytes are the same as
+  at the check before is kept as the same object, so an area that doesn't change is held once
+  for the whole play (T-748d4b);
 - the stretches without control between two checks in control (``Stretch``), each with a save
   state of the game at the last check in control before it and one from ``KEPT_BACK`` checks in
   control earlier, for the proof that is to come (T-748d3).
@@ -27,7 +30,9 @@ a byte that fell a little (from 1 to ``SMALL_FALL``) across two or more stretche
 changed while the lab was in control (across steps in control at most a tenth of its changes
 across stretches, ``IN_CONTROL_SHARE``), and shows a staircase: of the stretches it changed
 across, two in a row were small falls and the value after the first is the value before the
-second. No play and no emulator: a reading of the record. Nothing about lives is assumed; a
+second. No play and no emulator: a reading of the record. Its cost goes by what changes: for
+each area only the addresses whose byte differs at some check from the first check's are put in
+a table (T-748d4b). Nothing about lives is assumed; a
 game with no such value gives none.
 
 A candidate is believed only after an experiment, ``prove`` (T-748d3), the proof by avoiding:
@@ -77,8 +82,9 @@ PROOF_RANDOM = 12  # random tries of a step, after nothing and each one-button m
 @dataclass(frozen=True)
 class Check:
     """One check of a long play: the play frames played so far, whether the game was in control
-    (``held``), and every memory area the emulator offers, read whole, in the order it lists
-    them."""
+    (``held``), and the memory areas the lab watches, read whole: the writable ones, in the
+    order the emulator lists them, or all of them when none is writable. An area whose bytes are
+    the same as at the check before is that check's very object (T-748d4b)."""
 
     frame: int
     held: bool
@@ -168,10 +174,24 @@ def _whole(value: object, name: str, least: int | None) -> int:
     return value
 
 
-def _read(adapter: EmulatorAdapter) -> Mapping[str, bytes]:
-    return MappingProxyType(
-        {r.name: adapter.read_memory(r.name, 0, r.size) for r in adapter.capabilities.regions}
-    )
+def _watched(adapter: EmulatorAdapter) -> tuple[tuple[str, int], ...]:
+    """The areas the lab watches (T-748d4b): the writable ones, in the emulator's order; all of
+    them when none is writable (the rule the player's observation and step 2 already use)."""
+    regions = adapter.capabilities.regions
+    chosen = [r for r in regions if r.writable] or list(regions)
+    return tuple((r.name, r.size) for r in chosen)
+
+
+def _read(adapter: EmulatorAdapter, before: Mapping[str, bytes] | None) -> Mapping[str, bytes]:
+    """Every watched area read whole; an area whose bytes are the same as at the check
+    ``before`` is kept as that check's very object (the new copy dropped), so an area that
+    doesn't change is held once for the whole play (T-748d4b)."""
+    memory: dict[str, bytes] = {}
+    for name, size in _watched(adapter):
+        data = adapter.read_memory(name, 0, size)
+        was = before.get(name) if before is not None else None
+        memory[name] = was if was is not None and was == data else data
+    return MappingProxyType(memory)
 
 
 def long_play(
@@ -191,7 +211,8 @@ def long_play(
     least alive asked at every check is ``alive_least_of`` it. Then, with ``k`` the play
     frames so far, until ``k`` reaches ``frames``: at each multiple of ``MOVE_FRAMES`` the next
     move is drawn (one ``random.Random(seed)`` for the whole play); at each multiple of
-    ``LONG_CHECK``, with no button held, ``control`` is asked and every area read (a ``Check``).
+    ``LONG_CHECK``, with no button held, ``control`` is asked and every watched area read (a
+    ``Check``; an area unchanged since the check before is that check's very object).
     In control: an open stretch is closed with it as ``after``, and the game's state is saved
     as the newest of the last ``KEPT_BACK + 1`` kept (an older one no stretch holds is let go).
     Away: a stretch is opened when none is and a check in control came before (``before`` that
@@ -259,6 +280,10 @@ class _Play:
             return True
         return any(state in (s.state, s.earlier) for s in self.stretches)
 
+    def _memory(self) -> Mapping[str, bytes]:
+        """The watched areas now, sharing the objects of the check before where unchanged."""
+        return _read(self.adapter, self.checks[-1].memory if self.checks else None)
+
     def _in_control(self, pressed: bool, waited: int) -> None:
         """The last check is in control: close the open stretch with it, keep its state."""
         index = len(self.checks) - 1
@@ -278,7 +303,7 @@ class _Play:
         adapter = self.adapter
         adapter.set_buttons(())
         now = control(adapter, self.opposed, alive_least=self.least)
-        self.checks.append(Check(k, now is not None and now.held, _read(adapter)))
+        self.checks.append(Check(k, now is not None and now.held, self._memory()))
         if self.checks[-1].held:
             self._in_control(False, 0)
             return True
@@ -289,7 +314,7 @@ class _Play:
             return True
         way = back_into_play(adapter, self.opposed, alive_least=self.least)
         back = way is not None and way.back
-        self.checks.append(Check(k, back, _read(adapter)))
+        self.checks.append(Check(k, back, self._memory()))
         if way is None or not back:
             return False
         self._in_control(way.way is not None and bool(way.way.presses), way.waited)
@@ -373,6 +398,24 @@ def _staircase(
     return found
 
 
+def _changing(record: PlayRecord, name: str, size: int) -> npt.NDArray[np.intp]:
+    """The addresses of an area whose byte at some check differs from the first check's, in
+    order, found check by check without a table of the whole area (T-748d4b): a check holding
+    the very same object as the first, or as the check compared just before it, is passed over
+    at once."""
+    first_data = record.checks[0].memory[name]
+    first = np.frombuffer(first_data, dtype=np.uint8)
+    differs = np.zeros(size, dtype=bool)
+    last: object = first_data
+    for check in record.checks[1:]:
+        data = check.memory[name]
+        if data is first_data or data is last:
+            continue
+        last = data
+        differs |= np.frombuffer(data, dtype=np.uint8) != first
+    return np.flatnonzero(differs)
+
+
 def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
     """The values in a long play's record that behave like a count of setbacks (T-748d2).
 
@@ -400,8 +443,11 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
     for order, (name, size) in enumerate(areas):
         if size == 0:
             continue
+        addresses = _changing(record, name, size)
+        if addresses.size == 0:
+            continue  # a byte that never changes has no fall: no candidate
         values = np.stack(
-            [np.frombuffer(c.memory[name], dtype=np.uint8) for c in record.checks]
+            [np.frombuffer(c.memory[name], dtype=np.uint8)[addresses] for c in record.checks]
         ).astype(np.int16)
         in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
         befores, afters = values[before_at], values[after_at]
@@ -413,20 +459,21 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
         kept = (falls >= 2) & (in_control * whole <= (falls + rises + big_falls) * share)
         kept &= _staircase(befores, afters, small)
         lowest, highest = values.min(axis=0), values.max(axis=0)
-        for address in np.flatnonzero(kept).tolist():
+        for column in np.flatnonzero(kept).tolist():
+            address = int(addresses[column])
             found.append(
                 (
                     order,
                     Candidate(
                         region=name,
                         address=address,
-                        falls=int(falls[address]),
-                        rises=int(rises[address]),
-                        big_falls=int(big_falls[address]),
-                        in_control=int(in_control[address]),
-                        fell_at=tuple(np.flatnonzero(small[:, address]).tolist()),
-                        lowest=int(lowest[address]),
-                        highest=int(highest[address]),
+                        falls=int(falls[column]),
+                        rises=int(rises[column]),
+                        big_falls=int(big_falls[column]),
+                        in_control=int(in_control[column]),
+                        fell_at=tuple(np.flatnonzero(small[:, column]).tolist()),
+                        lowest=int(lowest[column]),
+                        highest=int(highest[column]),
                     ),
                 )
             )

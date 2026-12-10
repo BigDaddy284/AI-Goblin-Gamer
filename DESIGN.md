@@ -21,7 +21,9 @@ Once it understands the game, you set challenges, for example:
 
 The lab then plays the game itself to meet the challenge, and acts as a strict referee: a challenge only counts as passed if the lab can prove, frame by frame, that every rule was kept.
 
-The person never plays the game. Every button press comes from the lab.
+The person never plays the game for the lab. Every button press the lab learns from or counts comes from the lab.
+
+**The hand-over (user decision, 10 December 2026).** The person brings the game, in the emulator and with the emulator's own controls, to the moment the lab is to start from (a level just begun, say), then presses "Take over from here". The lab saves that moment: it is its starting point for learning, practice, challenge runs and the proof replay, and from then on the person does not touch the game. The lab does not learn a game's opening screens or menus, and never presses its own way into play or back into it: when a go ends and the game does not give control back by itself, the lab puts the game back at the starting point. If the lab can't see that it steers anything at the moment handed over, it says so at once and asks for another moment. Reason: getting through each game's menus is a different problem from playing, it was the part that failed most on games the lab had not seen, and the person has hundreds of games.
 
 **Reference.** The target experience is the video `videoplayback.mp4` that Boss supplied (summarised in `REFERENCE_VIDEO.md`): an AI that has never seen a fighting game reads its memory, works out its controls, scouts the whole game with cheats on, runs its own experiments, and then beats the game on the hardest setting without taking a single hit, while the screen shows what it is thinking. Then it does it again with a different character and stricter style rules. The video shows the *kind* of behaviour wanted; nothing about that particular game may be written into the lab (§2).
 
@@ -150,14 +152,14 @@ Rules can be specific to the challenge, as in the reference video: "play as this
 
 Rules can be combined freely, for example "finish the game, no damage, no cheats".
 
-**Who plays:** only the lab's own player AI, which learns to meet the challenge by practising (with cheats allowed during practice if the person allows it, but never during the run that counts). The person never plays: there are no manual controls, no demonstrations and no human-played runs. The person sets challenges and watches.
+**Who plays:** only the lab's own player AI, which learns to meet the challenge by practising (with cheats allowed during practice if the person allows it, but never during the run that counts). The person never plays for the lab: the lab has no manual controls, takes no demonstrations and counts no human-played runs. The person brings the game to its starting point (the hand-over, §1), sets challenges and watches.
 
 **Verdicts:**
 - **Passed:** every rule held on every frame, and the finish condition was reached.
 - **Failed:** shows the first frame where a rule broke, which rule, and why.
 - **Can't be judged:** a rule needs a value the lab hasn't confirmed. For example "no damage" can't be judged until health is confirmed, and "finish the game" can't be judged until the lab has seen the ending. The lab never reports a pass it can't prove.
 
-**A clean start.** Cheats can leave their mark in a save state; a level skipped by cheating is still skipped after the cheat is turned off. So every save state records whether anything was ever written into the game on the way to it. A challenge run that counts must start from power-on, or from a save state with a clean history, and must show zero memory writes from start to finish. A run with any cheat active, or any write at all, can never pass.
+**A clean start.** Cheats can leave their mark in a save state; a level skipped by cheating is still skipped after the cheat is turned off. So every save state records whether anything was ever written into the game on the way to it. A challenge run that counts must start from the starting point the person handed over (or from power-on, where the lab itself powered the game on), or from a save state with a clean history since then, and must show zero memory writes from start to finish. The lab can't see what happened before the hand-over, so every result says it is from the person's starting point. A run with any cheat active, or any write at all, can never pass.
 
 **Proof.** Every counted run is recorded as its starting point and the exact list of inputs on the real timeline. A pass only stands once that input list has been **replayed from the same clean start, with no save states loaded and no memory written, and the referee reaches the same verdict**. That replay is what proves the thinking-ahead never leaked into the result.
 
@@ -296,6 +298,8 @@ On the practice game, then on a simple real game the user owns:
 5. Run the challenge "finish the first level without a setback, no cheats" ("without losing a life" where the game has lives) from a clean start.
 6. Show the verdict, and show the same challenge fail if a cheat is switched on.
 7. Replay the passing run's inputs from the clean start and get the same verdict.
+
+Changed on 10 December 2026 by the user's decision: every step starts from the starting point the person hands over (§1), not from power-on; "a clean start" in steps 5 and 7 is that starting point.
 
 Changed on 7 December 2026 with the user's approval: the first demonstration no longer assumes the game has lives. A racing game has none; the lab finds what this game gives, takes and ends a go with, and its challenges come from that.
 

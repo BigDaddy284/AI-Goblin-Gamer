@@ -85,10 +85,11 @@ The lab must learn everything from the game itself (DESIGN.md §2). This binds t
 
 ## 6. Challenge runs must be honest
 
-- The user never plays. Do not build manual controls, human demonstrations or human-played runs; every input comes from the lab.
+- The user never plays for the lab. Do not build manual controls, human demonstrations or human-played runs; every input the lab learns from or counts comes from the lab.
+- **The hand-over (user decision, 10 December 2026).** The user brings the game to its starting moment with the emulator's own controls and presses "Take over from here"; the lab saves that moment as its starting point and the user does not touch the game after it. The lab never presses its way through a game's opening or menus, and never powers the game on after a hand-over: when a go ends and control does not come back by itself, it loads the starting point. Nothing may be written before the starting point is saved.
 
 - Before a counted challenge run, all cheats must be off **and verified off**.
-- A counted run starts from power-on or from a save state with a clean history (nothing ever written on the way to it).
+- A counted run starts from the user's starting point (or from a power-on the lab performed), or from a save state with a clean history since then (nothing ever written on the way to it), and its result says which.
 - A run with any cheat active or any memory write can never pass. No setting, flag or test may change that.
 - Thinking ahead (DESIGN.md §3.4b) may load save states to try futures, but never writes memory, and imagined futures are never part of the recorded run.
 - A pass stands only after its recorded inputs are replayed from the same clean start, with no state loads and no writes, and the referee gives the same verdict.

@@ -412,6 +412,23 @@ def test_ac3_stuck_until_a_press(spies: Spies) -> None:
     assert game.writes == 0
 
 
+def test_t748d2_the_way_back_is_given_the_least_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-748d2 step 4a (from T-748d1's check): ``long_play`` hands its ``alive_least`` to
+    ``back_into_play``, as it does to every ``control``."""
+    asked: list[dict[str, Any]] = []
+    back = playing.back_into_play
+
+    def back_spy(adapter: Any, opposed: Any, **options: Any) -> WayBack | None:
+        asked.append(dict(options))
+        return back(adapter, opposed, **options)
+
+    monkeypatch.setattr(setbacks, "back_into_play", back_spy)
+    record = play(connected(stuck_at=300), frames=2000, seed=1)
+    assert record.alive_least == 1  # not the way back's own default, so leaving it out shows
+    assert len(asked) == 1
+    assert asked[0].get("alive_least") == record.alive_least
+
+
 def test_ac3_twelve_in_a_row_not_over_the_whole_play(spies: Spies) -> None:
     """Away at 11 checks, back, then away at 11 more: never 12 in a row, no way back."""
     game = connected(screens=[(300, 1400), (1600, 2700)])
@@ -614,8 +631,11 @@ def practice_play(seed: int) -> tuple[PracticeAdapter, PlayRecord]:
 
 
 def test_ac9_the_practice_game_the_same_twice_and_each_state_its_check() -> None:
-    first_game, first = practice_play(1)
-    second_game, second = practice_play(1)
+    # practice seed 5 has a stretch at 6,000 frames (T-748d1's check; T-748d2 step 4b), so the
+    # state check below is not over an empty list
+    first_game, first = practice_play(5)
+    second_game, second = practice_play(5)
+    assert first.stretches
     assert first.checks == second.checks
     assert [(s.before, s.after, s.pressed, s.waited) for s in first.stretches] == [
         (s.before, s.after, s.pressed, s.waited) for s in second.stretches

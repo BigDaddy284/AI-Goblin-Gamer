@@ -19,6 +19,14 @@ Every ``MOVE_FRAMES`` play frames the next move is drawn from the caller's moves
 way back's frames are its own. Nothing is written; no button is left held; every save state the
 play took and the record does not hold is let go, on an error too. Nothing in the app calls it
 yet; it reads no fact of any game.
+
+From a record, ``candidates`` (T-748d2) reads the values that behave like a count of setbacks:
+a byte that fell a little (from 1 to ``SMALL_FALL``) across two or more stretches, hardly ever
+changed while the lab was in control (across steps in control at most a tenth of its changes
+across stretches, ``IN_CONTROL_SHARE``), and shows a staircase: of the stretches it changed
+across, two in a row were small falls and the value after the first is the value before the
+second. No play and no emulator: a reading of the record. Nothing about lives is assumed; a
+game with no such value gives none.
 """
 
 from __future__ import annotations
@@ -31,10 +39,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+import numpy as np
+import numpy.typing as npt
+
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
 from ai_goblin_gamer.understanding.playing import alive_least_of, back_into_play, control
-from ai_goblin_gamer.understanding.starting import Opposed
+from ai_goblin_gamer.understanding.starting import SMALL_FALL, Opposed
 
 LOG = logging.getLogger(__name__)
 
@@ -43,6 +54,7 @@ LONG_CHECK = 100  # play frames between two checks
 LONG_LOST = 12  # checks away in a row before the way back is asked
 MOVE_FRAMES = 8  # play frames each move is held for
 KEPT_BACK = 3  # checks in control before a stretch's own that its earlier state is from
+IN_CONTROL_SHARE = (1, 10)  # changes in control at most this share of changes across stretches
 
 
 @dataclass(frozen=True)
@@ -288,3 +300,116 @@ class _Play:
         _let_go(adapter, [s for s in self.kept if s not in keep])
         self.kept.clear()
         return record
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A value that behaves like a count of setbacks in a long play's record (T-748d2): the
+    byte at ``address`` of ``region``; ``falls``, ``rises`` and ``big_falls``, the stretches it
+    fell a little across, rose across and fell more than ``SMALL_FALL`` across; ``in_control``,
+    the steps in control across which it changed; ``fell_at``, the indexes in the record's
+    stretches of its small falls, in order; ``lowest`` and ``highest`` over all the checks."""
+
+    region: str
+    address: int
+    falls: int
+    rises: int
+    big_falls: int
+    in_control: int
+    fell_at: tuple[int, ...]
+    lowest: int
+    highest: int
+
+
+def _areas(record: PlayRecord) -> tuple[tuple[str, int], ...]:
+    """The areas of the record's checks, in the first check's order; every check must have the
+    same areas of the same sizes, and every stretch's checks must be in the record."""
+    first = record.checks[0].memory
+    areas = tuple((name, len(data)) for name, data in first.items())
+    for check in record.checks:
+        if tuple((name, len(data)) for name, data in check.memory.items()) != areas:
+            raise InvalidValueError("every check of a record must hold the same memory areas")
+    for stretch in record.stretches:
+        for index in (stretch.before, stretch.after):
+            if isinstance(index, bool) or not isinstance(index, int):
+                raise InvalidValueError(f"a stretch's check must be a whole number: {index!r}")
+            if not 0 <= index < len(record.checks):
+                raise InvalidValueError(f"a stretch's check {index} is not in the record")
+    return areas
+
+
+def _staircase(
+    befores: npt.NDArray[np.int16], afters: npt.NDArray[np.int16], small: npt.NDArray[np.bool_]
+) -> npt.NDArray[np.bool_]:
+    """For each byte: of the stretches it changed across, two in a row were small falls and the
+    value after the first is the value before the second."""
+    found = np.zeros(befores.shape[1], dtype=bool)
+    last_small = np.zeros(befores.shape[1], dtype=bool)  # its last change was a small fall
+    last_after = np.zeros(befores.shape[1], dtype=np.int16)  # the value after its last change
+    for before, after, fell in zip(befores, afters, small, strict=True):
+        changed = before != after
+        found |= fell & last_small & (last_after == before)
+        last_small = np.where(changed, fell, last_small)
+        last_after = np.where(changed, after, last_after)
+    return found
+
+
+def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
+    """The values in a long play's record that behave like a count of setbacks (T-748d2).
+
+    For every byte of every area in the checks' memory: ``in_control``, the steps in control
+    (two checks next to each other in the record, both in control) across which it differs;
+    across each stretch, its value at the ``after`` check minus its value at the ``before``
+    check (a plain difference, no wrap): from -1 down to -``SMALL_FALL`` a small fall, above 0
+    a rise, below -``SMALL_FALL`` a big fall. A candidate fell a little across 2 or more
+    stretches, changed in control at most ``IN_CONTROL_SHARE`` of its changes across stretches,
+    and shows a staircase (``_staircase``). Most falls first, then fewest changes in control,
+    then the areas in the record's order, then the address. Not a ``PlayRecord``:
+    ``InvalidValueError``.
+    """
+    if not isinstance(record, PlayRecord):
+        raise InvalidValueError(f"expected a PlayRecord, got {record!r}")
+    if not record.checks or not record.stretches:
+        return ()
+    areas = _areas(record)
+    held = np.array([check.held for check in record.checks], dtype=bool)
+    steps = held[:-1] & held[1:]
+    before_at = np.array([s.before for s in record.stretches], dtype=np.intp)
+    after_at = np.array([s.after for s in record.stretches], dtype=np.intp)
+    share, whole = IN_CONTROL_SHARE
+    found: list[tuple[int, Candidate]] = []
+    for order, (name, size) in enumerate(areas):
+        if size == 0:
+            continue
+        values = np.stack(
+            [np.frombuffer(c.memory[name], dtype=np.uint8) for c in record.checks]
+        ).astype(np.int16)
+        in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        befores, afters = values[before_at], values[after_at]
+        change = afters - befores
+        small = (change < 0) & (change >= -SMALL_FALL)
+        falls = small.sum(axis=0)
+        rises = (change > 0).sum(axis=0)
+        big_falls = (change < -SMALL_FALL).sum(axis=0)
+        kept = (falls >= 2) & (in_control * whole <= (falls + rises + big_falls) * share)
+        kept &= _staircase(befores, afters, small)
+        lowest, highest = values.min(axis=0), values.max(axis=0)
+        for address in np.flatnonzero(kept).tolist():
+            found.append(
+                (
+                    order,
+                    Candidate(
+                        region=name,
+                        address=address,
+                        falls=int(falls[address]),
+                        rises=int(rises[address]),
+                        big_falls=int(big_falls[address]),
+                        in_control=int(in_control[address]),
+                        fell_at=tuple(np.flatnonzero(small[:, address]).tolist()),
+                        lowest=int(lowest[address]),
+                        highest=int(highest[address]),
+                    ),
+                )
+            )
+    found.sort(key=lambda item: (-item[1].falls, item[1].in_control, item[0], item[1].address))
+    return tuple(candidate for _, candidate in found)

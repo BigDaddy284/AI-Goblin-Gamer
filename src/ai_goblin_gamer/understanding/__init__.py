@@ -132,6 +132,7 @@ from ai_goblin_gamer.understanding.scoring import (
     score_place,
 )
 from ai_goblin_gamer.understanding.setbacks import (
+    IN_CONTROL_SHARE,
     KEPT_BACK,
     LONG_CHECK,
     LONG_FRAMES,
@@ -142,6 +143,8 @@ from ai_goblin_gamer.understanding.setbacks import (
     Stretch,
     long_play,
 )
+from ai_goblin_gamer.understanding.setbacks import Candidate as SetbackCandidate
+from ai_goblin_gamer.understanding.setbacks import candidates as setback_candidates
 from ai_goblin_gamer.understanding.settings import (
     SETTING,
     SETTINGS,
@@ -177,6 +180,7 @@ __all__ = [
     "GAME_SCORE",
     "HITS",
     "HIT_KIND",
+    "IN_CONTROL_SHARE",
     "KEPT_BACK",
     "LIVES_TEST",
     "LONG_CHECK",
@@ -245,6 +249,7 @@ __all__ = [
     "RuleCheck",
     "RuleCheckOutcome",
     "ScoreRise",
+    "SetbackCandidate",
     "StartPress",
     "StopButtons",
     "Stretch",
@@ -300,6 +305,7 @@ __all__ = [
     "ruled_out_lives",
     "run_lab_test",
     "score_place",
+    "setback_candidates",
     "spent_values",
     "stop_buttons",
     "tap_steps",

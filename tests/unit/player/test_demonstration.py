@@ -2370,7 +2370,10 @@ def test_t6_step_2_with_an_odd_region_name_is_done_not_stopped() -> None:
     odd, odd_writes = step_2_with(ODD)
     ram, ram_writes = step_2_with("RAM")
     assert odd.splitlines()[0] == f"2. {TITLES[1]}: done", odd
-    assert "stopped" not in odd
+    # Updated on purpose by T-748d6: step 2's setback line may now say "the long play stopped
+    # after F frames" (T-748d6 step 4b); a step stopped by an error says "stopped: " and the
+    # error. The old line was ``assert "stopped" not in odd``.
+    assert "stopped: " not in odd
     assert "cheat id" not in odd
     # the same work as with a plain name: the same text but for the name, the same writes
     assert odd.replace(ODD, "RAM") == ram

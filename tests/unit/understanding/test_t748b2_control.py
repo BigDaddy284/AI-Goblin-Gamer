@@ -676,7 +676,11 @@ def test_ac7_practice_says_the_least_at_the_first_start(caplog: pytest.LogCaptur
         episode_frames=600,
     )
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Practice: ")]
+    # Updated on purpose by T-748d6: the first line is new (what practice's penalty goes by, at
+    # the first start); the two after it are as they were.
     assert lines == [
+        "Practice: no proven setback value; lives and health as named: lives RAM 0x000F, health "
+        "not named",
         "Practice: at the start 8 byte(s) change while nothing is held; in control needs 2 or more",
         "Practice: 0 of 3 attempt(s) ended because the game was no longer in play "
         "(control away at 4 checks in a row)",

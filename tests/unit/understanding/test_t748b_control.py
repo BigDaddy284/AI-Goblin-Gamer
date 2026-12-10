@@ -554,7 +554,11 @@ def test_ac5_practice_says_how_many_attempts_ended_out_of_play(
     assert len(practice.attempts) == 5
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Practice: ")]
     # T-748b2: the first line is new (the least alive, worked out at the first start)
+    # Updated on purpose by T-748d6: a line before it is new (what practice's penalty goes by,
+    # at the first start); the two after it are as they were.
     assert lines == [
+        "Practice: no proven setback value; lives and health as named: lives RAM 0x000F, health "
+        "not named",
         "Practice: at the start 0 byte(s) change while nothing is held; in control needs 0 or more",
         "Practice: 5 of 5 attempt(s) ended because the game was no longer in play "
         "(control away at 4 checks in a row)",
@@ -577,7 +581,11 @@ def test_ac5_the_log_line_counts_only_the_attempts_that_ended_out_of_play(
     assert len(practice.attempts) == 3
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Practice: ")]
     # T-748b2: the first line is new (the least alive, worked out at the first start)
+    # Updated on purpose by T-748d6: a line before it is new (what practice's penalty goes by,
+    # at the first start); the two after it are as they were.
     assert lines == [
+        "Practice: no proven setback value; lives and health as named: lives RAM 0x000F, health "
+        "not named",
         "Practice: at the start 0 byte(s) change while nothing is held; in control needs 0 or more",
         "Practice: 0 of 3 attempt(s) ended because the game was no longer in play "
         "(control away at 4 checks in a row)",

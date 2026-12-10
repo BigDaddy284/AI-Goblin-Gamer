@@ -168,8 +168,13 @@ from ai_goblin_gamer.understanding.starting import (
     retrace_play,
 )
 from ai_goblin_gamer.understanding.stopping import (
+    AWAY_BUTTONS,
     STOP_BUTTONS,
+    TAP_FRAMES,
+    TAP_LEADS,
+    AwayButtons,
     StopButtons,
+    find_away_buttons,
     find_stop_buttons,
     stop_buttons,
 )
@@ -178,6 +183,7 @@ from ai_goblin_gamer.understanding.views import NO_VIEWS, VIEWS, view_claim, vie
 
 __all__ = [
     "ALIVE_SHARE",
+    "AWAY_BUTTONS",
     "BACK_CHECK",
     "BACK_PATIENCE",
     "BIG_CHANGE",
@@ -214,9 +220,12 @@ __all__ = [
     "STAGE",
     "STAGES",
     "STOP_BUTTONS",
+    "TAP_FRAMES",
+    "TAP_LEADS",
     "TOGETHER",
     "VIEWS",
     "ActionResult",
+    "AwayButtons",
     "Candidate",
     "CandidateKind",
     "Change",
@@ -283,6 +292,7 @@ __all__ = [
     "end_of_level_not_found",
     "evidence_from_record",
     "evidence_to_record",
+    "find_away_buttons",
     "find_candidates",
     "find_events",
     "find_game_score",

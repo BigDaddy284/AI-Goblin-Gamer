@@ -49,6 +49,7 @@ from ai_goblin_gamer.understanding import (
     PlayStart,
     Role,
     changes_by_region,
+    find_away_buttons,
     find_stop_buttons,
     learn_controls,
     learn_together,
@@ -155,6 +156,7 @@ NOW_CONNECTING = _doing(1, "connecting to the emulator")
 NOW_WAY_IN = _doing(2, "finding the way into play")
 NOW_VIEWS = _doing(2, "finding memory areas that show others")
 NOW_CONTROLS = _doing(2, "learning what each button does")
+NOW_AWAY = _doing(2, "finding the buttons that take control away")
 NOW_TOGETHER = _doing(2, "learning what buttons do together")
 NOW_NAMING = _doing(2, "naming lives, health, position and progress")
 NOW_LIMITS = _doing(2, "testing limits with cheats")
@@ -398,6 +400,24 @@ def _find_stop_buttons(state: _Run) -> str:
     return f"buttons that stop the game: {finding.claim}"
 
 
+AWAY_NOT_TESTED = "buttons that take control away: not tested (no sign of play)"
+
+
+def _find_away_buttons(state: _Run) -> str:
+    """Find the buttons whose tap takes control away, at the moment play starts, with the lab's
+    own ``control`` (T-748d4): step 2's line on it. No move the lab plays holds one."""
+    adapter, book = state.adapter, state.notebook
+    assert book is not None
+    state.now(NOW_AWAY)
+    found = find_away_buttons(adapter, usable_sign(adapter, play_sign(book)))
+    if found is None:
+        LOG.info("Buttons that take control away: not tested (no sign of play)")
+        return AWAY_NOT_TESTED
+    finding = book.record(found.to_finding())
+    LOG.info("Buttons that take control away: %s", finding.claim)
+    return f"buttons that take control away: {finding.claim}"
+
+
 def _leave_out_views(state: _Run) -> str:
     """Find the memory areas that only show other areas' bytes and leave them out of everything
     the lab watches from here on (T-704): step 2's line on it."""
@@ -441,6 +461,7 @@ def _map(state: _Run) -> bool:
         book.record(effect.to_finding())
     LOG.info("%s", by_region_line(effects))  # a measurement for the log only (T-706)
     stopping = _find_stop_buttons(state)
+    away = _find_away_buttons(state)
     held = _learn_together(state)
     state.plays = [_explore(state, play) for play in range(1, EXPLORE_PLAYS + 1)]
     state.now(NOW_NAMING)
@@ -493,6 +514,7 @@ def _map(state: _Run) -> bool:
         views,
         held,
         stopping,
+        away,
         _role_line(book, Role.LIVES.subject, "lives"),
         _role_line(book, Role.HEALTH.subject, "health"),
         _role_line(book, Role.POSITION.subject, "position"),

@@ -56,6 +56,7 @@ from ai_goblin_gamer.player.learning import PRACTICE, PRACTICE_WITH_CHEATS
 from ai_goblin_gamer.player.player import AttemptSettings, attempt
 from ai_goblin_gamer.player.reaching import ReachOutcome, reach_further
 from ai_goblin_gamer.understanding import (
+    AWAY_BUTTONS,
     END_OF_GAME,
     END_OF_LEVEL,
     ESCAPES,
@@ -745,6 +746,9 @@ EVERY_NOW = [
     "step 2 of 7: finding the way into play",
     "step 2 of 7: finding memory areas that show others",  # T-704
     "step 2 of 7: learning what each button does",
+    # Updated on purpose by T-748d4: its text, said after the controls are learned and the stop
+    # buttons found; there was none between these two.
+    "step 2 of 7: finding the buttons that take control away",
     "step 2 of 7: learning what buttons do together",
     *exploring(1, 605, [*range(30, 601, 30), 605]),
     *exploring(2, 605, [*range(30, 601, 30), 605]),
@@ -794,6 +798,8 @@ NAMED_WORK = {
     "step 2 of 7: finding the way into play": "work: reach_play",
     "step 2 of 7: finding memory areas that show others": "work: find_views",  # T-704
     "step 2 of 7: learning what each button does": "work: learn_controls",
+    # T-748d4: its text and the work it names
+    "step 2 of 7: finding the buttons that take control away": "work: find_away_buttons",
     "step 2 of 7: learning what buttons do together": "work: learn_together",
     "step 2 of 7: playing to explore, play 1 of 2": "work: explore_inputs",
     "step 2 of 7: playing to explore, play 2 of 2": "work: explore_inputs",
@@ -829,6 +835,7 @@ def test_each_text_is_said_just_before_its_work_and_before_its_step_is_said(
         "reach_play",
         "find_views",  # T-704
         "learn_controls",
+        "find_away_buttons",  # T-748d4
         "learn_together",
         "explore_inputs",
         "map_game",
@@ -888,6 +895,9 @@ def test_a_run_that_stops_early_says_only_the_work_it_started() -> None:
         "step 2 of 7: finding the way into play",
         "step 2 of 7: finding memory areas that show others",  # T-704
         "step 2 of 7: learning what each button does",
+        # Updated on purpose by T-748d4: its text (the still game has no sign of play, so the
+        # test plays nothing and its line says "not tested"); there was none here.
+        "step 2 of 7: finding the buttons that take control away",
         *SMALL_EXPLORING,
         *naming(7),  # T-711; measured: the still game
         "step 2 of 7: testing limits with cheats",
@@ -1242,8 +1252,30 @@ STOPS_REQUESTS = {
 }
 STOPS_PLAYED = 600
 NO_STOPS_LINE = "   buttons that stop the game: no button stops the game"
-ADDED_PLAYED = VIEWS_PLAYED + STOPS_PLAYED  # T-704's and T-731's
-ADDED_REQUESTS = Counter(VIEWS_REQUESTS) + Counter(STOPS_REQUESTS)
+
+# T-748d4 adds to every demonstration what finding the buttons that take control away costs, on
+# a game with four buttons and a sign of play of two (the practice game and the scripted
+# side-scroller, where none does): one save; the first control (three holds of 20 frames); at
+# each of the two leads, nothing for the lead and the tap then control; at each lead each button
+# tapped then control (each control one save, two loads, one release and 60 frames, each read
+# after); one load and one release at the end. Measured on T-748d4's branch against the same
+# demonstration with the test taken out (its line put in by hand), in the same run, on the
+# practice game with seeds 13 and 99 (SMALL), 13 (WHOLE) and the side-scroller (frames): the
+# same on all four, and everything else said, recorded, played and asked for was the same.
+AWAY_REQUESTS = {
+    "advance_frames": 678,
+    "current_frame": 678,
+    "load_state": 44,
+    "read_memory": 660,
+    "release_state": 12,
+    "save_state": 12,
+    "set_buttons": 71,
+}
+AWAY_PLAYED = 2040
+AWAY_LINE = "   buttons that take control away: no button takes control away"
+# Updated on purpose by T-748d4: were VIEWS_PLAYED + STOPS_PLAYED and the two requests alone
+ADDED_PLAYED = VIEWS_PLAYED + STOPS_PLAYED + AWAY_PLAYED  # T-704's, T-731's and T-748d4's
+ADDED_REQUESTS = Counter(VIEWS_REQUESTS) + Counter(STOPS_REQUESTS) + Counter(AWAY_REQUESTS)
 
 # Updated on purpose by T-734: step 3 changes what it plays and asks for, and nothing else does.
 # Measured on its branch and on main (b4a472e) in the same Python 3.13 run, step by step (the
@@ -1307,21 +1339,34 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
 
     Updated on purpose by T-743 in the same way: the finding of what the lives test's play
     without the cheat spent (``SPENT``) is left out; ``t743_lines`` gives it, and the tests
-    that compare with main's digests check it."""
+    that compare with main's digests check it.
+
+    Updated on purpose by T-748d4 in the same way: step 2's line on the buttons that take
+    control away (checked to say none does) and its finding are left out too. The lines kept
+    were ``lines[:2] + lines[3:4] + lines[5:]``."""
     assert demo.notebook is not None
     texts = [s.text() for s in demo.steps]
     lines = texts[1].split("\n")
     assert lines[2] == NO_VIEWS_LINE  # after the way-in line
     assert lines[4] == NO_STOPS_LINE  # after the buttons held together
+    assert lines[5] == AWAY_LINE  # T-748d4: after the stop buttons
     texts[1] = "\n".join(
-        line for line in lines[:2] + lines[3:4] + lines[5:] if not line.startswith(SCORE_LINE)
+        line for line in lines[:2] + lines[3:4] + lines[6:] if not line.startswith(SCORE_LINE)
     )
     texts[2] = "\n".join(
         NO_END_IN.sub(NO_END_ON_MAIN, line)
         for line in texts[2].split("\n")
         if not line.startswith((PRACTISED_LINE, LIVES_LINE))  # T-736: and the lives line
     )
-    left_out = (VIEWS, STOP_BUTTONS, GAME_SCORE, PRACTICE, PRACTICE_WITH_CHEATS, SPENT)  # T-743
+    left_out = (  # T-743; T-748d4: + AWAY_BUTTONS
+        VIEWS,
+        STOP_BUTTONS,
+        AWAY_BUTTONS,
+        GAME_SCORE,
+        PRACTICE,
+        PRACTICE_WITH_CHEATS,
+        SPENT,
+    )
     findings = [
         f"{f.subject}\t{before_t724(f)}"
         for f in demo.notebook
@@ -2603,7 +2648,8 @@ def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes
     t2 = demo.steps[1].text().splitlines()
     assert t2[0] == "2. Map lives, health, position and progress: done"
     assert t2[4] == "   buttons that stop the game: no button stops the game"
-    assert t2[8] == (
+    assert t2[5] == AWAY_LINE  # T-748d4: its line; the progress line was t2[8]
+    assert t2[9] == (
         "   progress: not found yet: no level was seen to end [unknown, 1 piece of evidence]"
     )
     assert scores_hidden([demo.steps[2].text()]) == scores_hidden([T731_STEP_3])

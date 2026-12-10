@@ -62,8 +62,14 @@ import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
-from ai_goblin_gamer.understanding.playing import alive_least_of, back_into_play, control
-from ai_goblin_gamer.understanding.starting import SMALL_FALL, Opposed
+from ai_goblin_gamer.understanding.playing import (
+    WayBack,
+    _ways,
+    alive_least_of,
+    back_into_play,
+    control,
+)
+from ai_goblin_gamer.understanding.starting import SMALL_FALL, Opposed, PlayStart
 
 LOG = logging.getLogger(__name__)
 
@@ -110,14 +116,16 @@ class Stretch:
 @dataclass(frozen=True)
 class PlayRecord:
     """What a long play saw: its checks and stretches, the play frames played, the least alive
-    it asked of control, and whether it stopped because nothing got back into play. It holds
-    its stretches' save states until ``release``."""
+    it asked of control, whether it stopped because nothing got back into play, and the ways
+    back it kept at the end, the one used last first (T-748d4c). It holds its stretches' save
+    states until ``release``."""
 
     checks: tuple[Check, ...]
     stretches: tuple[Stretch, ...]
     frames: int
     alive_least: int
     not_back: bool
+    ways: tuple[PlayStart, ...] = ()
     _released: list[bool] = field(default_factory=list, compare=False, repr=False)
 
     def states(self) -> tuple[StateHandle, ...]:
@@ -201,6 +209,7 @@ def long_play(
     *,
     frames: int = LONG_FRAMES,
     seed: int = 0,
+    ways: Sequence[PlayStart] = (),
 ) -> PlayRecord | None:
     """Play on from the moment the game is at with moves chosen at random, and record it
     (T-748d1).
@@ -218,23 +227,28 @@ def long_play(
     Away: a stretch is opened when none is and a check in control came before (``before`` that
     check, its state and the oldest kept); at ``LONG_LOST`` checks away in a row
     ``back_into_play`` is asked and a second check taken at the same play frame: back, the
-    stretch is closed with it (``pressed`` when the way-in search pressed something, ``waited``
-    the way back's) and its state kept as for any check in control; not back, ``not_back`` and
-    the play stops. Then the move is held for the frames up to the next move or check (or the
-    end) in one advance; while the last check was away no button is held instead, until the next
-    check in control (a check by the way back counts), and the move is drawn all the same, so
-    the draws at each play frame are unchanged (T-748d3). A stretch still open at the end is
+    stretch is closed with it (``pressed`` when the way back pressed something, followed or
+    searched; ``waited`` the way back's) and its state kept as for any check in control; not
+    back, ``not_back`` and the play stops. The play keeps its own list of ways back, first a copy
+    of ``ways`` (each a ``PlayStart``), and hands it to every ``back_into_play``; each time one
+    gets back with a way that has a press, that way is moved (followed) or put (searched) to the
+    front; the record's ``ways`` is the list at the end (T-748d4c). Then the move is held for
+    the frames up to the next move or check (or the end) in one advance; while the last check
+    was away no button is held instead, until the next check in control (a check by the way
+    back counts), and the move is drawn all the same, so the draws at each play frame are
+    unchanged (T-748d3). A stretch still open at the end is
     dropped. Every state the record does not hold is let go; no button is left held; nothing
     is written. On an error every state taken is let go, no button held, and the error raised.
     """
     chosen = _moves(adapter, moves)
     _whole(frames, "frames", 1)
     _whole(seed, "seed", None)
+    kept = _ways(ways)
     start = control(adapter, opposed)
     if start is None:
         return None
     least = alive_least_of(start)
-    play = _Play(adapter, opposed, least)
+    play = _Play(adapter, opposed, least, kept)
     try:
         record = play.run(chosen, frames, seed)
     except BaseException:
@@ -258,10 +272,18 @@ def long_play(
 class _Play:
     """One long play under way: its checks and stretches so far, the states of the last
     ``KEPT_BACK + 1`` checks in control, the stretch open (its ``before``, state and earlier
-    state), the last check in control and the checks away in a row."""
+    state), the last check in control, the checks away in a row and the ways back kept, the one
+    used last first."""
 
-    def __init__(self, adapter: EmulatorAdapter, opposed: Opposed, least: int) -> None:
+    def __init__(
+        self,
+        adapter: EmulatorAdapter,
+        opposed: Opposed,
+        least: int,
+        ways: tuple[PlayStart, ...] = (),
+    ) -> None:
         self.adapter, self.opposed, self.least = adapter, opposed, least
+        self.ways: list[PlayStart] = list(ways)
         self.checks: list[Check] = []
         self.stretches: list[Stretch] = []
         self.kept: deque[StateHandle] = deque()
@@ -298,6 +320,18 @@ class _Play:
             if not self._held_by_stretch(oldest):
                 self.adapter.release_state(oldest)
 
+    def _keep(self, way: WayBack) -> None:
+        """A way back that got back with a press goes to the front of the kept ways: moved
+        when it was followed (it is in the list), put when it was searched (new)."""
+        if way.way is None or not way.way.presses:
+            return
+        if way.followed:
+            for i, known in enumerate(self.ways):
+                if known is way.way:
+                    del self.ways[i]
+                    break
+        self.ways.insert(0, way.way)
+
     def _check(self, k: int) -> bool:
         """A check at play frame ``k``; False when the play must stop (nothing got back)."""
         adapter = self.adapter
@@ -312,11 +346,12 @@ class _Play:
         self.away += 1
         if self.away < LONG_LOST:
             return True
-        way = back_into_play(adapter, self.opposed, alive_least=self.least)
+        way = back_into_play(adapter, self.opposed, alive_least=self.least, ways=self.ways)
         back = way is not None and way.back
         self.checks.append(Check(k, back, self._memory()))
         if way is None or not back:
             return False
+        self._keep(way)
         self._in_control(way.way is not None and bool(way.way.presses), way.waited)
         return True
 
@@ -339,7 +374,9 @@ class _Play:
             k += step
         adapter.set_buttons(())
         self.opened = None  # a stretch still open at the end is dropped
-        record = PlayRecord(tuple(self.checks), tuple(self.stretches), k, self.least, not_back)
+        record = PlayRecord(
+            tuple(self.checks), tuple(self.stretches), k, self.least, not_back, tuple(self.ways)
+        )
         keep = set(record.states())
         _let_go(adapter, [s for s in self.kept if s not in keep])
         self.kept.clear()

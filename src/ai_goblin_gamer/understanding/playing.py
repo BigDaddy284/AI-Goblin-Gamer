@@ -33,13 +33,20 @@ time, up to ``BACK_PATIENCE``, asking ``control`` after each; if control is stil
 the way-in search (``reach_play``) from the moment the game is at, then asks ``control`` once
 more. Every ``control`` it asks is handed the same ``alive_least`` (T-748b2). It writes nothing
 and leaves no button held.
+
+A way back that worked is remembered by its caller and handed back as ``ways`` (T-748d4c): after
+the wait, and before the search, each kept way that has a press is followed from a saved state
+(its steps, then ``control``); the first that gets the lab back is the way back, and the search
+runs only when none does.
 """
 
 from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import groupby
 
 import numpy as np
 import numpy.typing as npt
@@ -301,11 +308,49 @@ def control(
 class WayBack:
     """What ``back_into_play`` did (T-748c): whether control is back; the frames of nothing
     played before control came back by itself or before the search began; and what the way-in
-    search found from that moment (None when it wasn't run)."""
+    search found from that moment (None when it wasn't run), or the kept way that was followed;
+    ``followed``, True only when a way handed in as ``ways`` was followed and got the lab back
+    (T-748d4c)."""
 
     back: bool
     waited: int
     way: PlayStart | None
+    followed: bool = False
+
+
+def _ways(ways: object) -> tuple[PlayStart, ...]:
+    """The kept ways back, each a ``PlayStart`` (T-748d4c)."""
+    if isinstance(ways, (str, bytes)) or not isinstance(ways, Sequence):
+        raise InvalidValueError(f"ways must be a sequence of PlayStart, got {ways!r}")
+    for way in ways:
+        if not isinstance(way, PlayStart):
+            raise InvalidValueError(f"a way back must be a PlayStart, got {way!r}")
+    return tuple(ways)
+
+
+def _follow(adapter: EmulatorAdapter, way: PlayStart, opposed: Opposed, alive_least: int) -> bool:
+    """Follow ``way`` from where the game is (T-748d4c): the state saved; the way's steps
+    played (frames in a row with the same buttons in one advance), no button held, then
+    ``control``. In control: the state let go, True. Not: the state loaded and let go, False.
+    On an error the state is let go, no button held, and the error raised."""
+    began = adapter.save_state()
+    try:
+        for buttons, run in groupby(tuple(step) for step in way.steps()):
+            adapter.set_buttons(buttons)
+            adapter.advance_frames(sum(1 for _ in run))
+        adapter.set_buttons(())
+        now = control(adapter, opposed, alive_least=alive_least)
+        held = now is not None and now.held
+        if not held:
+            adapter.load_state(began)
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons(())
+        with contextlib.suppress(GoblinError):
+            adapter.release_state(began)
+        raise
+    adapter.release_state(began)
+    return held
 
 
 def back_into_play(
@@ -315,20 +360,27 @@ def back_into_play(
     alive_least: int = 0,
     check: int = BACK_CHECK,
     patience: int = BACK_PATIENCE,
+    ways: Sequence[PlayStart] = (),
 ) -> WayBack | None:
     """Get back into play from where the game is, when control has stayed away (T-748c).
 
     ``control`` is asked at the current moment: None (no usable sign): None, nothing played.
     In control: back, nothing played. Else, while fewer than ``patience`` frames of nothing
     have been played: ``check`` frames of nothing, then ``control`` again; in control: back,
-    with the frames waited. Still away: the way-in search (``reach_play``, its own bounds) from
-    the moment the game is at, then ``control`` once more; the game is left where the search
-    left it. Every ``control`` is asked with ``alive_least`` (a whole number, 0 or more; T-748b2).
-    Nothing is written; no button is left held, on an error too.
+    with the frames waited. Still away: each way of ``ways`` (each a ``PlayStart``, checked
+    before anything is played) that has a press, in order, is followed from a saved state (its
+    steps, frames in a row with the same buttons in one advance, then no button held and
+    ``control``): in control, the state let go and back with that way, ``followed`` True; not,
+    the state loaded and let go, and the next way (T-748d4c). No way got back: the way-in search
+    (``reach_play``, its own bounds) from the moment the game is at, then ``control`` once more;
+    the game is left where the search left it. Every ``control`` is asked with ``alive_least``
+    (a whole number, 0 or more; T-748b2). Nothing is written; no button is left held, on an
+    error too.
     """
     _count(alive_least, "alive_least", 0)
     _count(check, "check", 1)
     _count(patience, "patience", 1)
+    kept = _ways(ways)
     try:
         now = control(adapter, opposed, alive_least=alive_least)
         if now is None:
@@ -345,6 +397,18 @@ def back_into_play(
             if now is not None and now.held:
                 LOG.info("Back into play: control came back by itself after %d frames", waited)
                 return WayBack(True, waited, None)
+        for known in kept:
+            if not known.presses:
+                continue
+            if _follow(adapter, known, opposed, alive_least):
+                LOG.info(
+                    "Back into play: after %d frames of nothing followed a way kept from before "
+                    "(%d button(s), %d frames): control is back",
+                    waited,
+                    len(known.presses),
+                    len(known.steps()),
+                )
+                return WayBack(True, waited, known, followed=True)
         adapter.set_buttons(())
         way = reach_play(adapter)
         adapter.set_buttons(())

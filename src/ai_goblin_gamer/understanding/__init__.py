@@ -132,6 +132,8 @@ from ai_goblin_gamer.understanding.scoring import (
     score_place,
 )
 from ai_goblin_gamer.understanding.setbacks import (
+    FIND_ROUNDS,
+    FIND_TRIED,
     IN_CONTROL_SHARE,
     KEPT_BACK,
     LONG_CHECK,
@@ -142,14 +144,19 @@ from ai_goblin_gamer.understanding.setbacks import (
     PROOF_RANDOM,
     PROOF_STEP,
     PROOF_STRETCHES,
+    SETBACK,
     Check,
     PlayRecord,
     ProofVerdict,
     Stretch,
+    find_setback,
     long_play,
+    setback_place,
 )
 from ai_goblin_gamer.understanding.setbacks import Candidate as SetbackCandidate
 from ai_goblin_gamer.understanding.setbacks import Proof as SetbackProof
+from ai_goblin_gamer.understanding.setbacks import Round as SetbackRound
+from ai_goblin_gamer.understanding.setbacks import Search as SetbackSearch
 from ai_goblin_gamer.understanding.setbacks import candidates as setback_candidates
 from ai_goblin_gamer.understanding.setbacks import prove as prove_setback
 from ai_goblin_gamer.understanding.settings import (
@@ -190,6 +197,8 @@ __all__ = [
     "END_OF_GAME",
     "END_OF_LEVEL",
     "ESCAPES",
+    "FIND_ROUNDS",
+    "FIND_TRIED",
     "GAME_SCORE",
     "HITS",
     "HIT_KIND",
@@ -214,6 +223,7 @@ __all__ = [
     "PROOF_STEP",
     "PROOF_STRETCHES",
     "SEARCH_LIMITS",
+    "SETBACK",
     "SETTING",
     "SETTINGS",
     "SPENT",
@@ -272,6 +282,8 @@ __all__ = [
     "ScoreRise",
     "SetbackCandidate",
     "SetbackProof",
+    "SetbackRound",
+    "SetbackSearch",
     "StartPress",
     "StopButtons",
     "Stretch",
@@ -299,6 +311,7 @@ __all__ = [
     "find_hit_kinds",
     "find_progress",
     "find_relationships",
+    "find_setback",
     "find_settings",
     "find_stages",
     "find_stop_buttons",
@@ -330,6 +343,7 @@ __all__ = [
     "run_lab_test",
     "score_place",
     "setback_candidates",
+    "setback_place",
     "spent_values",
     "stop_buttons",
     "tap_steps",

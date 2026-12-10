@@ -28,7 +28,7 @@ from ai_goblin_gamer.observation.views import find_views
 from ai_goblin_gamer.player.exploring import explore_inputs
 from ai_goblin_gamer.player.learning import Practice, practice_claim, practise
 from ai_goblin_gamer.player.network import Network
-from ai_goblin_gamer.player.player import AttemptSettings, attempt
+from ai_goblin_gamer.player.player import AttemptSettings, attempt, learned_together, moves
 from ai_goblin_gamer.player.reaching import (
     PROGRESS,
     ReachOutcome,
@@ -39,8 +39,10 @@ from ai_goblin_gamer.player.showing import replay_with_cheat
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
+    FIND_ROUNDS,
     GAME_SCORE,
     PLAY_START,
+    SETBACK,
     Confidence,
     ControlEffect,
     Finding,
@@ -50,6 +52,7 @@ from ai_goblin_gamer.understanding import (
     Role,
     changes_by_region,
     find_away_buttons,
+    find_setback,
     find_stop_buttons,
     learn_controls,
     learn_together,
@@ -59,6 +62,8 @@ from ai_goblin_gamer.understanding import (
     reach_play,
     rejudge_end_of_level,
     retrace_play,
+    setback_place,
+    stop_buttons,
     usable_sign,
     views_finding,
 )
@@ -99,6 +104,7 @@ class DemoSettings:
     tries: int = 3
     practise_frames: int = 72_000  # the network's practice without cheats before scouting
     reach_most: int = 54_000  # the most frames played with infinite lives (T-733)
+    setback_rounds: tuple[int, ...] = FIND_ROUNDS  # the setback finder's long plays (T-748d5)
 
     def __post_init__(self) -> None:
         for name in (
@@ -115,6 +121,15 @@ class DemoSettings:
                 raise InvalidValueError(f"{name} must be a whole number of at least 1")
         if self.reach_most < self.reach_frames:
             raise InvalidValueError("reach_most must be at least reach_frames")
+        rounds = self.setback_rounds
+        if (
+            not isinstance(rounds, tuple)
+            or not rounds
+            or not all(not isinstance(f, bool) and isinstance(f, int) and f >= 1 for f in rounds)
+        ):
+            raise InvalidValueError(
+                "setback_rounds must be one or more whole numbers of at least 1"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +173,7 @@ NOW_VIEWS = _doing(2, "finding memory areas that show others")
 NOW_CONTROLS = _doing(2, "learning what each button does")
 NOW_AWAY = _doing(2, "finding the buttons that take control away")
 NOW_TOGETHER = _doing(2, "learning what buttons do together")
+NOW_SETBACK = _doing(2, "finding what goes down at a setback")
 NOW_NAMING = _doing(2, "naming lives, health, position and progress")
 NOW_LIMITS = _doing(2, "testing limits with cheats")
 NOW_RUNNING_OUT = _doing(2, "measuring what running out costs")
@@ -401,6 +417,33 @@ def _find_stop_buttons(state: _Run) -> str:
 
 
 AWAY_NOT_TESTED = "buttons that take control away: not tested (no sign of play)"
+SETBACK_LABEL = "what goes down at a setback"
+SETBACK_NOT_LOOKED = f"{SETBACK_LABEL}: not looked for (no sign of play)"
+
+
+def _find_setback(state: _Run) -> str:
+    """Find the value that goes down at a setback, from the start of play, with the lab's own
+    moves (T-748d5): step 2's line on it. The game is put back where it was."""
+    adapter, book = state.adapter, state.notebook
+    assert book is not None
+    state.now(NOW_SETBACK)
+    caps = adapter.capabilities
+    options = moves(caps.buttons, 1, together=learned_together(book), leave_out=stop_buttons(book))
+    # each move's buttons in the emulator's order
+    chosen = [tuple(b for b in caps.buttons if b in option.steps[0]) for option in options]
+    search = find_setback(
+        adapter,
+        usable_sign(adapter, play_sign(book)),
+        chosen,
+        rounds=state.settings.setback_rounds,
+        progress=lambda text: state.now(f"{NOW_SETBACK}: {text}"),
+    )
+    if search is None:
+        LOG.info("What goes down at a setback: not looked for (no sign of play)")
+        return SETBACK_NOT_LOOKED
+    finding = book.record(search.to_finding())
+    LOG.info("What goes down at a setback: %s", finding.claim)
+    return _role_line(book, SETBACK, SETBACK_LABEL)
 
 
 def _find_away_buttons(state: _Run) -> str:
@@ -463,6 +506,7 @@ def _map(state: _Run) -> bool:
     stopping = _find_stop_buttons(state)
     away = _find_away_buttons(state)
     held = _learn_together(state)
+    setback = _find_setback(state)
     state.plays = [_explore(state, play) for play in range(1, EXPLORE_PLAYS + 1)]
     state.now(NOW_NAMING)
     map_game(
@@ -515,6 +559,7 @@ def _map(state: _Run) -> bool:
         held,
         stopping,
         away,
+        setback,
         _role_line(book, Role.LIVES.subject, "lives"),
         _role_line(book, Role.HEALTH.subject, "health"),
         _role_line(book, Role.POSITION.subject, "position"),
@@ -524,7 +569,9 @@ def _map(state: _Run) -> bool:
     ]
     lives = book.get(Role.LIVES.subject)
     named = lives is not None and lives.confidence > Confidence.UNKNOWN
-    return state.add(StepOutcome.DONE if named else StepOutcome.NOT_DONE, *lines)
+    # done when lives is named, or when what goes down at a setback is confirmed (T-748d5)
+    done = named or setback_place(book) is not None
+    return state.add(StepOutcome.DONE if done else StepOutcome.NOT_DONE, *lines)
 
 
 def _explore(state: _Run, play: int) -> list[list[Button]]:

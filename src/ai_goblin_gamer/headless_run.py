@@ -1,7 +1,7 @@
 """The seven steps on a game played here, without a window (T-747, T-747b).
 
     python -m ai_goblin_gamer.headless_run --rom PATH --store FOLDER [--log FILE]
-        [--practise-frames N] [--emulator auto|cynes|retro]
+        [--practise-frames N] [--setback-frames A,B] [--emulator auto|cynes|retro]
 
 Connects a test emulator on our side (A-033) to the game file at PATH: ``RetroAdapter``
 (stable-retro, Linux only) or ``HeadlessAdapter`` (cynes); ``auto``, the default, takes
@@ -19,6 +19,7 @@ For the threads that build and check the lab: the Windows app doesn't carry it. 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import sys
 import time
@@ -40,7 +41,7 @@ from ai_goblin_gamer.player.demonstration import (
 )
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.console import batch_lines, cut
-from ai_goblin_gamer.understanding import Finding, Notebook
+from ai_goblin_gamer.understanding import FIND_ROUNDS, Finding, Notebook
 
 PROG = "ai_goblin_gamer.headless_run"
 LOG = logging.getLogger("ai_goblin_gamer.headless_run")
@@ -92,7 +93,26 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="frames the network practises without cheats in step 3",
     )
+    parser.add_argument(
+        "--setback-frames",
+        default=None,
+        metavar="A,B",
+        help=(
+            "the frames of each long play of step 2's setback finder, in turn "
+            "(default: the app's, " + ",".join(str(f) for f in FIND_ROUNDS) + ")"
+        ),
+    )
     return parser
+
+
+def setback_frames(text: str) -> tuple[int, ...] | None:
+    """The rounds ``--setback-frames`` gives: one or more whole numbers of at least 1, with
+    commas between; None when the text is not that."""
+    parts = text.split(",")
+    if not all(p.strip().isascii() and p.strip().isdigit() for p in parts):
+        return None
+    rounds = tuple(int(p) for p in parts)
+    return rounds if all(f >= 1 for f in rounds) else None
 
 
 def _played(frames: int, seconds: float) -> str:
@@ -322,6 +342,7 @@ def run(
     store_folder: Path,
     *,
     practise_frames: int | None = None,
+    setback_rounds: tuple[int, ...] | None = None,
     log_file: bool = False,
     emulator: str = AUTO,
 ) -> int:
@@ -331,11 +352,11 @@ def run(
     ends a failed run goes there too."""
     chosen = choose(emulator)
     try:
-        settings = (
-            DemoSettings()
-            if practise_frames is None
-            else DemoSettings(practise_frames=practise_frames)
-        )
+        settings = DemoSettings()
+        if practise_frames is not None:
+            settings = dataclasses.replace(settings, practise_frames=practise_frames)
+        if setback_rounds is not None:
+            settings = dataclasses.replace(settings, setback_rounds=setback_rounds)
         adapter, store = _open(rom, store_folder, chosen)
     except (GoblinError, _StoppedError) as exc:
         return _fail(str(exc), log_file=log_file)
@@ -371,6 +392,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.practise_frames is not None and args.practise_frames < 1:
         parser.error("--practise-frames must be a whole number of at least 1")
+    rounds = None if args.setback_frames is None else setback_frames(args.setback_frames)
+    if args.setback_frames is not None and rounds is None:
+        parser.error("--setback-frames must be whole numbers of at least 1, with commas between")
     try:
         args.store.mkdir(parents=True, exist_ok=True)
         handler = _log_to(args.log)
@@ -382,6 +406,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.rom,
             args.store,
             practise_frames=args.practise_frames,
+            setback_rounds=rounds,
             log_file=args.log is not None,
             emulator=args.emulator,
         )

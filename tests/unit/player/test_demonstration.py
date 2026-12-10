@@ -63,6 +63,7 @@ from ai_goblin_gamer.understanding import (
     GAME_SCORE,
     LIVES_TEST,
     PLAY_START,
+    SETBACK,
     SETTING,
     SPENT,
     STOP_BUTTONS,
@@ -95,6 +96,7 @@ SMALL = DemoSettings(
     tries=1,
     practise_frames=200,  # T-734: the network's practice, kept short here
     reach_most=60,  # T-734 (T-733): one stretch with infinite lives, as before
+    setback_rounds=(1_000,),  # T-748d5: the setback finder's one long play, kept short here
 )
 
 
@@ -614,6 +616,7 @@ WHOLE = DemoSettings(
     tries=1,
     practise_frames=20_000,  # T-734: the network's practice before step 3 scouts
     reach_most=6_000,  # T-734 (T-733): up to four stretches with infinite lives
+    setback_rounds=(6_000,),  # T-748d5: the setback finder's one long play, kept short here
 )
 
 
@@ -741,6 +744,15 @@ PRACTISING = [
 SCOUTING: list[str] = []
 
 
+FINDING_SETBACK = [  # T-748d5
+    "step 2 of 7: finding what goes down at a setback",
+    "step 2 of 7: finding what goes down at a setback: long play 1 of 1: 6,000 frames",
+    "step 2 of 7: finding what goes down at a setback: long play 1 of 1: 4,900 of 6,000 frames, "
+    "control lost 0 times",
+    "step 2 of 7: finding what goes down at a setback: long play 1 of 1: 6,000 of 6,000 frames, "
+    "control lost 0 times",
+]
+
 EVERY_NOW = [
     "step 1 of 7: connecting to the emulator",
     "step 2 of 7: finding the way into play",
@@ -750,6 +762,10 @@ EVERY_NOW = [
     # buttons found; there was none between these two.
     "step 2 of 7: finding the buttons that take control away",
     "step 2 of 7: learning what buttons do together",
+    # Updated on purpose by T-748d5: the setback finder's texts, said after "together" and before
+    # the exploring plays; there were none between these. Measured: the practice game, seed 13,
+    # WHOLE (one long play of 6,000 frames, which never lost control: nothing to prove).
+    *FINDING_SETBACK,
     *exploring(1, 605, [*range(30, 601, 30), 605]),
     *exploring(2, 605, [*range(30, 601, 30), 605]),
     *naming(102),  # T-711; measured: the practice game, seed 13
@@ -801,6 +817,7 @@ NAMED_WORK = {
     # T-748d4: its text and the work it names
     "step 2 of 7: finding the buttons that take control away": "work: find_away_buttons",
     "step 2 of 7: learning what buttons do together": "work: learn_together",
+    "step 2 of 7: finding what goes down at a setback": "work: find_setback",  # T-748d5
     "step 2 of 7: playing to explore, play 1 of 2": "work: explore_inputs",
     "step 2 of 7: playing to explore, play 2 of 2": "work: explore_inputs",
     "step 2 of 7: naming lives, health, position and progress": "work: map_game",
@@ -837,6 +854,7 @@ def test_each_text_is_said_just_before_its_work_and_before_its_step_is_said(
         "learn_controls",
         "find_away_buttons",  # T-748d4
         "learn_together",
+        "find_setback",  # T-748d5
         "explore_inputs",
         "map_game",
         "check_limits",
@@ -898,6 +916,11 @@ def test_a_run_that_stops_early_says_only_the_work_it_started() -> None:
         # Updated on purpose by T-748d4: its text (the still game has no sign of play, so the
         # test plays nothing and its line says "not tested"); there was none here.
         "step 2 of 7: finding the buttons that take control away",
+        # Updated on purpose by T-748d5: its text and the first round's, said before the play is
+        # asked for (the still game has no sign of play, so the long play plays nothing and the
+        # line says "not looked for"); there was none here.
+        "step 2 of 7: finding what goes down at a setback",
+        "step 2 of 7: finding what goes down at a setback: long play 1 of 1: 1,000 frames",
         *SMALL_EXPLORING,
         *naming(7),  # T-711; measured: the still game
         "step 2 of 7: testing limits with cheats",
@@ -1277,6 +1300,41 @@ AWAY_LINE = "   buttons that take control away: no button takes control away"
 ADDED_PLAYED = VIEWS_PLAYED + STOPS_PLAYED + AWAY_PLAYED  # T-704's, T-731's and T-748d4's
 ADDED_REQUESTS = Counter(VIEWS_REQUESTS) + Counter(STOPS_REQUESTS) + Counter(AWAY_REQUESTS)
 
+# T-748d5 adds to every demonstration what the setback finder costs: its long play (a check every
+# 100 frames, each a control and a read of every watched area; a save at each check in control),
+# with the moment saved before and loaded and let go after. Measured on T-748d5's branch against
+# the same demonstration with the finder taken out (its line and finding put in by hand), in the
+# same run: everything else said, recorded, played and asked for was the same. With SMALL (one long
+# play of 1,000 frames) the same on the practice game, seeds 13 and 99, and the side-scroller
+# (frames); with WHOLE (6,000 frames) on the practice game, seed 13. No play lost control, so
+# nothing was proved and the line says so.
+SETBACK_SMALL_PLAYED = 1660
+SETBACK_SMALL_REQUESTS = {
+    "advance_frames": 790,
+    "current_frame": 790,
+    "load_state": 35,
+    "read_memory": 670,
+    "release_state": 22,
+    "save_state": 22,
+    "set_buttons": 187,
+}
+SETBACK_WHOLE_PLAYED = 9660
+SETBACK_WHOLE_REQUESTS = {
+    "advance_frames": 4440,
+    "current_frame": 4440,
+    "load_state": 185,
+    "read_memory": 3720,
+    "release_state": 122,
+    "save_state": 122,
+    "set_buttons": 1087,
+}
+SETBACK_LINE = "   what goes down at a setback: "
+SETBACK_SMALL_LINE = (
+    f"{SETBACK_LINE}not found: the lab never lost control in 1,000 frames of play "
+    "[unknown, 1 piece of evidence]"
+)
+SETBACK_WHOLE_LINE = SETBACK_SMALL_LINE.replace("1,000", "6,000")
+
 # Updated on purpose by T-734: step 3 changes what it plays and asks for, and nothing else does.
 # Measured on its branch and on main (b4a472e) in the same Python 3.13 run, step by step (the
 # frames and requests between one step's first ``now`` text and the next's): steps 1 and 2 are
@@ -1343,25 +1401,31 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
 
     Updated on purpose by T-748d4 in the same way: step 2's line on the buttons that take
     control away (checked to say none does) and its finding are left out too. The lines kept
-    were ``lines[:2] + lines[3:4] + lines[5:]``."""
+    were ``lines[:2] + lines[3:4] + lines[5:]``.
+
+    Updated on purpose by T-748d5 in the same way: step 2's line on what goes down at a setback
+    (after the buttons that take control away) and its finding are left out too; ``t748d5_line``
+    gives the line. The lines kept were ``lines[:2] + lines[3:4] + lines[6:]``."""
     assert demo.notebook is not None
     texts = [s.text() for s in demo.steps]
     lines = texts[1].split("\n")
     assert lines[2] == NO_VIEWS_LINE  # after the way-in line
     assert lines[4] == NO_STOPS_LINE  # after the buttons held together
     assert lines[5] == AWAY_LINE  # T-748d4: after the stop buttons
+    assert lines[6].startswith(SETBACK_LINE)  # T-748d5: after the buttons that take control away
     texts[1] = "\n".join(
-        line for line in lines[:2] + lines[3:4] + lines[6:] if not line.startswith(SCORE_LINE)
+        line for line in lines[:2] + lines[3:4] + lines[7:] if not line.startswith(SCORE_LINE)
     )
     texts[2] = "\n".join(
         NO_END_IN.sub(NO_END_ON_MAIN, line)
         for line in texts[2].split("\n")
         if not line.startswith((PRACTISED_LINE, LIVES_LINE))  # T-736: and the lives line
     )
-    left_out = (  # T-743; T-748d4: + AWAY_BUTTONS
+    left_out = (  # T-743; T-748d4: + AWAY_BUTTONS; T-748d5: + SETBACK
         VIEWS,
         STOP_BUTTONS,
         AWAY_BUTTONS,
+        SETBACK,
         GAME_SCORE,
         PRACTICE,
         PRACTICE_WITH_CHEATS,
@@ -1373,6 +1437,11 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
         if f.subject not in left_out and not f.subject.startswith(LIVES_TEST)  # T-736
     ]
     return texts, findings
+
+
+def t748d5_line(demo: Demonstration) -> str:
+    """T-748d5: step 2's line on what goes down at a setback, as ``without_views`` leaves it out."""
+    return demo.steps[1].text().split("\n")[6]
 
 
 RIGHT_UP_LEFT_DOWN = "; there a held button raises a value another lowers (Right up, Left down)"
@@ -1671,6 +1740,7 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
     assert t734_lines(demo) == T734_SMALL  # T-734: what it adds, said and recorded
     assert t736_lines(demo) == T736_SMALL_13  # T-736: what it adds, said and recorded
     assert t743_lines(demo) == T743_SMALL_13  # T-743: what it adds, recorded
+    assert t748d5_line(demo) == SETBACK_SMALL_LINE  # T-748d5: its line
     assert [s.number for s in demo.steps] == list(range(1, 8))
     assert digest(texts) == MAIN_STEPS
     assert len(findings) == MAIN_FINDING_COUNT
@@ -1684,15 +1754,20 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
         + PART_F_PLAYED
         + T741_SMALL_PLAYED
         + T748B2_SMALL_PLAYED  # T-748b2: + T748B2_SMALL_PLAYED
+        + SETBACK_SMALL_PLAYED  # T-748d5: + SETBACK_SMALL_PLAYED
     )
-    assert dict(game.requests) == with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
-        with_t741(  # T-741: was with_t736(...) alone
-            with_t741(  # T-743: + T743_SMALL_REQUESTS
-                with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)), T741_SMALL_REQUESTS
+    assert dict(game.requests) == with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
+        with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+            with_t741(  # T-741: was with_t736(...) alone
+                with_t741(  # T-743: + T743_SMALL_REQUESTS
+                    with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                    T741_SMALL_REQUESTS,
+                ),
+                T743_SMALL_REQUESTS,
             ),
-            T743_SMALL_REQUESTS,
+            T748B2_SMALL_REQUESTS,
         ),
-        T748B2_SMALL_REQUESTS,
+        SETBACK_SMALL_REQUESTS,
     )
 
 
@@ -1849,11 +1924,13 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     assert views.confidence is Confidence.CONFIRMED
     said, findings = without_views(demo)
     assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
-    # T-734, T-736 and T-743: what each adds, said and recorded (T-743 added the third)
-    assert (t734_lines(demo), t736_lines(demo), t743_lines(demo)) == (
+    # T-734, T-736 and T-743: what each adds, said and recorded (T-743 added the third; T-748d5
+    # the fourth, its line)
+    assert (t734_lines(demo), t736_lines(demo), t743_lines(demo), t748d5_line(demo)) == (
         T734_ADDED[which],
         T736_ADDED[which],
         T743_ADDED[which],
+        SETBACK_SMALL_LINE if settings is SMALL else SETBACK_WHOLE_LINE,
     )
     # T-736 Part F: with WHOLE, the save state's counter read as before it (``before_part_f``)
     assert digest([(same_ids if settings is SMALL else before_part_f)(t) for t in said]) == steps
@@ -1869,20 +1946,27 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
                 + PART_F_PLAYED
                 + T741_SMALL_PLAYED
                 + T748B2_SMALL_PLAYED  # T-748b2: + T748B2_SMALL_PLAYED
+                + SETBACK_SMALL_PLAYED  # T-748d5: + SETBACK_SMALL_PLAYED
             )
-            assert dict(game.requests) == with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
-                with_t741(  # T-741: was with_t736(...) alone
-                    with_t741(  # T-743: + T743_SMALL_REQUESTS
-                        with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                        T741_SMALL_REQUESTS,
+            assert dict(game.requests) == with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
+                with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+                    with_t741(  # T-741: was with_t736(...) alone
+                        with_t741(  # T-743: + T743_SMALL_REQUESTS
+                            with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                            T741_SMALL_REQUESTS,
+                        ),
+                        T743_SMALL_REQUESTS,
                     ),
-                    T743_SMALL_REQUESTS,
+                    T748B2_SMALL_REQUESTS,
                 ),
-                T748B2_SMALL_REQUESTS,
+                SETBACK_SMALL_REQUESTS,
             )
         else:  # the side-scroller: step 3 skipped, as on main
             # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED; T-741: + its own
-            assert sum(frames) == played + ADDED_PLAYED + PART_F_PLAYED + T741_SCROLLER_PLAYED
+            # T-748d5: + SETBACK_SMALL_PLAYED
+            assert sum(frames) == (
+                played + ADDED_PLAYED + PART_F_PLAYED + T741_SCROLLER_PLAYED + SETBACK_SMALL_PLAYED
+            )
         return
     assert demo.complete
     assert isinstance(game, Counted)
@@ -1890,18 +1974,27 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED and PART_F_REQUESTS
     # T-741: + T741_WHOLE_PLAYED and T741_WHOLE_REQUESTS
     # T-748b2: + T748B2_WHOLE_PLAYED and T748B2_WHOLE_REQUESTS
+    # T-748d5: + SETBACK_WHOLE_PLAYED and SETBACK_WHOLE_REQUESTS
     assert sum(frames) == (
-        played + ADDED_PLAYED + PART_F_PLAYED + T741_WHOLE_PLAYED + T748B2_WHOLE_PLAYED
+        played
+        + ADDED_PLAYED
+        + PART_F_PLAYED
+        + T741_WHOLE_PLAYED
+        + T748B2_WHOLE_PLAYED
+        + SETBACK_WHOLE_PLAYED
     )
     assert dict(game.requests) == with_t741(
-        with_t741(  # T-743: + T743_WHOLE_REQUESTS
-            with_t741(
-                dict(Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)),
-                T741_WHOLE_REQUESTS,
+        with_t741(
+            with_t741(  # T-743: + T743_WHOLE_REQUESTS
+                with_t741(
+                    dict(Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)),
+                    T741_WHOLE_REQUESTS,
+                ),
+                T743_WHOLE_REQUESTS,
             ),
-            T743_WHOLE_REQUESTS,
+            T748B2_WHOLE_REQUESTS,
         ),
-        T748B2_WHOLE_REQUESTS,
+        SETBACK_WHOLE_REQUESTS,
     )
     # without T-704's work, in this same run: the frames and requests it adds and nothing else
     plain = Counted(13)
@@ -2649,7 +2742,10 @@ def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes
     assert t2[0] == "2. Map lives, health, position and progress: done"
     assert t2[4] == "   buttons that stop the game: no button stops the game"
     assert t2[5] == AWAY_LINE  # T-748d4: its line; the progress line was t2[8]
-    assert t2[9] == (
+    # T-748d5: its line (no value fell at two or more of the times control was lost: this game's
+    # lives start over at a game over); the progress line was t2[9]
+    assert t2[6].startswith(f"{SETBACK_LINE}not found: no value fell at two or more of the ")
+    assert t2[10] == (
         "   progress: not found yet: no level was seen to end [unknown, 1 piece of evidence]"
     )
     assert scores_hidden([demo.steps[2].text()]) == scores_hidden([T731_STEP_3])

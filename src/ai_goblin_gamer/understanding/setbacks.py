@@ -53,15 +53,18 @@ import enum
 import logging
 import random
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
+from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
+from ai_goblin_gamer.understanding.notebook import Notebook
 from ai_goblin_gamer.understanding.playing import (
     WayBack,
     _ways,
@@ -83,6 +86,10 @@ PROOF_STRETCHES = 6  # the first stretches a candidate fell at that the proof tr
 PROOF_PLACES = 2  # stretches the setback must be avoided at
 PROOF_STEP = 100  # play frames of one step of the way round a setback
 PROOF_RANDOM = 12  # random tries of a step, after nothing and each one-button move
+LONG_TOLD = 50  # checks between two progress reports of a long play (T-748d5)
+SETBACK = "the value that goes down at a setback"
+FIND_ROUNDS = (60_000, 300_000)  # the play frames of the finder's rounds, in turn (T-748d5)
+FIND_TRIED = 4  # the first candidates of a round the finder tries to prove
 
 
 @dataclass(frozen=True)
@@ -210,6 +217,7 @@ def long_play(
     frames: int = LONG_FRAMES,
     seed: int = 0,
     ways: Sequence[PlayStart] = (),
+    progress: Callable[[int, int], object] | None = None,
 ) -> PlayRecord | None:
     """Play on from the moment the game is at with moves chosen at random, and record it
     (T-748d1).
@@ -236,7 +244,10 @@ def long_play(
     the frames up to the next move or check (or the end) in one advance; while the last check
     was away no button is held instead, until the next check in control (a check by the way
     back counts), and the move is drawn all the same, so the draws at each play frame are
-    unchanged (T-748d3). A stretch still open at the end is
+    unchanged (T-748d3). ``progress``, when given, is told the play frames so far and the
+    stretches closed so far each time the record's checks reach a multiple of ``LONG_TOLD``
+    (not at the first check), and once at the end; it changes nothing of the play (T-748d5).
+    A stretch still open at the end is
     dropped. Every state the record does not hold is let go; no button is left held; nothing
     is written. On an error every state taken is let go, no button held, and the error raised.
     """
@@ -244,11 +255,13 @@ def long_play(
     _whole(frames, "frames", 1)
     _whole(seed, "seed", None)
     kept = _ways(ways)
+    if progress is not None and not callable(progress):
+        raise InvalidValueError(f"progress must be a function or None, got {progress!r}")
     start = control(adapter, opposed)
     if start is None:
         return None
     least = alive_least_of(start)
-    play = _Play(adapter, opposed, least, kept)
+    play = _Play(adapter, opposed, least, kept, progress)
     try:
         record = play.run(chosen, frames, seed)
     except BaseException:
@@ -281,8 +294,11 @@ class _Play:
         opposed: Opposed,
         least: int,
         ways: tuple[PlayStart, ...] = (),
+        progress: Callable[[int, int], object] | None = None,
     ) -> None:
         self.adapter, self.opposed, self.least = adapter, opposed, least
+        self.progress = progress
+        self.told = 0  # the multiples of LONG_TOLD the checks have reached and been told
         self.ways: list[PlayStart] = list(ways)
         self.checks: list[Check] = []
         self.stretches: list[Stretch] = []
@@ -355,6 +371,14 @@ class _Play:
         self._in_control(way.way is not None and bool(way.way.presses), way.waited)
         return True
 
+    def _tell(self, k: int) -> None:
+        """Tell ``progress`` the play frames and stretches so far when the checks have reached
+        a new multiple of ``LONG_TOLD``."""
+        reached = len(self.checks) // LONG_TOLD
+        if self.progress is not None and reached > self.told:
+            self.told = reached
+            self.progress(k, len(self.stretches))
+
     def run(self, moves: tuple[tuple[Button, ...], ...], frames: int, seed: int) -> PlayRecord:
         adapter = self.adapter
         rng = random.Random(seed)
@@ -364,9 +388,11 @@ class _Play:
         while k < frames:
             if k % MOVE_FRAMES == 0:
                 move = rng.choice(moves)
-            if k % LONG_CHECK == 0 and not self._check(k):
-                not_back = True
-                break
+            if k % LONG_CHECK == 0:
+                if not self._check(k):
+                    not_back = True
+                    break
+                self._tell(k)
             adapter.set_buttons(move if self.away == 0 else ())
             step = min((k // MOVE_FRAMES + 1) * MOVE_FRAMES, (k // LONG_CHECK + 1) * LONG_CHECK)
             step = min(step, frames) - k
@@ -374,6 +400,8 @@ class _Play:
             k += step
         adapter.set_buttons(())
         self.opened = None  # a stretch still open at the end is dropped
+        if self.progress is not None:
+            self.progress(k, len(self.stretches))
         record = PlayRecord(
             tuple(self.checks), tuple(self.stretches), k, self.least, not_back, tuple(self.ways)
         )
@@ -738,3 +766,334 @@ class _Proof:
             lost=self.lost,
             frames=self.tries * PROOF_STEP,
         )
+
+
+@dataclass(frozen=True)
+class Round:
+    """One round of the setback finder (T-748d5): the play frames asked for (``frames``) and
+    its ``seed``; of its long play, the record's frames (``played``), checks, stretches, the
+    stretches the way back had to press at (``by_press``) and whether it stopped because
+    nothing got back (``not_back``); its candidates (all, in order) and the proofs of the first
+    of them, in order, as far as they were tried."""
+
+    frames: int
+    seed: int
+    played: int
+    checks: int
+    stretches: int
+    by_press: int
+    not_back: bool
+    candidates: tuple[Candidate, ...]
+    proofs: tuple[Proof, ...]
+
+
+def _named(candidate: Candidate) -> str:
+    return f"{candidate.region} 0x{candidate.address:04X}"
+
+
+@dataclass(frozen=True)
+class Search:
+    """What the setback finder did and found (T-748d5): its rounds, in order."""
+
+    rounds: tuple[Round, ...]
+
+    @property
+    def found(self) -> tuple[Candidate, Proof] | None:
+        """The candidate and proof of the last round's last proof when it is ``PROVED``."""
+        if not self.rounds or not self.rounds[-1].proofs:
+            return None
+        last = self.rounds[-1]
+        proof = last.proofs[-1]
+        if proof.verdict is not ProofVerdict.PROVED:
+            return None
+        return last.candidates[len(last.proofs) - 1], proof
+
+    def claim(self) -> str:
+        """The finding's claim: the value proved, or "not found" and why."""
+        found = self.found
+        if found is not None:
+            candidate, proof = found
+            last = self.rounds[-1]
+            return (
+                f"{_named(candidate)} goes down at a setback: in a long play of "
+                f"{last.played:,} frames it fell at {candidate.falls:,} of the "
+                f"{last.stretches:,} times the lab lost control and changed "
+                f"{candidate.in_control:,} times while in control; avoiding the setback at "
+                f"{len(proof.places):,} of them kept it the same"
+            )
+        return f"not found: {self._why()}"
+
+    def _why(self) -> str:
+        if not self.rounds:
+            return "no long play was played"
+        last = self.rounds[-1]
+        if last.stretches == 0:
+            return f"the lab never lost control in {last.played:,} frames of play"
+        if not last.candidates:
+            return (
+                f"no value fell at two or more of the {last.stretches:,} times the lab lost "
+                f"control in {last.played:,} frames of play"
+            )
+        count = len(last.candidates)
+        why = (
+            f"{count:,} value{'s' * (count != 1)} fell when the lab lost control, but avoiding "
+            "the setback did not show which one counts them"
+        )
+        refuted = [
+            _named(candidate)
+            for candidate, proof in zip(last.candidates, last.proofs, strict=False)
+            if proof.verdict is ProofVerdict.REFUTED
+        ]
+        return "; ".join(
+            [why, *(f"{name} also fell while the lab kept control" for name in refuted)]
+        )
+
+    def to_finding(self) -> Finding:
+        """The finding, subject ``SETBACK``: confirmed with a recorded play's evidence and the
+        proof's experiment when found; else "not found", unknown, with a round's evidence for
+        each round."""
+        found = self.found
+        if found is not None:
+            return self._found_finding(*found)
+        evidence = tuple(_round_evidence(number, r) for number, r in enumerate(self.rounds, 1))
+        if not evidence:  # a search always has a round; kept honest all the same
+            raise InvalidValueError("a setback search with no round has nothing to show")
+        return Finding(SETBACK, self.claim(), Confidence.UNKNOWN, evidence)
+
+    def _found_finding(self, candidate: Candidate, proof: Proof) -> Finding:
+        last = self.rounds[-1]
+        named = _named(candidate)
+        played = Evidence(
+            EvidenceKind.RECORDING,
+            f"a long play of {last.played:,} frames with the lab's own moves (seed {last.seed}): "
+            f"{last.checks:,} checks, {last.stretches:,} times control was lost "
+            f"({last.by_press:,} needing a press to get back); {named} fell a little at "
+            f"{candidate.falls:,} of them, rose at {candidate.rises:,}, fell more at "
+            f"{candidate.big_falls:,}, and changed {candidate.in_control:,} times while in "
+            f"control (from {candidate.lowest} to {candidate.highest})",
+            details={
+                "named": named,
+                "region": candidate.region,
+                "address": candidate.address,
+                "size": 1,
+                "min": candidate.lowest,
+                "max": candidate.highest,
+                "falls": candidate.falls,
+                "rises": candidate.rises,
+                "big_falls": candidate.big_falls,
+                "in_control": candidate.in_control,
+                "frames": last.played,
+                "checks": last.checks,
+                "stretches": last.stretches,
+                "by_press": last.by_press,
+            },
+        )
+        tried = Evidence(
+            EvidenceKind.EXPERIMENT,
+            f"from the save state before the times it fell, a way kept step by step with save "
+            f"states that kept control with {named} the same, at "
+            f"{len(proof.places):,} of them (times {', '.join(map(str, proof.places))}): "
+            f"{proof.tries:,} tries ({proof.kept_same:,} kept it the same, "
+            f"{proof.kept_fell:,} lower, {proof.kept_rose:,} higher, {proof.lost:,} lost "
+            f"control), {proof.frames:,} frames",
+            trials=proof.tries,
+            details={
+                "places": proof.places,
+                "tries": proof.tries,
+                "kept_same": proof.kept_same,
+                "kept_fell": proof.kept_fell,
+                "kept_rose": proof.kept_rose,
+                "lost": proof.lost,
+                "frames": proof.frames,
+            },
+        )
+        return Finding(SETBACK, self.claim(), Confidence.CONFIRMED, (played, tried))
+
+
+def _round_evidence(number: int, played: Round) -> Evidence:
+    """A round of a search that found nothing, as evidence against any value (T-748d5)."""
+    proofs = [
+        {
+            "named": _named(candidate),
+            "verdict": proof.verdict.name,
+            "places": proof.places,
+            "tries": proof.tries,
+            "kept_same": proof.kept_same,
+            "kept_fell": proof.kept_fell,
+            "kept_rose": proof.kept_rose,
+            "lost": proof.lost,
+            "frames": proof.frames,
+        }
+        for candidate, proof in zip(played.candidates, played.proofs, strict=False)
+    ]
+    said = "; ".join(
+        f"{p['named']} {str(p['verdict']).lower().replace('_', ' ')} in {p['tries']:,} tries"
+        for p in proofs
+    )
+    return Evidence(
+        EvidenceKind.RECORDING,
+        f"long play {number}: {played.played:,} of {played.frames:,} frames (seed "
+        f"{played.seed}), {played.checks:,} checks, {played.stretches:,} times control was lost "
+        f"({played.by_press:,} needing a press to get back)"
+        + (", stopped: nothing got back into play" if played.not_back else "")
+        + f"; {len(played.candidates):,} value(s) fell at two or more of them"
+        + (f"; proofs: {said}" if said else ""),
+        supports=False,
+        details={
+            "frames": played.frames,
+            "seed": played.seed,
+            "played": played.played,
+            "checks": played.checks,
+            "stretches": played.stretches,
+            "by_press": played.by_press,
+            "not_back": played.not_back,
+            "candidates": [
+                {"named": _named(c), "falls": c.falls, "rises": c.rises} for c in played.candidates
+            ],
+            "proofs": proofs,
+        },
+    )
+
+
+def _rounds(value: object) -> tuple[int, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or not value:
+        raise InvalidValueError(f"rounds must be a non-empty sequence of frames, got {value!r}")
+    return tuple(_whole(frames, "each round's frames", 1) for frames in value)
+
+
+def find_setback(
+    adapter: EmulatorAdapter,
+    opposed: Opposed,
+    moves: Sequence[Sequence[Button]],
+    *,
+    rounds: Sequence[int] = FIND_ROUNDS,
+    seed: int = 0,
+    progress: Callable[[str], object] | None = None,
+) -> Search | None:
+    """Find the value that goes down at a setback (T-748d5), from the moment the game is at
+    (the start of play).
+
+    Refused before anything is played (``InvalidValueError``): ``rounds`` not a non-empty
+    sequence of whole numbers of 1 or more; ``moves`` and ``seed`` as ``long_play`` checks them;
+    ``progress`` neither a function nor None. The game's state is saved. Round ``i``: the state
+    loaded, no button held, ``long_play`` for ``rounds[i]`` frames with ``seed + i``, handed the
+    ways back the round before ended with (none for the first); None (no usable sign): None is
+    returned. Then ``candidates`` of its record and ``prove`` (with ``seed``) of each of the
+    first ``FIND_TRIED`` in order, until one is ``PROVED``: then no further candidate and no
+    further round. The record is let go after its proofs, on an error too. At the end, however
+    it ends, the state is loaded and let go and no button is held. Nothing is written.
+
+    ``progress``, when given, is told before each play "long play K of N: F frames", from the
+    play's own progress "long play K of N: D of F frames, control lost T times", and before
+    each proof "proving REGION 0xADDR (fell at A of S times control was lost)".
+    """
+    chosen = _moves(adapter, moves)
+    frames = _rounds(rounds)
+    _whole(seed, "seed", None)
+    if progress is not None and not callable(progress):
+        raise InvalidValueError(f"progress must be a function or None, got {progress!r}")
+    tell: Callable[[str], object] = progress if progress is not None else (lambda _: None)
+    start = adapter.save_state()
+    try:
+        search = _search(adapter, opposed, chosen, frames, seed, start, tell)
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons(())
+        with contextlib.suppress(GoblinError):
+            adapter.load_state(start)
+        with contextlib.suppress(GoblinError):
+            adapter.release_state(start)
+        raise
+    adapter.load_state(start)
+    adapter.release_state(start)
+    adapter.set_buttons(())
+    return search
+
+
+def _search(
+    adapter: EmulatorAdapter,
+    opposed: Opposed,
+    moves: tuple[tuple[Button, ...], ...],
+    frames: tuple[int, ...],
+    seed: int,
+    start: StateHandle,
+    tell: Callable[[str], object],
+) -> Search | None:
+    done: list[Round] = []
+    ways: tuple[PlayStart, ...] = ()
+    total = len(frames)
+    for i, asked in enumerate(frames):
+        number = i + 1
+        adapter.load_state(start)
+        adapter.set_buttons(())
+        tell(f"long play {number:,} of {total:,}: {asked:,} frames")
+
+        def told(played: int, lost: int, number: int = number, asked: int = asked) -> None:
+            tell(
+                f"long play {number:,} of {total:,}: {played:,} of {asked:,} frames, "
+                f"control lost {lost:,} times"
+            )
+
+        record = long_play(
+            adapter, opposed, moves, frames=asked, seed=seed + i, ways=ways, progress=told
+        )
+        if record is None:
+            return None
+        try:
+            found = candidates(record)
+            proofs: list[Proof] = []
+            for candidate in found[:FIND_TRIED]:
+                tell(
+                    f"proving {_named(candidate)} (fell at {candidate.falls:,} of "
+                    f"{len(record.stretches):,} times control was lost)"
+                )
+                proofs.append(prove(adapter, opposed, record, candidate, moves, seed=seed))
+                if proofs[-1].verdict is ProofVerdict.PROVED:
+                    break
+        finally:
+            record.release(adapter)
+        ways = record.ways
+        done.append(
+            Round(
+                frames=asked,
+                seed=seed + i,
+                played=record.frames,
+                checks=len(record.checks),
+                stretches=len(record.stretches),
+                by_press=sum(1 for s in record.stretches if s.pressed),
+                not_back=record.not_back,
+                candidates=found,
+                proofs=tuple(proofs),
+            )
+        )
+        if proofs and proofs[-1].verdict is ProofVerdict.PROVED:
+            break
+    return Search(tuple(done))
+
+
+def setback_place(notebook: Notebook) -> tuple[str, Mapping[str, Any]] | None:
+    """The value that goes down at a setback and its place (its region, address, size and the
+    rest of its recorded play's details), from the lab's own confirmed ``SETBACK`` finding;
+    None when it is missing, imported, not confirmed or damaged (for T-748d6)."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    finding = notebook.get(SETBACK)
+    if finding is None or finding.imported or finding.confidence is not Confidence.CONFIRMED:
+        return None
+    for evidence in finding.evidence:
+        if not evidence.supports or evidence.kind is not EvidenceKind.RECORDING:
+            continue
+        details = evidence.details
+        named, region, address, size = (
+            details.get(k) for k in ("named", "region", "address", "size")
+        )
+        if (
+            isinstance(named, str)
+            and isinstance(region, str)
+            and isinstance(address, int)
+            and not isinstance(address, bool)
+            and isinstance(size, int)
+            and not isinstance(size, bool)
+        ):
+            return named, details
+    return None

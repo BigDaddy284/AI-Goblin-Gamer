@@ -809,7 +809,9 @@ class Search:
         return last.candidates[len(last.proofs) - 1], proof
 
     def claim(self) -> str:
-        """The finding's claim: the value proved, or "not found" and why."""
+        """The finding's claim: the value proved, or "not found" and why; when the last round's
+        long play stopped because nothing got the lab back into play, the claim says so too
+        (T-748d6)."""
         found = self.found
         if found is not None:
             candidate, proof = found
@@ -821,7 +823,14 @@ class Search:
                 f"{candidate.in_control:,} times while in control; avoiding the setback at "
                 f"{len(proof.places):,} of them kept it the same"
             )
-        return f"not found: {self._why()}"
+        ending = self.rounds[-1] if self.rounds else None
+        stopped = (
+            f"; the long play stopped after {ending.played:,} frames: nothing got the lab back "
+            "into play"
+            if ending is not None and ending.not_back
+            else ""
+        )
+        return f"not found: {self._why()}{stopped}"
 
     def _why(self) -> str:
         if not self.rounds:

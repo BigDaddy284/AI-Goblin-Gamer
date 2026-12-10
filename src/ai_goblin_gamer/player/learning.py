@@ -11,8 +11,17 @@ with the end of the step before:
 - +1 when the game score value went up;
 - -1 when health went down;
 - -5 when lives went down;
+- -5 when the proven setback value went down a little (T-748d6): by 1 to ``SMALL_FALL``, the
+  setback finder's own measure of a setback's fall (a bigger fall is the count being set anew,
+  not a setback); once a step however far it fell;
 - +0.01 for each (area, address, value) of the explore places (``aims_for``) never seen
   before in this practice (counted over the whole practice, not each attempt).
+
+With a proven setback value (step 2's confirmed setback finding, T-748d5) the observation names
+neither lives nor health (``player/observing.py``), so the lines for health and lives do not
+apply and the setback's line does; a setback counts as "lives went down" for everything that
+follows from that below. With none, lives and health as named, and the setback's line does not
+apply. At the first start of a practice one log line says which it is.
 
 An attempt starts from ``start`` (a save state: the clean start) and ends when lives go down (when
 no cheat is on) or after ``episode_frames``. When the lab knows the sign of play (the "how play
@@ -57,6 +66,7 @@ from ai_goblin_gamer.player.observing import (
     LIVES,
     PROGRESS,
     SCORE,
+    SETBACK,
     ObservationSpec,
     observation_spec,
 )
@@ -75,6 +85,7 @@ from ai_goblin_gamer.understanding import (
     stop_buttons,
     usable_sign,
 )
+from ai_goblin_gamer.understanding.starting import SMALL_FALL
 
 LOG = logging.getLogger(__name__)
 
@@ -84,6 +95,7 @@ PROGRESS_REWARD = 1.0
 SCORE_REWARD = 1.0
 HEALTH_PENALTY = -1.0
 LIVES_PENALTY = -5.0
+SETBACK_PENALTY = -5.0  # the proven setback value went down a little (T-748d6)
 NEW_PLACE_REWARD = 0.01
 ACTION_FRAMES = 4
 PLAY_CHECK = 300  # frames between two looks at whether the game is still in play (T-736)
@@ -183,6 +195,7 @@ class GameEnvironment:
         self._values: dict[str, int | None] = {}
         self._last: int | None = None
         self._started = False
+        self._said = False  # the line on what practice goes by, at the first start (T-748d6)
         self._on = False  # the cheat is on, between actions too (T-736, step 3's speed)
 
     @property
@@ -197,6 +210,9 @@ class GameEnvironment:
         self.cheat_off()  # never a save state loaded with the cheat on (T-736)
         self.adapter.load_state(self.start)
         self.adapter.set_buttons(())
+        if not self._said:
+            self._said = True
+            LOG.info("%s", self.goes_by())
         if self._least is None and self.sign:
             self._least = self._alive_least()
         self.score, self.game_score, self.frames, self._last = 0.0, 0.0, 0, None
@@ -296,7 +312,32 @@ class GameEnvironment:
             elif label == LIVES and now < was:
                 reward += LIVES_PENALTY
                 lives_lost = True
+            elif label == SETBACK and -SMALL_FALL <= now - was <= -1:
+                reward += SETBACK_PENALTY  # a setback counts as lives going down (T-748d6)
+                lives_lost = True
         return reward, lives_lost
+
+    def goes_by(self) -> str:
+        """What this practice's penalty goes by (T-748d6): the proven setback value, or lives
+        and health as named."""
+
+        def where(label: str) -> str | None:
+            for value in self.spec.values:
+                if value.label == label:
+                    return f"{value.watched.region} 0x{value.watched.address:04X}"
+            return None
+
+        setback = where(SETBACK)
+        if setback is not None:
+            return (
+                f"Practice: a setback costs {-SETBACK_PENALTY:g} ({setback} going down, proven "
+                "in step 2)"
+            )
+        named = ", ".join(
+            f"{label} {at}" if (at := where(label)) is not None else f"{label} not named"
+            for label in (LIVES, HEALTH)
+        )
+        return f"Practice: no proven setback value; lives and health as named: {named}"
 
     def _alive_least(self) -> int | None:
         """At the first start (the cheat off): ``control`` there, and the least alive for in

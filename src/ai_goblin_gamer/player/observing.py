@@ -4,8 +4,14 @@ The observation is made only from the game's memory and the values the lab named
 the bytes of the watched memory areas, at most ``OBS_MOST`` bytes in all, each area taken
 whole (first the areas that hold a named value, smallest first, then the other watched areas,
 smallest first, while the total still fits), each byte divided by 255; then each named value
-(lives, health, each progress value, the game score) scaled to the range the lab has seen it
-in; then the last action, one-hot. How to make it is kept as an ``ObservationSpec``, plain
+scaled to the range the lab has seen it in; then the last action, one-hot.
+
+The named values (T-748d6): where step 2 proved the value that goes down at a setback (a
+confirmed, not imported setback finding, ``setback_place``), that value first, labelled
+``SETBACK``, its range the finding's lowest and highest, and **no** value for lives or health
+(the older, indirect method names them without proof); then each progress value and the game
+score. With no proven setback value: lives and health as named, then each progress value and
+the game score, as before. How to make it is kept as an ``ObservationSpec``, plain
 data the network keeps beside its weights, so the same inputs are made wherever the network
 is used.
 """
@@ -26,6 +32,7 @@ from ai_goblin_gamer.understanding import (
     Role,
     Watched,
     score_place,
+    setback_place,
     value_places,
     watch_role,
     watched_at,
@@ -35,13 +42,14 @@ from ai_goblin_gamer.understanding.places import usable
 OBS_MOST = 4096
 PROGRESS = "progress: "
 LIVES, HEALTH, SCORE = "lives", "health", "game score"
+SETBACK = "setback"  # the value step 2 proved goes down at a setback (T-748d6)
 
 
 @dataclass(frozen=True, slots=True)
 class NamedValue:
     """A value the lab named, where it is, and the range it was seen in."""
 
-    label: str  # "lives", "health", "game score" or "progress: <subject>"
+    label: str  # "setback", "lives", "health", "game score" or "progress: <subject>"
     watched: Watched
     low: int
     high: int
@@ -185,14 +193,22 @@ def _range(place: Mapping[str, Any], size: int) -> tuple[int, int]:
 
 
 def named_values(notebook: Notebook) -> tuple[NamedValue, ...]:
-    """Lives, health, each progress value and the game score, as far as the lab named them."""
+    """The proven setback value (and then neither lives nor health) or else lives and health,
+    then each progress value and the game score, as far as the lab named them (the module's
+    text says the rule)."""
     places = value_places(notebook)
     found: list[NamedValue] = []
-    for label, role in ((LIVES, Role.LIVES), (HEALTH, Role.HEALTH)):
-        watched = watch_role(notebook, role)
-        if watched is not None:
-            place = places.get(watched.subject, {})
-            found.append(NamedValue(label, watched, *_range(place, watched.size)))
+    setback = setback_place(notebook)
+    if setback is not None:
+        named, where = setback
+        proven = watched_at(named, where)
+        found.append(NamedValue(SETBACK, proven, *_range(where, proven.size)))
+    else:
+        for label, role in ((LIVES, Role.LIVES), (HEALTH, Role.HEALTH)):
+            watched = watch_role(notebook, role)
+            if watched is not None:
+                place = places.get(watched.subject, {})
+                found.append(NamedValue(label, watched, *_range(place, watched.size)))
     for finding in notebook:
         if not finding.subject.startswith(PROGRESS) or not usable(finding):
             continue

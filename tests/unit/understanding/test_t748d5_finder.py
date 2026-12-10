@@ -504,10 +504,18 @@ def test_ac5_no_candidate() -> None:
     assert found is not None
     stretches = found.rounds[0].stretches
     assert stretches >= 2
+    # Updated on purpose by T-748d7: the claim counts the times the game gave control back by
+    # itself (S = stretches - by_press). Old lines:
+    # not_found(
+    #     found,
+    #     f"not found: no value fell at two or more of the {stretches} times the lab lost control "
+    #     "in 3,000 frames of play",
+    # )
+    by_itself = stretches - found.rounds[0].by_press
     not_found(
         found,
-        f"not found: no value fell at two or more of the {stretches} times the lab lost control "
-        "in 3,000 frames of play",
+        f"not found: no value fell at two or more of the {by_itself} times the game gave control "
+        "back by itself in 3,000 frames of play",
     )
 
 
@@ -558,11 +566,18 @@ def test_ac6_the_finding_by_hand_kept_and_given_back(tmp_path: Path) -> None:
     played = found.rounds[0]
     finding = found.to_finding()
     assert finding.subject == SETBACK
+    # Updated on purpose by T-748d7: S = stretches - by_press. Old lines:
+    # assert finding.claim == (
+    #     f"{COUNT_NAMED} goes down at a setback: in a long play of 3,000 frames it fell at "
+    #     f"{cand.falls} of the {played.stretches} times the lab lost control and changed "
+    #     f"{cand.in_control} times while in control; avoiding the setback at 2 of them kept it "
+    #     "the same"
+    # )
     assert finding.claim == (
         f"{COUNT_NAMED} goes down at a setback: in a long play of 3,000 frames it fell at "
-        f"{cand.falls} of the {played.stretches} times the lab lost control and changed "
-        f"{cand.in_control} times while in control; avoiding the setback at 2 of them kept it "
-        "the same"
+        f"{cand.falls} of the {played.stretches - played.by_press} times the game gave control "
+        f"back by itself and changed {cand.in_control} times while in control; avoiding the "
+        "setback at 2 of them kept it the same"
     )
     assert finding.confidence is Confidence.CONFIRMED
     recording, experiment = finding.evidence

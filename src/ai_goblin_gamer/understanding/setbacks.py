@@ -25,15 +25,19 @@ way back's frames are its own. Nothing is written; no button is left held; every
 play took and the record does not hold is let go, on an error too. Nothing in the app calls it
 yet; it reads no fact of any game.
 
-From a record, ``candidates`` (T-748d2) reads the values that behave like a count of setbacks:
-a byte that fell a little (from 1 to ``SMALL_FALL``) across two or more stretches, hardly ever
-changed while the lab was in control (across steps in control at most a tenth of its changes
-across stretches, ``IN_CONTROL_SHARE``), and shows a staircase: of the stretches it changed
-across, two in a row were small falls and the value after the first is the value before the
-second. No play and no emulator: a reading of the record. Its cost goes by what changes: for
-each area only the addresses whose byte differs at some check from the first check's are put in
-a table (T-748d4b). Nothing about lives is assumed; a
-game with no such value gives none.
+From a record, ``candidates`` (T-748d2) reads the values that behave like a count of setbacks.
+A setback is a moment the lab loses control and the game gives it back by itself; a stretch
+the lab had to press its way back at is the end of a go, and what changes across it may be the
+presses' doing (T-748d7). So a candidate is a byte that fell a little (from 1 to
+``SMALL_FALL``) across two or more stretches that ended by itself, hardly ever changed
+otherwise (its changes while the lab was in control and its rises and big falls across
+stretches that ended by itself, together, at most a tenth of its small falls and its changes
+across pressed stretches together, ``IN_CONTROL_SHARE``), and shows a staircase: of the
+stretches it changed across, two in a row were small falls and the value after the first is
+the value before the second. No play and no emulator: a reading of the record. Its cost goes
+by what changes: for each area only the addresses whose byte differs at some check from the
+first check's are put in a table (T-748d4b). Nothing about lives is assumed; a game with no
+such value gives none.
 
 A candidate is believed only after an experiment, ``prove`` (T-748d3), the proof by avoiding:
 from the save state before a stretch it fell across, the lab finds, step by step with save
@@ -414,10 +418,12 @@ class _Play:
 @dataclass(frozen=True)
 class Candidate:
     """A value that behaves like a count of setbacks in a long play's record (T-748d2): the
-    byte at ``address`` of ``region``; ``falls``, ``rises`` and ``big_falls``, the stretches it
-    fell a little across, rose across and fell more than ``SMALL_FALL`` across; ``in_control``,
-    the steps in control across which it changed; ``fell_at``, the indexes in the record's
-    stretches of its small falls, in order; ``lowest`` and ``highest`` over all the checks."""
+    byte at ``address`` of ``region``; ``falls``, the stretches that ended by itself it fell a
+    little across (T-748d7); ``rises`` and ``big_falls``, the stretches of any kind it rose
+    across and fell more than ``SMALL_FALL`` across; ``in_control``, the steps in control
+    across which it changed; ``fell_at``, the indexes in the record's stretches of its small
+    falls, in order (never a stretch the lab pressed its way back at); ``lowest`` and
+    ``highest`` over all the checks."""
 
     region: str
     address: int
@@ -487,11 +493,17 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
     For every byte of every area in the checks' memory: ``in_control``, the steps in control
     (two checks next to each other in the record, both in control) across which it differs;
     across each stretch, its value at the ``after`` check minus its value at the ``before``
-    check (a plain difference, no wrap): from -1 down to -``SMALL_FALL`` a small fall, above 0
-    a rise, below -``SMALL_FALL`` a big fall. A candidate fell a little across 2 or more
-    stretches, changed in control at most ``IN_CONTROL_SHARE`` of its changes across stretches,
-    and shows a staircase (``_staircase``). Most falls first, then fewest changes in control,
-    then the areas in the record's order, then the address. Not a ``PlayRecord``:
+    check (a plain difference, no wrap): above 0 a rise, below -``SMALL_FALL`` a big fall
+    (``rises`` and ``big_falls`` count every stretch); from -1 down to -``SMALL_FALL`` across a
+    stretch that ended by itself (its ``pressed`` False: the game gave control back with no
+    press) a small fall (T-748d7). A stretch the lab had to press its way back at is the end of
+    a go, and what changes across it may be the presses' doing: a change of any size there is
+    never a small fall. A candidate fell a little across 2 or more stretches; its changes in
+    control and its rises and big falls across stretches that ended by itself, together, are
+    at most ``IN_CONTROL_SHARE`` of its small falls and its changes across pressed stretches
+    together; and it shows a staircase (``_staircase``, given the small falls so defined, so a
+    small change across a pressed stretch breaks one). Most falls first, then fewest changes in
+    control, then the areas in the record's order, then the address. Not a ``PlayRecord``:
     ``InvalidValueError``.
     """
     if not isinstance(record, PlayRecord):
@@ -503,6 +515,8 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
     steps = held[:-1] & held[1:]
     before_at = np.array([s.before for s in record.stretches], dtype=np.intp)
     after_at = np.array([s.after for s in record.stretches], dtype=np.intp)
+    # a stretch ended by itself when the way back did not have to press (T-748d7)
+    by_itself = np.array([not s.pressed for s in record.stretches], dtype=bool)[:, None]
     share, whole = IN_CONTROL_SHARE
     found: list[tuple[int, Candidate]] = []
     for order, (name, size) in enumerate(areas):
@@ -517,11 +531,13 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
         in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
         befores, afters = values[before_at], values[after_at]
         change = afters - befores
-        small = (change < 0) & (change >= -SMALL_FALL)
+        small = (change < 0) & (change >= -SMALL_FALL) & by_itself
         falls = small.sum(axis=0)
         rises = (change > 0).sum(axis=0)
         big_falls = (change < -SMALL_FALL).sum(axis=0)
-        kept = (falls >= 2) & (in_control * whole <= (falls + rises + big_falls) * share)
+        other = (((change > 0) | (change < -SMALL_FALL)) & by_itself).sum(axis=0)
+        new_go = ((change != 0) & ~by_itself).sum(axis=0)
+        kept = (falls >= 2) & ((in_control + other) * whole <= (falls + new_go) * share)
         kept &= _staircase(befores, afters, small)
         lowest, highest = values.min(axis=0), values.max(axis=0)
         for column in np.flatnonzero(kept).tolist():
@@ -819,7 +835,8 @@ class Search:
             return (
                 f"{_named(candidate)} goes down at a setback: in a long play of "
                 f"{last.played:,} frames it fell at {candidate.falls:,} of the "
-                f"{last.stretches:,} times the lab lost control and changed "
+                f"{last.stretches - last.by_press:,} times the game gave control back by "
+                f"itself and changed "
                 f"{candidate.in_control:,} times while in control; avoiding the setback at "
                 f"{len(proof.places):,} of them kept it the same"
             )
@@ -840,8 +857,8 @@ class Search:
             return f"the lab never lost control in {last.played:,} frames of play"
         if not last.candidates:
             return (
-                f"no value fell at two or more of the {last.stretches:,} times the lab lost "
-                f"control in {last.played:,} frames of play"
+                f"no value fell at two or more of the {last.stretches - last.by_press:,} times "
+                f"the game gave control back by itself in {last.played:,} frames of play"
             )
         count = len(last.candidates)
         why = (

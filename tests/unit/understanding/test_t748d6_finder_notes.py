@@ -49,6 +49,7 @@ PHASE, PLACE, CLOCK, COUNT, AWAY_LEFT = range(5)
 SIZE = 8
 PLAY, AWAY, WAITING = range(3)
 AWAY_FRAMES = 150
+GO = 3  # "goes" (T-748d7): the count at the start of each go
 SIGN = (("RAM", PLACE, "Right", "Left"),)
 # The finder's moves here never hold A: only the way back's search presses it.
 MOVES: tuple[tuple[Button, ...], ...] = ((LEFT,), (RIGHT,), (UP,), (LEFT, UP), (RIGHT, UP))
@@ -58,13 +59,15 @@ class Caught(EmulatorAdapter):
     """In play from frame 0: Right raises ``PLACE`` and Left lowers it, one a frame, and the
     clock runs. Holding Up gets the character caught: ``COUNT`` falls by one and the pad steers
     nothing for ``AWAY_FRAMES`` frames. Then, by ``back``: "itself", play again; "press", it
-    waits until A is held; "never", it never comes back."""
+    waits until A is held; "never", it never comes back; "goes" (T-748d7), the count starts at
+    ``GO`` and the game comes back by itself, but when the count has run out to 0 the go has
+    ended: it waits until A is held, and the next go starts with the count at ``GO``."""
 
     def __init__(self, back: str = "itself") -> None:
         super().__init__()
         self.back = back
         self.ram = bytearray(SIZE)
-        self.ram[PLACE], self.ram[COUNT] = 100, 200
+        self.ram[PLACE], self.ram[COUNT] = 100, GO if back == "goes" else 200
         self.frame = 0
         self.held: frozenset[Button] = frozenset()
         self.states: dict[str, tuple[bytes, int]] = {}
@@ -96,6 +99,8 @@ class Caught(EmulatorAdapter):
         if ram[PHASE] == WAITING:
             if A in self.held:
                 ram[PHASE] = PLAY
+                if self.back == "goes":
+                    ram[COUNT] = GO  # a new go
             return
         if ram[PHASE] == AWAY:
             if self.back == "never":
@@ -103,6 +108,8 @@ class Caught(EmulatorAdapter):
             ram[AWAY_LEFT] -= 1
             if ram[AWAY_LEFT] == 0:
                 ram[PHASE] = PLAY if self.back == "itself" else WAITING
+                if self.back == "goes":
+                    ram[PHASE] = WAITING if ram[COUNT] == 0 else PLAY
             return
         if UP in self.held:
             ram[COUNT] = (ram[COUNT] - 1) % 256
@@ -205,8 +212,12 @@ def test_a_round_that_stopped_says_so_in_the_claim_and_played_is_the_records(
         why = f"the lab never lost control in {played.played:,} frames of play"
     else:
         why = (
-            f"no value fell at two or more of the {stretches:,} times the lab lost control in "
-            f"{played.played:,} frames of play"
+            # Updated on purpose by T-748d7: the claim counts the times the game gave control
+            # back by itself. Old lines:
+            # f"no value fell at two or more of the {stretches:,} times the lab lost control in "
+            # f"{played.played:,} frames of play"
+            f"no value fell at two or more of the {stretches - played.by_press:,} times the "
+            f"game gave control back by itself in {played.played:,} frames of play"
         )
     assert found.claim() == (
         f"not found: {why}; the long play stopped after {played.played:,} frames: nothing got "
@@ -245,9 +256,14 @@ def test_the_stopped_claim_by_hand_for_each_kind_and_not_when_it_did_not_stop() 
         "not found: 1 value fell when the lab lost control, but avoiding the setback did not "
         f"show which one counts them{tail}"
     )
+    # Updated on purpose by T-748d7: 5 stretches, 1 by a press: 4 by itself. Old lines:
+    # assert by_hand(candidates=(), proofs=()).claim() == (
+    #     "not found: no value fell at two or more of the 5 times the lab lost control in 41,234 "
+    #     f"frames of play{tail}"
+    # )
     assert by_hand(candidates=(), proofs=()).claim() == (
-        "not found: no value fell at two or more of the 5 times the lab lost control in 41,234 "
-        f"frames of play{tail}"
+        "not found: no value fell at two or more of the 4 times the game gave control back by "
+        f"itself in 41,234 frames of play{tail}"
     )
     assert by_hand(stretches=0, candidates=(), proofs=()).claim() == (
         f"not found: the lab never lost control in 41,234 frames of play{tail}"
@@ -269,10 +285,16 @@ def test_the_second_round_is_given_the_ways_back_the_first_ended_with(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen = spied(monkeypatch, first_round_shows_nothing=True)
-    game = connected("press")
+    # Updated on purpose by T-748d7 (plan change 1): the count's falls are ones the game comes
+    # back from by itself, and a press is needed only where a go ends (under T-748d7's rule a
+    # game that needs a press after every catch has no candidate). The old line:
+    # game = connected("press")
+    game = connected("goes")
     found = find_setback(game, SIGN, MOVES, rounds=(6_000, 6_000))
     assert found is not None
     assert len(seen.records) == 2
+    for record in seen.records:  # both kinds of stretch in both rounds
+        assert {s.pressed for s in record.stretches} == {False, True}
     kept = seen.records[0].ways
     assert kept  # the first round needed a press to get back, and kept the way
     assert seen.ways == [(), tuple(kept)]
@@ -296,10 +318,16 @@ def test_the_claim_counts_the_changes_in_control_not_the_rises() -> None:
     proof = SetbackProof(ProofVerdict.PROVED, (0, 1), 12, 6, 0, 0, 6, 1_200)
     played = SetbackRound(60_000, 0, 60_000, 600, 6, 1, False, (candidate,), (proof,))
     assert candidate.in_control != candidate.rises
+    # Updated on purpose by T-748d7: 6 stretches, 1 by a press: 5 by itself. Old lines:
+    # assert SetbackSearch((played,)).claim() == (
+    #     "RAM 0x0003 goes down at a setback: in a long play of 60,000 frames it fell at 4 of the "
+    #     "6 times the lab lost control and changed 9 times while in control; avoiding the setback "
+    #     "at 2 of them kept it the same"
+    # )
     assert SetbackSearch((played,)).claim() == (
         "RAM 0x0003 goes down at a setback: in a long play of 60,000 frames it fell at 4 of the "
-        "6 times the lab lost control and changed 9 times while in control; avoiding the setback "
-        "at 2 of them kept it the same"
+        "5 times the game gave control back by itself and changed 9 times while in control; "
+        "avoiding the setback at 2 of them kept it the same"
     )
 
 

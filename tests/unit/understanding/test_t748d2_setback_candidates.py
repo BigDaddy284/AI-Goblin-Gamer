@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import random
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -33,23 +33,31 @@ HANDLE = StateHandle("kept")
 
 
 class Away:
-    """A check without control in a story; its values are the last check's unless given."""
+    """A check without control in a story; its values are the last check's unless given.
+    ``pressed``: the stretch it is in is one the lab pressed its way back at (T-748d7)."""
 
-    def __init__(self, *values: int) -> None:
+    def __init__(self, *values: int, pressed: bool = False) -> None:
         self.values = values
+        self.pressed = pressed
 
 
 AWAY = Away()
+# Updated on purpose by T-748d7 (plan change 1): a check away in a stretch the lab pressed its
+# way back at, where a story's value is put back up (as at a new go on the real games)
+PRESS = Away(pressed=True)
 
 
 def record_of(
-    checks: Sequence[tuple[bool, Mapping[str, bytes]]], frames: Sequence[int] = ()
+    checks: Sequence[tuple[bool, Mapping[str, bytes]]],
+    frames: Sequence[int] = (),
+    pressed: Collection[int] = (),
 ) -> PlayRecord:
     """A record of these checks (in control or not, and the memory), with its stretches as the
     long play makes them: from the last check in control before checks away to the first check
-    in control after them."""
+    in control after them. The stretches whose indexes are in ``pressed`` are ones the lab
+    pressed its way back at, the others ended by themselves (T-748d7)."""
     made = []
-    stretches = []
+    stretches: list[Stretch] = []  # T-748d7: typed, as its length is read below
     last_held: int | None = None
     opened: int | None = None
     for index, (held, memory) in enumerate(checks):
@@ -57,7 +65,10 @@ def record_of(
         made.append(Check(frame, held, dict(memory)))
         if held:
             if opened is not None:
-                stretches.append(Stretch(opened, index, False, 0, HANDLE, HANDLE))
+                # Updated on purpose by T-748d7 (plan change 1): the stretch may be pressed
+                # stretches.append(Stretch(opened, index, False, 0, HANDLE, HANDLE))
+                by_press = len(stretches) in pressed
+                stretches.append(Stretch(opened, index, by_press, 0, HANDLE, HANDLE))
                 opened = None
             last_held = index
         elif opened is None and last_held is not None:
@@ -67,19 +78,31 @@ def record_of(
 
 def story(*tokens: int | Sequence[int] | Away, size: int = 4, area: str = "RAM") -> PlayRecord:
     """A record of one area: each number (or sequence, the first bytes) a check in control with
-    those values, the other bytes 0; each ``Away`` a check without control."""
+    those values, the other bytes 0; each ``Away`` a check without control; a stretch with a
+    pressed ``Away`` in it (``PRESS``) is one the lab pressed its way back at (T-748d7)."""
     checks: list[tuple[bool, Mapping[str, bytes]]] = []
     last = [0] * size
+    pressed: set[int] = set()
+    stretches = 0  # the stretches closed so far
+    away = False  # a stretch is open: a check away after a check in control
+    seen_held = False
     for token in tokens:
         if isinstance(token, Away):
             values = list(token.values) + last[len(token.values) :] if token.values else last
             checks.append((False, {area: bytes(values)}))
             last = values
+            away = away or seen_held
+            if token.pressed and away:
+                pressed.add(stretches)
             continue
         given = [token] if isinstance(token, int) else list(token)
         last = given + [0] * (size - len(given))
         checks.append((True, {area: bytes(last)}))
-    return record_of(checks)
+        if away:
+            stretches += 1
+            away = False
+        seen_held = True
+    return record_of(checks, pressed=pressed)
 
 
 def only(record: PlayRecord) -> SetbackCandidate:
@@ -102,8 +125,11 @@ def test_ac1_the_constants() -> None:
 def test_ac1_three_falls_then_back_up() -> None:
     # the value starts at 4, goes 3, 2, 1 across stretches 0 to 2 and back to 3 across stretch 3
     # (the plan's AC 1 as the planner corrected it), never changing in control
-    record = story(4, 4, AWAY, 3, 3, AWAY, AWAY, 2, AWAY, 1, 1, 1, AWAY, 3, 3)
+    # Updated on purpose by T-748d7 (plan change 1): back up across a pressed stretch
+    # record = story(4, 4, AWAY, 3, 3, AWAY, AWAY, 2, AWAY, 1, 1, 1, AWAY, 3, 3)
+    record = story(4, 4, AWAY, 3, 3, AWAY, AWAY, 2, AWAY, 1, 1, 1, PRESS, 3, 3)
     assert len(record.stretches) == 4
+    assert [s.pressed for s in record.stretches] == [False, False, False, True]
     assert only(record) == SetbackCandidate(
         region="RAM",
         address=0,
@@ -118,7 +144,9 @@ def test_ac1_three_falls_then_back_up() -> None:
 
 
 def test_ac1_the_cycle_three_two_one_back_to_three() -> None:
-    record = story(3, AWAY, 2, AWAY, 1, AWAY, 3)
+    # Updated on purpose by T-748d7 (plan change 1): back up across a pressed stretch
+    # record = story(3, AWAY, 2, AWAY, 1, AWAY, 3)
+    record = story(3, AWAY, 2, AWAY, 1, PRESS, 3)
     found = only(record)
     assert (found.falls, found.rises, found.big_falls, found.in_control) == (2, 1, 0, 0)
     assert (found.fell_at, found.lowest, found.highest) == ((0, 1), 1, 3)
@@ -170,14 +198,48 @@ def test_ac2_changes_in_control_at_most_a_tenth_of_those_across() -> None:
 
 
 def test_ac2_the_tenth_counts_rises_and_big_falls_too() -> None:
-    # 2 small falls, 1 change in control; 8 more changes across, rises and big falls (40 to 20)
-    tokens: list[Any] = [5, AWAY, 4, AWAY, 3, 1]
-    for _ in range(4):
-        tokens += [AWAY, 40, AWAY, 20]
-    found = only(story(*tokens))
+    # Updated on purpose by T-748d7 (plan change 1): the share's two sides are now the changes
+    # in control and the rises and big falls across stretches that ended by themselves, against
+    # the small falls and the changes across stretches the lab pressed at. The old lines:
+    #     # 2 small falls, 1 change in control; 8 more changes across, rises and big falls
+    #     # (40 to 20)
+    #     tokens: list[Any] = [5, AWAY, 4, AWAY, 3, 1]
+    #     for _ in range(4):
+    #         tokens += [AWAY, 40, AWAY, 20]
+    #     found = only(story(*tokens))
+    #     assert (found.falls, found.rises, found.big_falls, found.in_control) == (2, 4, 4, 1)
+    #     # without them it is out
+    #     assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 1)) == ()
+    def pressed_changes(count: int) -> list[Any]:
+        # ``count`` changes across pressed stretches, rises and big falls (40 to 20)
+        tokens: list[Any] = []
+        for k in range(count):
+            tokens += [PRESS, 40 if k % 2 == 0 else 20]
+        return tokens
+
+    # 2 small falls, 1 change in control; 8 changes across pressed stretches: exactly a tenth
+    found = only(story(5, AWAY, 4, AWAY, 3, 1, *pressed_changes(8)))
     assert (found.falls, found.rises, found.big_falls, found.in_control) == (2, 4, 4, 1)
-    # without them it is out
+    # with 7: out; without them: out
+    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 1, *pressed_changes(7))) == ()
     assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 1)) == ()
+    # the same 8 changes across stretches that ended by themselves count on the other side
+    by_itself = [AWAY if isinstance(t, Away) else t for t in pressed_changes(8)]
+    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 1, *by_itself)) == ()
+    # a rise across a stretch that ended by itself in place of the change in control: the same
+    found = only(story(5, AWAY, 4, AWAY, 3, AWAY, 30, *pressed_changes(8)))
+    assert (found.falls, found.rises, found.big_falls, found.in_control) == (2, 5, 4, 0)
+    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, AWAY, 30, *pressed_changes(7))) == ()
+    # and a big fall there too
+    found = only(story(45, AWAY, 44, AWAY, 43, AWAY, 20, *pressed_changes(8)))
+    assert (found.falls, found.rises, found.big_falls, found.in_control) == (2, 4, 5, 0)
+    assert setback_candidates(story(45, AWAY, 44, AWAY, 43, AWAY, 20, *pressed_changes(7))) == ()
+    # ten small falls against one change by itself or in control: kept; nine: out
+    ten = [v for value in range(14, 3, -1) for v in (value, AWAY)][:-1]
+    assert only(story(*ten, AWAY, 30)).falls == 10
+    assert only(story(*ten, 2)).falls == 10
+    assert setback_candidates(story(*ten[2:], AWAY, 30)) == ()
+    assert setback_candidates(story(*ten[2:], 2)) == ()
 
 
 def test_ac2_a_value_that_flips_has_no_staircase() -> None:
@@ -196,14 +258,17 @@ def test_ac2_a_change_in_control_between_two_falls_breaks_the_staircase() -> Non
     # 5 to 4 across a stretch, 4 to 9 in control, 9 to 8 across the next: two small falls in a
     # row, but the second doesn't start where the first ended; the flips after give the changes
     # across that keep it within a tenth, and have no staircase of their own
+    # Updated on purpose by T-748d7 (plan change 1): the flips are across pressed stretches
     tokens: list[Any] = [5, AWAY, 4, 9, AWAY, 8]
     for _ in range(5):
-        tokens += [AWAY, 9, AWAY, 8]
+        # tokens += [AWAY, 9, AWAY, 8]
+        tokens += [PRESS, 9, PRESS, 8]
     assert setback_candidates(story(*tokens)) == ()
     # the same without the change in control is a candidate
     tokens = [5, AWAY, 4, AWAY, 3]
     for _ in range(5):
-        tokens += [AWAY, 9, AWAY, 8]
+        # tokens += [AWAY, 9, AWAY, 8]
+        tokens += [PRESS, 9, PRESS, 8]
     assert only(story(*tokens)).in_control == 0
 
 
@@ -212,17 +277,23 @@ def test_ac2_a_fall_of_seventeen_is_big_and_sixteen_small() -> None:
     assert setback_candidates(big) == ()
     small = only(story(40, AWAY, 24, AWAY, 8))
     assert (small.falls, small.big_falls) == (2, 0)
-    mixed = only(story(40, AWAY, 23, AWAY, 22, AWAY, 21))
+    # Updated on purpose by T-748d7 (plan change 1): the big fall across a pressed stretch
+    # mixed = only(story(40, AWAY, 23, AWAY, 22, AWAY, 21))
+    mixed = only(story(40, PRESS, 23, AWAY, 22, AWAY, 21))
     assert (mixed.falls, mixed.big_falls, mixed.fell_at) == (2, 1, (1, 2))
 
 
 def test_ac2_the_difference_is_plain_with_no_wrap() -> None:
     # 0 to 255 is a rise of 255, not a fall of 1; 255 to 0 a big fall, not a rise of 1
-    found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 0, AWAY, 255))
+    # Updated on purpose by T-748d7 (plan change 1): the rise and the big fall across pressed
+    # stretches
+    # found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 0, AWAY, 255))
+    found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 0, PRESS, 255))
     assert (found.falls, found.rises, found.big_falls) == (3, 1, 0)
     assert (found.lowest, found.highest) == (0, 255)
     assert setback_candidates(story(1, AWAY, 0, AWAY, 255, AWAY, 254)) == ()
-    found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 255, AWAY, 0))
+    # found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 255, AWAY, 0))
+    found = only(story(3, AWAY, 2, AWAY, 1, PRESS, 255, PRESS, 0))
     assert (found.falls, found.rises, found.big_falls) == (2, 1, 1)
 
 
@@ -295,14 +366,17 @@ def test_ac4_the_step_after_the_second_check_counts() -> None:
 
 
 def columns_record(
-    areas: Mapping[str, Sequence[Sequence[int]]], held: Sequence[bool]
+    areas: Mapping[str, Sequence[Sequence[int]]],
+    held: Sequence[bool],
+    pressed: Collection[int] = (),
 ) -> PlayRecord:
-    """A record from each area's bytes' values at every check (a column per byte)."""
+    """A record from each area's bytes' values at every check (a column per byte); the
+    stretches in ``pressed`` are ones the lab pressed its way back at (T-748d7)."""
     checks: list[tuple[bool, Mapping[str, bytes]]] = []
     for index, is_held in enumerate(held):
         memory = {name: bytes(column[index] for column in cols) for name, cols in areas.items()}
         checks.append((is_held, memory))
-    return record_of(checks)
+    return record_of(checks, pressed=pressed)
 
 
 def segments(*values: int | tuple[int, int]) -> list[int]:
@@ -323,12 +397,25 @@ def layout_held(count: int) -> list[bool]:
 
 
 def test_ac5_the_order() -> None:
-    count = 12
+    # Updated on purpose by T-748d7 (plan change 1): the values go back up, rise and fall far
+    # only across stretches the lab pressed at (5 onwards), each held one or two goes longer
+    # first so that its small falls stay across stretches that ended by themselves. The old
+    # lines:
+    #     count = 12
+    #     constant = [9] * count
+    #     four_falls = [6, 5, 4, 3, 2, *constant[5:]]
+    #     three_falls = [5, 4, 3, 2, *constant[4:]]
+    #     one_in_control: list[int | tuple[int, int]] = [
+    #         5, 4, 3, (2, 1), 30, 10, 40, 20, 50, 30, 60, 60
+    #     ]
+    count = 14
     constant = [9] * count
-    four_falls = [6, 5, 4, 3, 2, *constant[5:]]
-    three_falls = [5, 4, 3, 2, *constant[4:]]
+    four_falls = [6, 5, 4, 3, 2, 2, *constant[6:]]
+    three_falls = [5, 4, 3, 2, 2, 2, *constant[6:]]
     # three falls and one change in control, kept within a tenth by rises and big falls
-    one_in_control: list[int | tuple[int, int]] = [5, 4, 3, (2, 1), 30, 10, 40, 20, 50, 30, 60, 60]
+    one_in_control: list[int | tuple[int, int]] = [
+        5, 4, 3, (2, 1), 1, 1, 30, 10, 40, 20, 50, 30, 60, 60
+    ]  # fmt: skip
     areas = {
         # listed first, though its name sorts after the other's; its byte at a higher address
         "Work": [
@@ -346,7 +433,8 @@ def test_ac5_the_order() -> None:
             segments(*three_falls),
         ],
     }
-    record = columns_record(areas, layout_held(count))
+    # record = columns_record(areas, layout_held(count))
+    record = columns_record(areas, layout_held(count), pressed=range(5, count - 1))
     assert len(record.stretches) == count - 1
     found = setback_candidates(record)
     assert [(c.region, c.address, c.falls, c.in_control) for c in found] == [
@@ -371,7 +459,9 @@ def test_ac5_two_areas_each_byte_its_own() -> None:
             (True, {"A": bytes([0, 1]), "B": bytes([8, 0, 6])}),
             (False, {"A": bytes([0, 1]), "B": bytes([8, 0, 6])}),
             (True, {"A": bytes([0, 1]), "B": bytes([8, 0, 5])}),
-        ]
+        ],
+        # Updated on purpose by T-748d7 (plan change 1): B's rise across a pressed stretch
+        pressed={1},
     )
     found = setback_candidates(record)
     assert [(c.region, c.address, c.falls, c.fell_at) for c in found] == [
@@ -438,7 +528,10 @@ def test_ac5_the_record_is_left_as_it_was() -> None:
 
 
 def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
-    """The rule read byte by byte in plain Python (as the planner's reference script)."""
+    """The rule read byte by byte in plain Python (as the planner's reference script); T-748d7's
+    rule (plan change 1): a small fall only across a stretch that ended by itself; a rise or big
+    fall there counts with the changes in control, a change across a pressed stretch with the
+    small falls."""
     names = list(record.checks[0].memory)
     found = []
     for order, name in enumerate(names):
@@ -450,7 +543,7 @@ def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
                 for i in range(len(values) - 1)
                 if held[i] and held[i + 1] and values[i] != values[i + 1]
             )
-            falls = rises = big = 0
+            falls = rises = big = other = new_go = 0
             fell_at = []
             staircase = False
             after_fall = None
@@ -458,17 +551,33 @@ def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
                 change = values[s.after] - values[s.before]
                 if change == 0:
                     continue
-                if -SMALL_FALL <= change < 0:
+                rises += change > 0
+                big += change < -SMALL_FALL
+                if s.pressed:
+                    new_go += 1
+                    after_fall = None
+                elif -SMALL_FALL <= change < 0:
                     falls += 1
                     fell_at.append(j)
                     if after_fall is not None and after_fall == values[s.before]:
                         staircase = True
                     after_fall = values[s.after]
                 else:
-                    rises += change > 0
-                    big += change < 0
+                    other += 1
                     after_fall = None
-            if falls >= 2 and in_control * 10 <= falls + rises + big and staircase:
+            # Updated on purpose by T-748d7 (plan change 1); T-748d2's lines were:
+            #     if -SMALL_FALL <= change < 0:
+            #         falls += 1
+            #         fell_at.append(j)
+            #         if after_fall is not None and after_fall == values[s.before]:
+            #             staircase = True
+            #         after_fall = values[s.after]
+            #     else:
+            #         rises += change > 0
+            #         big += change < 0
+            #         after_fall = None
+            # if falls >= 2 and in_control * 10 <= falls + rises + big and staircase:
+            if falls >= 2 and (in_control + other) * 10 <= falls + new_go and staircase:
                 found.append(
                     (
                         order,
@@ -488,24 +597,63 @@ def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
 
 
 def random_record(seed: int) -> PlayRecord:
+    # Updated on purpose by T-748d7 (plan change 1): every stretch is pressed or not at random,
+    # and the values change the more as a count of setbacks would across a stretch that ended
+    # by itself (small falls) or a pressed one (put back up, wrapped), and seldom otherwise, so
+    # that the rule's two kinds of stretch are tried on every seed and candidates are found
+    # (with T-748d2's rule's records, the new rule almost never finds one). The old lines:
+    #     rng = random.Random(seed)
+    #     count = rng.randint(2, 60)
+    #     held = [rng.random() < 0.6 for _ in range(count)]
+    #     sizes = {"RAM": rng.randint(1, 12), "WORK": rng.randint(0, 4)}
+    #     value = {name: [rng.randint(0, 6) for _ in range(size)] for name, size in sizes.items()}
+    #     checks: list[tuple[bool, Mapping[str, bytes]]] = []
+    #     for is_held in held:
+    #         for values in value.values():
+    #             for i in range(len(values)):
+    #                 roll = rng.random()
+    #                 if roll < 0.25:
+    #                     values[i] = max(0, values[i] - rng.choice((1, 1, 2, 17)))
+    #                 elif roll < 0.32:
+    #                     values[i] = min(255, values[i] + rng.randint(1, 40))
+    #                 elif roll < 0.34:
+    #                     values[i] = rng.choice((0, 255))
+    #         checks.append((is_held, {name: bytes(values) for name, values in value.items()}))
+    #     return record_of(checks)
     rng = random.Random(seed)
     count = rng.randint(2, 60)
     held = [rng.random() < 0.6 for _ in range(count)]
     sizes = {"RAM": rng.randint(1, 12), "WORK": rng.randint(0, 4)}
     value = {name: [rng.randint(0, 6) for _ in range(size)] for name, size in sizes.items()}
     checks: list[tuple[bool, Mapping[str, bytes]]] = []
-    for is_held in held:
+    pressed: set[int] = set()
+    stretches = 0
+    away = False  # a stretch is open
+    by_press = False  # the open stretch is pressed
+    for index, is_held in enumerate(held):
+        if not is_held and not away and index > 0 and any(held[:index]):
+            away, by_press = True, rng.random() < 0.4
+            if by_press:
+                pressed.add(stretches)
+        # the chances of a small fall, a rise and a wrap: across a stretch that ended by
+        # itself, across a pressed one, and in control
+        fall, rise, wrap = (0.1, 0.3, 0.05) if by_press else (0.3, 0.02, 0.01)
+        if not away:
+            fall, rise, wrap = 0.02, 0.01, 0.005
         for values in value.values():
             for i in range(len(values)):
                 roll = rng.random()
-                if roll < 0.25:
+                if roll < fall:
                     values[i] = max(0, values[i] - rng.choice((1, 1, 2, 17)))
-                elif roll < 0.32:
+                elif roll < fall + rise:
                     values[i] = min(255, values[i] + rng.randint(1, 40))
-                elif roll < 0.34:
+                elif roll < fall + rise + wrap:
                     values[i] = rng.choice((0, 255))
         checks.append((is_held, {name: bytes(values) for name, values in value.items()}))
-    return record_of(checks)
+        if is_held and away:
+            stretches += 1
+            away = by_press = False
+    return record_of(checks, pressed=pressed)
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -533,6 +681,9 @@ def test_the_random_records_give_candidates_and_none() -> None:
     found = [len(plain(random_record(seed))) for seed in range(40)]
     assert sum(1 for n in found if n) >= 5
     assert sum(1 for n in found if not n) >= 5
+    # Added by T-748d7 (plan change 1): both kinds of stretch are in the records
+    kinds = [{s.pressed for s in random_record(seed).stretches} for seed in range(40)]
+    assert sum(1 for k in kinds if k == {False, True}) >= 20
 
 
 # --- AC 6: speed -------------------------------------------------------------------------------

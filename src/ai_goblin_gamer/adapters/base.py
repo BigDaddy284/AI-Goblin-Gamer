@@ -121,14 +121,29 @@ class History:
     it is loaded. ``from_power_on`` says the timeline starts at a power-on the lab performed
     (``EmulatorAdapter.power_on``); a state the game was already in when the lab connected
     has an unknown past, so it is False there.
+
+    ``handed_over`` says the timeline starts at the moment the user handed the game over
+    (``EmulatorAdapter.take_over``, T-751a): the user brought the game there with the
+    emulator's own controls and the lab takes it from there. The lab can't know what happened
+    before that moment (nothing it did, and nothing it can vouch for); it can know that it
+    wrote nothing on this connection before it and writes nothing after it, so a state with
+    no write since the hand-over is a clean start from the user's starting point. A history
+    is never both from a power-on and handed over.
     """
 
     from_power_on: bool
     writes: tuple[WriteRecord, ...] = ()
+    handed_over: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.from_power_on, bool):
             raise InvalidValueError("from_power_on must be True or False")
+        if not isinstance(self.handed_over, bool):
+            raise InvalidValueError("handed_over must be True or False")
+        if self.from_power_on and self.handed_over:
+            raise InvalidValueError(
+                "a timeline starts at a power-on or at the user's hand-over, not both"
+            )
         if not isinstance(self.writes, tuple) or not all(
             isinstance(w, WriteRecord) for w in self.writes
         ):
@@ -141,11 +156,21 @@ class History:
 
     @property
     def clean_start(self) -> bool:
-        """True only if a counted challenge run may start here: from power-on, never written."""
-        return self.from_power_on and self.clean
+        """True only if a counted challenge run may start here: from power-on or from the
+        user's hand-over, never written."""
+        return (self.from_power_on or self.handed_over) and self.clean
+
+    @property
+    def origin(self) -> str:
+        """Where the timeline starts: "power-on", "the user's starting point" or "unknown"."""
+        if self.from_power_on:
+            return "power-on"
+        if self.handed_over:
+            return "the user's starting point"
+        return "unknown"
 
     def with_write(self, record: WriteRecord) -> History:
-        return History(self.from_power_on, (*self.writes, record))
+        return History(self.from_power_on, (*self.writes, record), self.handed_over)
 
     def with_writes(self, records: Sequence[WriteRecord]) -> History:
         """This history with ``records`` added after its own writes, in order.
@@ -155,7 +180,7 @@ class History:
         """
         if not all(isinstance(r, WriteRecord) for r in records):
             raise InvalidValueError("writes must be WriteRecords")
-        added = History(self.from_power_on)
+        added = History(self.from_power_on, handed_over=self.handed_over)
         object.__setattr__(added, "writes", (*self.writes, *records))
         return added
 
@@ -211,6 +236,7 @@ class EmulatorAdapter(ABC):
         # the game on is asked of it (an advance, a load, a power-on, a connection): a write
         # logged and a recording carrying on use it instead of asking again (T-736).
         self._known_frame: Frame | None = None
+        self._handed_over = False  # the user handed the game over on this connection (T-751a)
 
     # --- connection -----------------------------------------------------------------------
 
@@ -250,6 +276,7 @@ class EmulatorAdapter(ABC):
         self._frame_hooks = []  # nothing from an earlier connection keeps running
         self._watcher = None
         self._state_loads = 0
+        self._handed_over = False
         return caps
 
     def disconnect(self) -> None:
@@ -527,14 +554,20 @@ class EmulatorAdapter(ABC):
         finally:
             del self._state_histories[handle.id]
 
-    # --- power-on -------------------------------------------------------------------------
+    # --- power-on and the hand-over ---------------------------------------------------------
 
     def power_on(self) -> None:
         """Restart the game with the emulator's own reset: a clean start (DESIGN.md §3.5).
 
-        Frame hooks keep running; anything they write afterwards is logged as always.
+        Frame hooks keep running; anything they write afterwards is logged as always. Refused
+        once the user has handed the game over on this connection (``take_over``): the lab
+        never powers on a game the user brought to its starting moment (CLAUDE.md §6).
         """
         self._require(Capability.POWER_ON)
+        if self._handed_over:
+            raise InvalidValueError(
+                "the game was handed over by the user: the lab does not power it on"
+            )
         self._known_frame = None
         try:
             self._call(self._do_power_on)
@@ -543,6 +576,39 @@ class EmulatorAdapter(ABC):
             self._history = History(from_power_on=False, writes=self._history.writes)
             raise
         self._history = History(from_power_on=True)
+
+    @property
+    def handed_over(self) -> bool:
+        """Has the user handed the game over on this connection (``take_over``)? False again
+        at every ``connect``."""
+        return self._handed_over
+
+    def take_over(self) -> None:
+        """The user has handed the game over (T-751a, CLAUDE.md §6): the emulator is stopped
+        where it is, and the live timeline starts here, a clean start from the user's starting
+        point. From then on the lab does not power the game on (``power_on`` is refused) on
+        this connection.
+
+        Refused, with nothing changed and nothing asked of the emulator, if memory was written
+        on the live timeline (the moment would not be the user's alone) or a frame hook is
+        running (it could write). If the emulator fails, the error is raised and the timeline
+        claims no start (its writes are kept). Taking over again is allowed under the same
+        conditions.
+        """
+        self.capabilities  # noqa: B018 - raises NotConnectedError when not connected
+        history = self._history
+        if history.writes:
+            raise InvalidValueError("memory was written on this connection before the hand-over")
+        if self._frame_hooks:
+            raise InvalidValueError("a frame hook is running")
+        self._known_frame = None
+        try:
+            self._call(self._do_take_over)
+        except BaseException:
+            self._history = History(from_power_on=False, writes=history.writes)
+            raise
+        self._history = History(from_power_on=False, handed_over=True)
+        self._handed_over = True
 
     # --- the live timeline's history -------------------------------------------------------
 
@@ -614,6 +680,10 @@ class EmulatorAdapter(ABC):
 
     def _do_release_state(self, handle: StateHandle) -> None:  # noqa: B027 (optional)
         """Free the state. The default keeps it in the emulator (only the lab forgets it)."""
+
+    def _do_take_over(self) -> None:  # noqa: B027 (optional)
+        """Stop the emulator where the user left the game. The default does nothing: an
+        emulator that runs only when the lab asks it to is stopped already."""
 
     def _do_power_on(self) -> None:
         """Restart the game. Adapters that report ``POWER_ON`` must override this."""

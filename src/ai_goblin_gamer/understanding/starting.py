@@ -30,6 +30,12 @@ A cursor can pass that test too: a held direction moves it once, or again at a s
 (T-736 Part F). So a byte counts as the sign only when, replayed frame by frame from the
 moment, it keeps moving the button's way while each of its two buttons is held: at no fewer
 than ``MIN_MOVES`` different frames of the hold, as a position does in play.
+
+The hand-over (T-751a, CLAUDE.md §6): the user brings the game to the moment the lab is to
+start from and hands it over; the lab never learns menus. ``hand_over`` looks for the sign of
+play at that moment, and when none shows, at up to ``HAND_LOOKS`` moments ``NEAR_STEP``
+frames of nothing apart (a life just lost, say). It presses nothing to get anywhere: its
+``PlayStart`` has no presses and is marked ``handed_over``.
 """
 
 from __future__ import annotations
@@ -57,6 +63,7 @@ EXTRA_FRAMES = 30_000  # the most frames the further search plays to reach momen
 LONG_SETTLE = 300  # frames of nothing after a press in the further search, and each wait alone
 NEAR_STEP = 50  # frames of nothing between looks again at a near miss of the sign (T-748a)
 MIN_MOVES = 4  # frames of a hold at which a byte of the sign must move the button's way (T-736)
+HAND_LOOKS = 7  # moments looked at from a hand-over, NEAR_STEP frames of nothing apart (T-751a)
 
 # (region, address, the button whose hold raises it, the button whose hold lowers it)
 Opposed = tuple[tuple[str, int, str, str], ...]
@@ -82,6 +89,8 @@ class PlayStart:
     settle: int  # frames of nothing after each press
     waited: int = 0  # frames of nothing at the start, until a button answered
     opposed: Opposed = ()  # at the moment the way ends: see ``opposed`` (T-724)
+    # the user handed the game over at ``start``: no way in was searched for (T-751a)
+    handed_over: bool = False
 
     @property
     def responsive(self) -> tuple[str, ...]:
@@ -114,6 +123,11 @@ class PlayStart:
         return [list(step) for press in self.press_steps() for step in press]
 
     def describe(self) -> str:
+        if self.handed_over:
+            said = f"handed over by the user at frame {self.start.number}"
+            if self.waited:
+                said += f", then {self.waited} frames of nothing"
+            return said
         if not self.presses:
             if self.responsive_before:
                 return (
@@ -161,6 +175,7 @@ class PlayStart:
                         (str(region), int(address), str(up), str(down))
                         for region, address, up, down in details.get("opposed", ())
                     ),
+                    bool(details.get("handed_over", False)),
                 )
             except (KeyError, TypeError, ValueError) as exc:
                 raise InvalidValueError(f"a damaged '{PLAY_START}' finding: {exc}") from exc
@@ -185,7 +200,12 @@ class PlayStart:
         earlier = tuple(e for e in kept.evidence if not e.details.get("retraced"))
         return Finding(PLAY_START, kept.claim, kept.confidence, (*earlier, check), kept.judgements)
 
-    def to_finding(self) -> Finding:
+    def to_finding(self, *, looks: int = HAND_LOOKS, step: int = NEAR_STEP) -> Finding:
+        """The "how play starts" finding. ``looks`` and ``step`` are only for a hand-over:
+        the moments ``hand_over`` looked at and the frames of nothing between them (the ones
+        it was called with), said in the finding and kept in its details."""
+        if self.handed_over:
+            return self._handed_finding(looks, step)
         evidence = Evidence(
             EvidenceKind.EXPERIMENT,
             f"from frame {self.start.number}, tried every press that did something, each "
@@ -228,6 +248,43 @@ class PlayStart:
         if self.opposed:
             return Finding(PLAY_START, claim, Confidence.CONFIRMED, (evidence,))
         return Finding(PLAY_START, claim, Confidence.MEDIUM, (evidence,))
+
+    def _handed_finding(self, looks: int, step: int) -> Finding:
+        _whole(looks, "looks", 1)
+        _whole(step, "step", 1)
+        over = (looks - 1) * step
+        evidence = Evidence(
+            EvidenceKind.EXPERIMENT,
+            f"at frame {self.start.number}, where the user handed the game over, and at up to "
+            f"{looks} moments {step} frames of nothing apart ({over} frames), learned the "
+            "controls (each button tapped and held, from repeated trials against doing "
+            "nothing) and kept each value one held button raises and another lowers that keeps "
+            "moving while each is held; the looking stopped at the first moment that showed one",
+            frames=(self.start, self.reached),
+            trials=2,
+            supports=True,
+            details={
+                "presses": [],
+                "responsive_before": list(self.responsive_before),
+                "frames": self.frames,
+                "settle": self.settle,
+                **({"waited": self.waited} if self.waited else {}),
+                "opposed": [list(place) for place in self.opposed],
+                "handed_over": True,
+                "looks": looks,
+                "step": step,
+            },
+        )
+        claim = self.describe()
+        if self.opposed:
+            _, _, up, down = self.opposed[0]
+            claim += f"; there a held button raises a value another lowers ({up} up, {down} down)"
+            return Finding(PLAY_START, claim, Confidence.CONFIRMED, (evidence,))
+        claim += (
+            f"; not sure the lab steers anything there: at {looks} moments over {over} frames "
+            "no held button raises a value another lowers and keeps it moving"
+        )
+        return Finding(PLAY_START, claim, Confidence.UNKNOWN, (evidence,))
 
 
 def _by_button(effects: tuple[ControlEffect, ...]) -> dict[str, dict[Press, ControlEffect]]:
@@ -561,6 +618,85 @@ def retrace_play(adapter: EmulatorAdapter, way: PlayStart) -> bool:
         return False
     finally:
         adapter.release_state(began)
+
+
+def hand_over(
+    adapter: EmulatorAdapter,
+    *,
+    frames: int = 20,
+    looks: int = HAND_LOOKS,
+    step: int = NEAR_STEP,
+) -> PlayStart:
+    """The sign of play at the moment the user handed the game over (T-751a).
+
+    At the moment the game is at, and then after each further ``step`` frames of nothing, up
+    to ``looks`` moments in all: the controls are learned there (``frames`` frames each try),
+    and the bytes one held button raises and another lowers (``opposed``) that keep moving
+    while held (``moving``) are its sign. The first moment that shows a sign is kept: the game
+    is left there. When none does, the game is put back at the moment of the call and the
+    ``PlayStart`` has no sign. No button is left held, every state taken is let go (on an
+    error too) and nothing is written.
+    """
+    _whole(frames, "frames", 1)
+    _whole(looks, "looks", 1)
+    _whole(step, "step", 1)
+    start = adapter.current_frame()
+    states: list[StateHandle] = []
+    try:
+        handed = adapter.save_state()
+        states.append(handed)
+        first: tuple[str, ...] | None = None
+        sign: Opposed = ()
+        waited = 0
+        for look in range(looks):
+            here = adapter.save_state()
+            states.append(here)
+            effects = learn_controls(adapter, frames=frames)
+            adapter.set_buttons([])
+            adapter.load_state(here)
+            sign = moving(adapter, opposed(effects), frames)
+            adapter.load_state(here)
+            states.remove(here)
+            adapter.release_state(here)
+            responsive = _responsive(effects)
+            if first is None:
+                first = responsive
+            if sign:
+                LOG.info(
+                    "Hand-over: the sign of play at frame %d: %s",
+                    adapter.current_frame().number,
+                    _said(sign),
+                )
+                return PlayStart(
+                    start,
+                    responsive,
+                    (),
+                    adapter.current_frame(),
+                    frames,
+                    0,
+                    waited,
+                    sign,
+                    True,
+                )
+            if look == looks - 1:
+                break
+            _play(adapter, [[] for _ in range(step)])
+            waited += step
+        adapter.load_state(handed)
+        LOG.info(
+            "Hand-over: no sign of play at %d moments from frame %d; the game is put back there",
+            looks,
+            start.number,
+        )
+        return PlayStart(start, first or (), (), start, frames, 0, 0, (), True)
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons([])
+        raise
+    finally:
+        for state in states:
+            with contextlib.suppress(GoblinError):
+                adapter.release_state(state)
 
 
 @dataclass(frozen=True, slots=True)

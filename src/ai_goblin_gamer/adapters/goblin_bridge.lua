@@ -4,7 +4,7 @@
 -- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
-local PROTOCOL = 6
+local PROTOCOL = 7
 
 local function send(text)
   comm.socketServerSend(text .. "\n")
@@ -307,6 +307,14 @@ end
 -- Power-on: the emulator's own reset of the game. Nothing on disk is touched.
 handlers.POWERON = function(args)
   client.reboot_core()
+  return with_changes()
+end
+
+-- The user has handed the game over (protocol 7): EmuHawk stops where the user left it. The
+-- user played frames the lab did not ask for, so the reply tells the frame and every piece
+-- that differs from what the lab was last told, as after POWERON.
+handlers.PAUSE = function(args)
+  client.pause()
   return with_changes()
 end
 

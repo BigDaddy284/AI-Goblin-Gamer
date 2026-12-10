@@ -32,7 +32,7 @@ from ai_goblin_gamer.core.offline import is_local_address
 
 LOG = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
 DEFAULT_PORT = 47811
 MAX_MESSAGE = 1 << 24
@@ -771,3 +771,9 @@ class BizHawkAdapter(EmulatorAdapter):
 
     def _do_power_on(self) -> None:
         self._changing("POWERON")
+
+    def _do_take_over(self) -> None:
+        """EmuHawk is paused where the user left the game (protocol 7, T-751a). The user played
+        frames the lab did not ask for, so the reply tells the frame and every piece that
+        differs from what the lab was last told, as after a power-on."""
+        self._changing("PAUSE")

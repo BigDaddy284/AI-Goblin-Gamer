@@ -16,7 +16,8 @@ from png_encode import encode_png
 
 from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
-GREETING = "HELLO goblin-bridge 6"
+# was: GREETING = "HELLO goblin-bridge 6" (protocol 7, T-751a: PAUSE)
+GREETING = "HELLO goblin-bridge 7"
 
 
 @dataclass
@@ -78,6 +79,7 @@ class FakeBridge:
         self.states: dict[str, bytes] = {}
         self.saved = 0
         self.sessions = 0
+        self.paused = True  # the bridge pauses EmuHawk when it starts
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -344,6 +346,17 @@ class FakeBridge:
 
     def _cmd_poweron(self, args: list[str]) -> str:
         self.game = PracticeGame(self.seed)
+        return self._with_changes()
+
+    def play(self, frames: int, buttons: tuple[str, ...] = ()) -> None:
+        """The user plays ``frames`` frames in EmuHawk, which the lab did not ask for
+        (T-751a): EmuHawk unpaused, the game runs, and the bridge is not told."""
+        self.paused = False
+        for _ in range(frames):
+            self.game.step(buttons)
+
+    def _cmd_pause(self, args: list[str]) -> str:
+        self.paused = True
         return self._with_changes()
 
     def _cmd_frame(self, args: list[str]) -> str:

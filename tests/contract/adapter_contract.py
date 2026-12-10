@@ -320,3 +320,29 @@ class AdapterContract(ABC):
                 assert adapter.history.clean_start
 
         self.check(adapter, Capability.POWER_ON, behaviour)
+
+    # --- the hand-over (T-751a) -------------------------------------------------------------
+
+    def test_after_the_hand_over_a_state_is_a_clean_start_and_power_on_is_refused(
+        self, adapter: EmulatorAdapter
+    ) -> None:
+        caps = adapter.capabilities
+        adapter.take_over()
+        assert adapter.handed_over
+        assert adapter.history.handed_over
+        assert adapter.history.clean_start
+        assert adapter.history.origin == "the user's starting point"
+        if caps.supports(Capability.SAVE_STATES):
+            state = adapter.save_state()
+            assert adapter.state_history(state).clean_start
+            adapter.load_state(state)
+            assert adapter.history.clean_start
+        if caps.supports(Capability.POWER_ON):
+            frame = adapter.current_frame()
+            with pytest.raises(InvalidValueError, match="handed over by the user"):
+                adapter.power_on()
+            assert adapter.current_frame() == frame
+            assert adapter.history.clean_start
+        else:
+            with pytest.raises(CapabilityError):
+                adapter.power_on()

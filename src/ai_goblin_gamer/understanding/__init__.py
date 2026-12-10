@@ -168,9 +168,11 @@ from ai_goblin_gamer.understanding.settings import (
 )
 from ai_goblin_gamer.understanding.stages import STAGE, STAGES, find_stages
 from ai_goblin_gamer.understanding.starting import (
+    HAND_LOOKS,
     PLAY_START,
     PlayStart,
     StartPress,
+    hand_over,
     reach_play,
     retrace_play,
 )
@@ -200,6 +202,7 @@ __all__ = [
     "FIND_ROUNDS",
     "FIND_TRIED",
     "GAME_SCORE",
+    "HAND_LOOKS",
     "HITS",
     "HIT_KIND",
     "IN_CONTROL_SHARE",
@@ -317,6 +320,7 @@ __all__ = [
     "find_stop_buttons",
     "finding_from_record",
     "finding_to_record",
+    "hand_over",
     "hit_value",
     "in_play",
     "lab_inputs",

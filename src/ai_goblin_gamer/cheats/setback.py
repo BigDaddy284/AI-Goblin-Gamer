@@ -11,6 +11,10 @@ without it, with no go ended, is a cheat that works; anything else can't be judg
 
 A failed test does not contradict the ``SETBACK`` finding: the value does go down at a setback;
 holding it did not keep the go. The test's own finding is recorded, made with cheats.
+
+When values tied with it were proved too (the finding's ``"also"``, T-752b: a count and the
+copies the game keeps of it), ``setback_holds`` makes one cheat for each after the first, and
+step 3 tests them in turn; each test names the value its cheat holds.
 """
 
 from __future__ import annotations
@@ -62,11 +66,72 @@ def setback_hold(notebook: Notebook) -> Cheat | None:
         region=details["region"],
         address=details["address"],
         data=bytes([fell]),
-        description=(
-            f"no setback counts: keep {named} (what goes down at a setback) at {fell}, "
-            "the highest value it fell from"
-        ),
+        description=_description(named, fell),
     )
+
+
+def _description(named: str, fell: int) -> str:
+    return (
+        f"no setback counts: keep {named} (what goes down at a setback) at {fell}, "
+        "the highest value it fell from"
+    )
+
+
+def _also(details: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+    """The finding's ``"also"`` entries (T-752b), each as it is (a damaged one too), in order;
+    none when it has none or they are not a sequence."""
+    also = details.get("also", ())
+    if isinstance(also, (str, bytes)) or not isinstance(also, Sequence):
+        return ()
+    return tuple(entry if isinstance(entry, Mapping) else {} for entry in also)
+
+
+def _entry_cheat(finding: Finding, entry: Mapping[str, Any], number: int) -> Cheat | None:
+    named, region, address, fell = (
+        entry.get(k) for k in ("named", "region", "address", "fell_from")
+    )
+    if (
+        not isinstance(named, str)
+        or not named.strip()
+        or not isinstance(region, str)
+        or not region.strip()
+        or not _whole(address)
+        or address < 0
+        or not _whole(fell)
+        or not 1 <= fell <= 255  # one byte
+    ):
+        return None
+    return make_cheat(
+        finding,
+        id=f"{NO_SETBACK}-{number}",
+        kind=CheatKind.HOLD,
+        region=region,
+        address=address,
+        data=bytes([fell]),
+        description=_description(named, fell),
+    )
+
+
+def setback_holds(notebook: Notebook) -> tuple[Cheat, ...]:
+    """The no-setback cheats to try in turn (T-752b), untested: ``setback_hold``'s first (none:
+    an empty tuple), then one for each of the ``SETBACK`` finding's ``"also"`` entries (the
+    values tied with it, proved too) whose ``fell_from`` is a whole number from 1 to 255 and
+    whose name, region and address are well formed: a ``HOLD`` at its region and address, data
+    ``fell_from``, id ``"no-setback-2"``, ``"no-setback-3"``, ... by the entry's place in the
+    list (a damaged entry is passed over and changes no other's id), the description
+    ``setback_hold``'s words with that value's name."""
+    first = setback_hold(notebook)
+    if first is None:
+        return ()
+    place = setback_place(notebook)
+    finding = notebook.get(SETBACK)
+    assert place is not None  # setback_hold found it
+    assert finding is not None
+    made = (
+        _entry_cheat(finding, entry, number)
+        for number, entry in enumerate(_also(place[1]), start=2)
+    )
+    return (first, *(cheat for cheat in made if cheat is not None))
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,16 +208,23 @@ def test_setback_hold(
     on, and ``long_play`` of ``span`` frames with step 2's seed from ``start``. Afterwards, on
     an error too: every cheat off and verified off, the record's states let go, no button
     held, ``start`` loaded. Judged as the module says; the cheat's status is set and the
-    test's finding recorded.
+    test's finding recorded. The reason names the value the cheat holds: the finding's own
+    name, or, for a cheat at the place of one of its ``"also"`` entries (T-752b), that entry's
+    name, its finding then under ``"{SETBACK_TEST} ({name})"``.
     """
     _check_test(adapter, engine, notebook, cheat, start)
     place = setback_place(notebook)
     named, details = place if place is not None else (f"{cheat.region} 0x{cheat.address:04X}", {})
+    subject = SETBACK_TEST
+    other = _tied_named(details, cheat)
+    if other is not None:  # a value tied with the finding's, proved too (T-752b)
+        named, subject = other, f"{SETBACK_TEST} ({other})"
     held = cheat.data[0]
     first = _first_end(details)
     seed, played = details.get("seed"), details.get("frames")
     if first is None or not _whole(seed) or not _whole(played) or played < 1:
-        return _record(notebook, SetbackTest(cheat, CheatStatus.UNTESTED, NOTHING_TO_PREVENT))
+        untested = SetbackTest(cheat, CheatStatus.UNTESTED, NOTHING_TO_PREVENT)
+        return _record(notebook, untested, subject=subject)
     lost, end, before_first = first
     span = min(played, end + SETBACK_TEST_MORE)
     go_ends = details.get("go_ends", ())
@@ -165,7 +237,7 @@ def test_setback_hold(
             f"the {before_first} a go lasted without it"
         )
         unjudged = SetbackTest(cheat, CheatStatus.UNTESTED, why, span, ended_without)
-        return _record(notebook, unjudged, first=first, seed=seed)
+        return _record(notebook, unjudged, first=first, seed=seed, subject=subject)
     ended_with = sum(1 for s in record.stretches if s.ended)
     backs_with = sum(1 for s in record.stretches if not s.ended and not s.pressed)
     there = any(record.checks[s.before].frame == lost and not s.ended for s in record.stretches)
@@ -194,7 +266,25 @@ def test_setback_hold(
             f"more than the {before_first} a go lasted without it"
         )
     test = SetbackTest(cheat, status, reason, span, ended_without, ended_with, backs_with)
-    return _record(notebook, test, first=first, seed=seed)
+    return _record(notebook, test, first=first, seed=seed, subject=subject)
+
+
+def _tied_named(details: Mapping[str, Any], cheat: Cheat) -> str | None:
+    """The name of the ``"also"`` entry the cheat holds (T-752b), when the cheat is not at the
+    finding's own region and address; else None (the finding's own name, as before)."""
+    if (details.get("region"), details.get("address")) == (cheat.region, cheat.address):
+        return None
+    for entry in _also(details):
+        named = entry.get("named")
+        if (
+            isinstance(named, str)
+            and named.strip()
+            and entry.get("region") == cheat.region
+            and _whole(entry.get("address"))
+            and entry.get("address") == cheat.address
+        ):
+            return named
+    return None
 
 
 test_setback_hold.__test__ = False  # type: ignore[attr-defined]  # a lab function, not a test
@@ -247,8 +337,10 @@ def _record(
     *,
     first: tuple[int, int, int] | None = None,
     seed: int | None = None,
+    subject: str = SETBACK_TEST,
 ) -> SetbackTest:
-    """Set the cheat's status and record the test's finding, made with cheats."""
+    """Set the cheat's status and record the test's finding, made with cheats, under
+    ``subject`` (T-752b: a tied value's test under its own)."""
     cheat = test.cheat
     details = {
         "setback_test": test.status.value,
@@ -277,8 +369,8 @@ def _record(
         works = test.status is CheatStatus.WORKS
         # The cheat's own record: evidence for it when it works, against it when it failed.
         cheat = cheat.with_result(works, [replace(evidence, supports=works)])
-        finding = Finding(SETBACK_TEST, test.reason, Confidence.CONFIRMED, (evidence,))
+        finding = Finding(subject, test.reason, Confidence.CONFIRMED, (evidence,))
     else:
-        finding = Finding(SETBACK_TEST, test.reason, Confidence.UNKNOWN, (evidence,))
+        finding = Finding(subject, test.reason, Confidence.UNKNOWN, (evidence,))
     recorded = notebook.record(finding.marked_with_cheats())
     return replace(test, cheat=cheat, finding=recorded)

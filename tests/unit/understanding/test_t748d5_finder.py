@@ -245,6 +245,7 @@ def test_the_constants() -> None:
         "ended",  # T-751b (plan step 2: Round gains a last field ``ended``); was not there
         "first_end",  # Updated on purpose by T-751d (plan step 2): new last fields
         "go_ends",
+        "also",  # Updated on purpose by T-752b (plan step 2): a new last field; was not there
     }
     assert [f.name for f in dataclasses.fields(SetbackSearch)] == ["rounds"]
 
@@ -400,8 +401,10 @@ def test_ac4_the_first_not_shown_the_second_proved(
     real = setbacks.candidates
     decoy: list[SetbackCandidate] = []
 
-    def two(record: Any) -> tuple[SetbackCandidate, ...]:
-        found = real(record)
+    # Updated on purpose by T-752b (plan step 2): candidates takes ``first`` too;
+    # was: def two(record: Any) -> ...: found = real(record)
+    def two(record: Any, first: Any = ()) -> tuple[SetbackCandidate, ...]:
+        found = real(record, first)
         decoy.append(dataclasses.replace(found[0], address=PLACE))
         return (decoy[-1], *found)
 
@@ -431,8 +434,10 @@ def test_ac4_six_candidates_none_proved_only_the_first_four_tried(
 ) -> None:
     real = setbacks.candidates
 
-    def six(record: Any) -> tuple[SetbackCandidate, ...]:
-        first = real(record)[0]
+    # Updated on purpose by T-752b (plan step 2): candidates takes ``first`` too;
+    # was: def six(record: Any) -> ...: first = real(record)[0]
+    def six(record: Any, areas: Any = ()) -> tuple[SetbackCandidate, ...]:
+        first = real(record, areas)[0]
         return tuple(dataclasses.replace(first, address=a) for a in range(6))
 
     monkeypatch.setattr(setbacks, "candidates", six)
@@ -607,6 +612,7 @@ def test_ac6_the_finding_by_hand_kept_and_given_back(tmp_path: Path) -> None:
         "ended": played.ended,
         "first_end": played.first_end,
         "go_ends": played.go_ends,
+        "also": (),  # Updated on purpose by T-752b (plan step 2): the new key, empty with no tie
     }
     assert cand.highest == 200
     assert cand.lowest <= 200 - cand.falls  # a fall in a stretch still open at the end counts

@@ -43,6 +43,7 @@ from ai_goblin_gamer.cheats.setback import (
     SETBACK_TEST_MORE,
     SetbackTest,
     setback_hold,
+    setback_holds,
     test_setback_hold,
 )
 from ai_goblin_gamer.cheats.testing import CheatTest, try_cheat
@@ -90,6 +91,7 @@ __all__ = [
     "scout",
     "search_lives",
     "setback_hold",
+    "setback_holds",
     "test_setback_hold",
     "try_cheat",
     "value_places",

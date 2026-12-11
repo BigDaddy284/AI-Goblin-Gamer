@@ -747,7 +747,9 @@ def test_t751d_ac2_the_round_and_the_finding_keep_them(
     (played_round,) = found.rounds
     assert (played_round.first_end, played_round.go_ends) == ((200, 500, 1), (500, 1_000))
     assert plays[0]["seed"] == 4
-    assert list(SetbackRound.__dataclass_fields__)[-2:] == ["first_end", "go_ends"]
+    # Updated on purpose by T-752b (plan step 2: Round gains a new last field ``also``);
+    # was: assert list(SetbackRound.__dataclass_fields__)[-2:] == ["first_end", "go_ends"]
+    assert list(SetbackRound.__dataclass_fields__)[-3:] == ["first_end", "go_ends", "also"]
     finding = found.to_finding()
     details = finding.evidence[0].details
     assert {k: details[k] for k in ("seed", "fell_from", "ended", "first_end", "go_ends")} == {

@@ -634,13 +634,16 @@ def _reach(state: _Run) -> bool:
     state.cheat = reach.cheat  # made and tested, whether or not it reached anywhere new
     lines.append(reach.line)
     setback = reach.setback
-    if setback is not None:  # T-751d
+    for tried in reach.setbacks or ((setback,) if setback is not None else ()):  # T-751d, T-752b
         LOG.info(
             "Step 3's cheat: %s (%s): %s",
-            setback.cheat.description,
-            setback.cheat.status.value,
-            setback.reason,
+            tried.cheat.description,
+            tried.cheat.status.value,
+            tried.reason,
         )
+    for tried in reach.setbacks[:-1]:  # every no-setback cheat tested before the last (T-752b)
+        lines.append(f"cheat: {tried.cheat.description} ({tried.cheat.status.value})")
+        lines.append(f"the cheat's test: {tried.reason}")
     if setback is not None and setback.status is not CheatStatus.WORKS:
         # it did not work, so the lives search ran: its cheat and test first
         lines.append(f"cheat: {setback.cheat.description} ({setback.cheat.status.value})")

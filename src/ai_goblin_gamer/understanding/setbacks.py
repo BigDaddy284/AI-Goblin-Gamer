@@ -84,6 +84,7 @@ from ai_goblin_gamer.understanding.playing import (
     alive_least_of,
     back_into_play,
     control,
+    usable_sign,
 )
 from ai_goblin_gamer.understanding.starting import SMALL_FALL, Opposed, PlayStart
 
@@ -579,7 +580,16 @@ def _changing(record: PlayRecord, name: str, size: int) -> npt.NDArray[np.intp]:
     return np.flatnonzero(differs)
 
 
-def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
+def _first_areas(first: object) -> frozenset[str]:
+    if isinstance(first, (str, bytes)) or not isinstance(first, Sequence):
+        raise InvalidValueError(f"first must be a sequence of area names, got {first!r}")
+    for name in first:
+        if not isinstance(name, str):
+            raise InvalidValueError(f"an area's name must be text, got {name!r}")
+    return frozenset(first)
+
+
+def candidates(record: PlayRecord, first: Sequence[str] = ()) -> tuple[Candidate, ...]:
     """The values in a long play's record that behave like a count of setbacks (T-748d2).
 
     For every byte of every area in the checks' memory: ``in_control``, the steps in control
@@ -604,11 +614,14 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
     at the ``before`` check of a small fall across a stretch control came back from (T-751d): a
     fall at a go's end, a fall across a pressed stretch and a value reached only by a rise
     don't count. Most falls first, then fewest
-    changes in control, then the areas in the record's order, then the address. Not a
-    ``PlayRecord``: ``InvalidValueError``.
+    changes in control, then a candidate in an area named in ``first`` before one that is not
+    (T-752b: the areas the sign of play is in), then the areas in the record's order, then the
+    address; ``first`` empty, or naming no area of the record: the order before T-752b. Not a
+    ``PlayRecord``, or ``first`` not a sequence of area names: ``InvalidValueError``.
     """
     if not isinstance(record, PlayRecord):
         raise InvalidValueError(f"expected a PlayRecord, got {record!r}")
+    preferred = _first_areas(first)
     if not record.checks or not record.stretches:
         return ()
     areas = _areas(record)
@@ -669,7 +682,15 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
                     ),
                 )
             )
-    found.sort(key=lambda item: (-item[1].falls, item[1].in_control, item[0], item[1].address))
+    found.sort(
+        key=lambda item: (
+            -item[1].falls,
+            item[1].in_control,
+            item[1].region not in preferred,
+            item[0],
+            item[1].address,
+        )
+    )
     return tuple(candidate for _, candidate in found)
 
 
@@ -905,7 +926,9 @@ class Round:
     that ended a go (T-751b). Of its long play (T-751d): ``first_end``, the first stretch that
     ended a go (the play frame of the check before it, the play frame of the check at its end,
     the number of stretches before it that control came back from by itself), None when no go
-    ended; ``go_ends``, the play frame of every go's end check, in order."""
+    ended; ``go_ends``, the play frame of every go's end check, in order. ``also`` (T-752b):
+    the candidates tied with the one proved (``_tied``) that were proved too, in order; every
+    proof made, theirs after its own, is in ``proofs``."""
 
     frames: int
     seed: int
@@ -919,6 +942,19 @@ class Round:
     ended: int = 0
     first_end: tuple[int, int, int] | None = None
     go_ends: tuple[int, ...] = ()
+    also: tuple[Candidate, ...] = ()
+
+
+def _tied(one: Candidate, other: Candidate) -> bool:
+    """Two candidates fell at exactly the same setbacks (T-752b): their ``falls``,
+    ``ended_falls``, ``in_control`` and ``fell_at`` are equal (a count and a copy the game keeps
+    of it)."""
+    return (one.falls, one.ended_falls, one.in_control, one.fell_at) == (
+        other.falls,
+        other.ended_falls,
+        other.in_control,
+        other.fell_at,
+    )
 
 
 def _goes(record: PlayRecord) -> tuple[tuple[int, int, int] | None, tuple[int, ...]]:
@@ -949,14 +985,15 @@ class Search:
 
     @property
     def found(self) -> tuple[Candidate, Proof] | None:
-        """The candidate and proof of the last round's last proof when it is ``PROVED``."""
-        if not self.rounds or not self.rounds[-1].proofs:
+        """The candidate and proof of the last round's first ``PROVED`` proof (its proofs stop
+        there but for those of the candidates tied with it, T-752b), None when there is none."""
+        if not self.rounds:
             return None
         last = self.rounds[-1]
-        proof = last.proofs[-1]
-        if proof.verdict is not ProofVerdict.PROVED:
-            return None
-        return last.candidates[len(last.proofs) - 1], proof
+        for index, proof in enumerate(last.proofs):
+            if proof.verdict is ProofVerdict.PROVED:
+                return last.candidates[index], proof
+        return None
 
     def claim(self) -> str:
         """The finding's claim: the value proved, or "not found" and why; when the last round's
@@ -1041,6 +1078,11 @@ class Search:
     def _found_finding(self, candidate: Candidate, proof: Proof) -> Finding:
         last = self.rounds[-1]
         named = _named(candidate)
+        also = (
+            "; proved the same way and tied with it: " + ", ".join(_named(c) for c in last.also)
+            if last.also
+            else ""
+        )
         played = Evidence(
             EvidenceKind.RECORDING,
             f"a long play of {last.played:,} frames with the lab's own moves (seed {last.seed}): "
@@ -1048,7 +1090,7 @@ class Search:
             f"({last.by_press:,} needing a press to get back); {named} fell a little at "
             f"{candidate.falls:,} of them, rose at {candidate.rises:,}, fell more at "
             f"{candidate.big_falls:,}, and changed {candidate.in_control:,} times while in "
-            f"control (from {candidate.lowest} to {candidate.highest})",
+            f"control (from {candidate.lowest} to {candidate.highest})" + also,
             details={
                 "named": named,
                 "region": candidate.region,
@@ -1070,6 +1112,16 @@ class Search:
                 "ended": last.ended,
                 "first_end": last.first_end,
                 "go_ends": last.go_ends,
+                # T-752b: the values tied with it, proved too, each a no-setback cheat to try
+                "also": tuple(
+                    {
+                        "named": _named(c),
+                        "region": c.region,
+                        "address": c.address,
+                        "fell_from": c.fell_from,
+                    }
+                    for c in last.also
+                ),
             },
         )
         tried = Evidence(
@@ -1163,10 +1215,13 @@ def find_setback(
     ``progress`` neither a function nor None. The game's state is saved. Round ``i``: the state
     loaded, no button held, ``long_play`` for ``rounds[i]`` frames with ``seed + i``, handed the
     ways back the round before ended with (none for the first); None (no usable sign): None is
-    returned. Then ``candidates`` of its record and ``prove`` (with ``seed``) of each of the
-    first ``FIND_TRIED`` in order, until one is ``PROVED``: then no further candidate and no
-    further round. The record is let go after its proofs, on an error too. At the end, however
-    it ends, the state is loaded and let go and no button is held. Nothing is written.
+    returned. Then ``candidates`` of its record, given the areas of the usable sign's places
+    (each once, in the sign's order: T-752b), and ``prove`` (with ``seed``) of each of the
+    first ``FIND_TRIED`` in order, until one is ``PROVED``: then every candidate after it among
+    those first ``FIND_TRIED`` that is tied with it (``_tied``) is proved the same way, in order
+    (``Round.also``, those ``PROVED``; T-752b), and no further candidate and no further round.
+    The record is let go after its proofs, on an error too. At the end, however it ends, the
+    state is loaded and let go and no button is held. Nothing is written.
 
     ``progress``, when given, is told before each play "long play K of N: F frames", from the
     play's own progress "long play K of N: D of F frames, control lost T times", and before
@@ -1241,16 +1296,10 @@ def _search(
             return None
         try:
             first_end, go_ends = _goes(record)
-            found = candidates(record)
-            proofs: list[Proof] = []
-            for candidate in found[:FIND_TRIED]:
-                tell(
-                    f"proving {_named(candidate)} (fell at {candidate.falls:,} of "
-                    f"{len(record.stretches):,} times control was lost)"
-                )
-                proofs.append(prove(adapter, opposed, record, candidate, moves, seed=seed))
-                if proofs[-1].verdict is ProofVerdict.PROVED:
-                    break
+            # the areas the sign of play is in, each once, in the sign's order (T-752b)
+            areas = tuple(dict.fromkeys(place[0] for place in usable_sign(adapter, opposed)))
+            found = candidates(record, areas)
+            proofs, also = _prove_first(adapter, opposed, record, found, moves, seed, tell)
         finally:
             record.release(adapter)
         ways = record.ways
@@ -1268,11 +1317,45 @@ def _search(
                 ended=sum(1 for s in record.stretches if s.ended),
                 first_end=first_end,
                 go_ends=go_ends,
+                also=also,
             )
         )
-        if proofs and proofs[-1].verdict is ProofVerdict.PROVED:
+        if any(proof.verdict is ProofVerdict.PROVED for proof in proofs):
             break
     return Search(tuple(done))
+
+
+def _prove_first(
+    adapter: EmulatorAdapter,
+    opposed: Opposed,
+    record: PlayRecord,
+    found: tuple[Candidate, ...],
+    moves: tuple[tuple[Button, ...], ...],
+    seed: int,
+    tell: Callable[[str], object],
+) -> tuple[tuple[Proof, ...], tuple[Candidate, ...]]:
+    """The proofs of a round's first ``FIND_TRIED`` candidates, in order, until one is
+    ``PROVED``; then those of the candidates after it among them that are tied with it, in order
+    (T-752b). Every proof made, and the tied candidates proved."""
+    tried = found[:FIND_TRIED]
+    proofs: list[Proof] = []
+    also: list[Candidate] = []
+
+    def proving(candidate: Candidate) -> Proof:
+        tell(
+            f"proving {_named(candidate)} (fell at {candidate.falls:,} of "
+            f"{len(record.stretches):,} times control was lost)"
+        )
+        proofs.append(prove(adapter, opposed, record, candidate, moves, seed=seed))
+        return proofs[-1]
+
+    for index, candidate in enumerate(tried):
+        if proving(candidate).verdict is ProofVerdict.PROVED:
+            for other in tried[index + 1 :]:
+                if _tied(candidate, other) and proving(other).verdict is ProofVerdict.PROVED:
+                    also.append(other)
+            break
+    return tuple(proofs), tuple(also)
 
 
 def setback_place(notebook: Notebook) -> tuple[str, Mapping[str, Any]] | None:

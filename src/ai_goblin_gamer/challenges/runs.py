@@ -1,8 +1,9 @@
 """Counted runs (DESIGN.md §3.5, CLAUDE.md §6).
 
 A run that counts starts with every cheat off and verified off, from power-on or a save
-state with a clean history. Every input comes from the lab's player and is recorded on the
-real timeline. The referee gives the verdict; any write during the run can never pass.
+state with a clean history (since a power-on, or since the user's hand-over: T-751e). Every
+input comes from the lab's player and is recorded on the real timeline. The referee gives
+the verdict; any write during the run can never pass.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from ai_goblin_gamer.understanding import (
 from ai_goblin_gamer.understanding.places import first_details
 
 POWER_ON = "power-on"
+USER_START = "the user's starting point"  # the words of ``History.origin`` (T-751e)
 RUNS = "challenge run"
 
 # The lab's player: given the latest frame, the buttons to hold next, or None to stop.
@@ -109,6 +111,9 @@ class CountedRun:
     looked_ahead: tuple[Frame, ...] = ()  # where the player loaded states to think ahead
     proof: ReplayProof | None = None
     record: RunRecord | None = None  # the full record, while it is in memory
+    # Where the run's timeline starts (T-751e): POWER_ON, USER_START, or "" (a run kept before
+    # T-751e, or a save state of unknown origin).
+    origin: str = ""
 
     @property
     def passed(self) -> bool:
@@ -140,15 +145,35 @@ def _progress(record: FrameRecord, place: dict[str, Any] | None) -> int | None:
     return int.from_bytes(data[address : address + size], "big" if big else "little")
 
 
+def started_from(run: CountedRun) -> str:
+    """Where a run started, in plain words (CLAUDE.md §6: "its result says which")."""
+    if run.start == POWER_ON:
+        return "power-on"
+    if run.origin == USER_START:
+        return f"your starting point (save state {run.start})"
+    return f"save state {run.start}"
+
+
+def _origin(adapter: EmulatorAdapter, start: StateHandle | None) -> str:
+    """Where the timeline of a run begun at ``start`` starts: POWER_ON, USER_START or ""."""
+    if start is None:
+        return POWER_ON
+    origin = adapter.state_history(start).origin
+    return origin if origin in (POWER_ON, USER_START) else ""
+
+
 def _begin(adapter: EmulatorAdapter, start: StateHandle | None) -> str:
+    """Start the run's timeline; returns its start: POWER_ON or the state's id."""
     if start is None:
         adapter.power_on()
         return POWER_ON
     if not isinstance(start, StateHandle):
         raise InvalidValueError(f"start must be a StateHandle or None (power-on), got {start!r}")
-    if not adapter.state_history(start).clean_start:
+    history = adapter.state_history(start)
+    if not history.clean_start:
         raise InvalidValueError(
-            "that save state isn't a clean start (not from power-on, or written to on the way)"
+            "that save state isn't a clean start "
+            "(not from power-on or the user's starting point, or written to on the way)"
         )
     adapter.load_state(start)
     return start.id
@@ -273,7 +298,8 @@ def play_counted_run(  # noqa: PLR0913 - the run's parts, each a keyword after t
     cheats_off = engine.all_off()
     engine.verify_off(cheats_off)
     fresh = notebook.started_empty
-    origin = _begin(adapter, start)
+    begun = _begin(adapter, start)
+    origin = _origin(adapter, start)
     clean_start = adapter.history.clean_start
     writes_before = len(adapter.write_log)
     recorder = _recorder(adapter)
@@ -303,7 +329,7 @@ def play_counted_run(  # noqa: PLR0913 - the run's parts, each a keyword after t
     _release_buttons(adapter)
     return CountedRun(
         challenge,
-        origin,
+        begun,
         record.recording.records[0].frame.number,
         tuple(played.inputs),
         verdict,
@@ -311,6 +337,7 @@ def play_counted_run(  # noqa: PLR0913 - the run's parts, each a keyword after t
         rewinds=record.rewinds,
         looked_ahead=record.looked_ahead,
         record=record,
+        origin=origin,
     )
 
 
@@ -392,6 +419,8 @@ def prove_counted_run(
     if not isinstance(run, CountedRun):
         raise InvalidValueError(f"expected a CountedRun, got {run!r}")
     _check_watch(watch)
+    if run.start != POWER_ON:
+        _still_known(adapter, StateHandle(run.start))
     challenge = run.challenge
     _check_game(adapter, notebook, challenge)
     named = {b.name: b for b in adapter.capabilities.buttons}
@@ -440,7 +469,7 @@ def prove_counted_run(
     )
     _, verdict = _close(adapter, engine, cheats_off, notebook, challenge, ran, ending_frames)
     _release_buttons(adapter)
-    start = "power-on" if run.start == POWER_ON else f"save state {run.start}"
+    start = started_from(run)
     if verdict == run.verdict:
         reason = (
             f"{len(run.inputs)} inputs replayed from {start} with no state loaded and nothing "
@@ -452,6 +481,20 @@ def prove_counted_run(
         f"the run's was {run.verdict.outcome.value} ({run.verdict.reason})"
     )
     return replace(run, proof=ReplayProof(False, reason, verdict))
+
+
+GONE = (
+    "this run started from a starting point that is gone (it lasts while EmuHawk stays "
+    "connected): it can't be replayed now"
+)
+
+
+def _still_known(adapter: EmulatorAdapter, start: StateHandle) -> None:
+    """Refuse, before anything is asked of the game, a replay whose start state is gone."""
+    try:
+        adapter.state_history(start)
+    except InvalidValueError as exc:
+        raise InvalidValueError(GONE) from exc
 
 
 # --- storage --------------------------------------------------------------------------------
@@ -537,6 +580,7 @@ def save_counted_run(store: GameStore, run: CountedRun, *, key: str | None = Non
             "rewinds": [f.number for f in run.rewinds],
             "looked_ahead": [f.number for f in run.looked_ahead],
             "proof": _proof_record(run.proof),
+            "origin": run.origin,
         },
     )
     return key
@@ -546,6 +590,13 @@ def _frames(numbers: object) -> tuple[Frame, ...]:
     if not isinstance(numbers, list):
         raise InvalidValueError("frames must be a list of frame numbers")
     return tuple(Frame(n) for n in numbers)
+
+
+def _origin_from(value: object) -> str:
+    """A kept run's origin; a run kept before T-751e has none, and reads as ""."""
+    if value not in ("", POWER_ON, USER_START):
+        raise InvalidValueError(f"origin must be {POWER_ON!r}, {USER_START!r} or empty")
+    return str(value)
 
 
 def load_counted_runs(store: GameStore) -> dict[str, CountedRun]:
@@ -565,6 +616,7 @@ def load_counted_runs(store: GameStore) -> dict[str, CountedRun]:
                 rewinds=_frames(record["rewinds"]),
                 looked_ahead=_frames(record["looked_ahead"]),
                 proof=_proof_from(record["proof"]),
+                origin=_origin_from(record.get("origin", "")),
             )
         except (KeyError, TypeError, ValueError, InvalidValueError) as exc:
             raise StorageError(f"{store.path}: challenge run {key!r} is damaged: {exc}") from exc

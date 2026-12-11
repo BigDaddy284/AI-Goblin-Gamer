@@ -21,10 +21,11 @@ from ai_goblin_gamer.challenges import (
     load_counted_runs,
     save_counted_run,
 )
-from ai_goblin_gamer.challenges.runs import RUNS
+from ai_goblin_gamer.challenges.runs import GONE, RUNS
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player import AttemptSettings, attempt
+from ai_goblin_gamer.player.demonstration import Demonstration
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import NOT_COUNTED, NOT_YET, PROVEN, AttemptView
 from ai_goblin_gamer.ui.lab_worker import LabJob, LabWorker
@@ -214,8 +215,10 @@ def test_a_start_that_cant_be_made_again_says_why(
     assert view.rows()[-1][-1] == "save state s-from-another-session"
     view.replay()
     finish(qapp, view)
-    assert view.result_label.text() == NOT_SAME
-    assert view.result_reason.text().startswith("can't start the replay the same way: ")
+    # was: the result NOT_SAME, "can't start the replay the same way: " (T-751e: a start that
+    # is gone is the replay's error, before anything is asked of the game)
+    assert view.result_label.text() == ""
+    assert view.status_label.text() == f"Couldn't finish the replay: InvalidValueError: {GONE}"
     assert view.frames == 0
 
 
@@ -330,6 +333,13 @@ def test_the_window_lists_runs_and_replays_them_one_job_at_a_time(
     lab_window.attach_engine(CheatEngine(scroller))
     lab_window.challenge_builder.rule_boxes[RuleKind.NO_DAMAGE].setChecked(True)
     lab_window.challenge_builder.set_button.click()
+    # T-751e: attempts start from a demonstration's starting point; the test hands the game
+    # over at the power-on, where the attempt started before T-751e.
+    scroller.power_on()
+    scroller.take_over()
+    heard = lab_window.lab_view.on_result
+    assert heard is not None
+    heard(Demonstration((), start=scroller.save_state()))
     with GameStore(tmp_path, GAME) as kept:
         lab_window.attach_store(kept)
         assert runs.message.text() == NO_RUNS_TEXT

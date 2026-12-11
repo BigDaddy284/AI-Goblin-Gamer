@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.challenges import Challenge, CountedRun, Outcome
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import InvalidValueError
@@ -62,6 +62,8 @@ class AttemptJob:
     challenge: Challenge
     store: GameStore | None = None  # where every attempt is kept
     settings: AttemptSettings | None = None
+    # The save state every run starts from (T-751e: the user's starting point); None: power-on.
+    start: StateHandle | None = None
 
     def __post_init__(self) -> None:
         for value, kind in (
@@ -76,6 +78,8 @@ class AttemptJob:
             raise InvalidValueError(f"expected a GameStore or None, got {self.store!r}")
         if self.settings is not None and not isinstance(self.settings, AttemptSettings):
             raise InvalidValueError(f"expected AttemptSettings or None, got {self.settings!r}")
+        if self.start is not None and not isinstance(self.start, StateHandle):
+            raise InvalidValueError(f"expected a StateHandle or None, got {self.start!r}")
 
 
 def headline(run: CountedRun) -> str:
@@ -232,6 +236,7 @@ class AttemptView(QWidget):
                 job.notebook,
                 job.challenge,
                 settings=job.settings,
+                start=job.start,
                 store=job.store,
                 watch=watch,
                 say=say,

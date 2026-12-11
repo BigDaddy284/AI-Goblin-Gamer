@@ -138,6 +138,7 @@ class Demonstration:
     run: CountedRun | None = None  # the counted run, if one was played
     cheated: CountedRun | None = None  # the same inputs with a cheat on
     cheat: Cheat | None = None  # the cheat it made and tested, if it got that far
+    start: StateHandle | None = None  # the starting point it saved (T-751e), None if none
 
     @property
     def complete(self) -> bool:
@@ -331,7 +332,9 @@ def demonstrate(
             with contextlib.suppress(GoblinError):
                 adapter.set_buttons(())
         _back_to_start(state)
-    return Demonstration(tuple(state.steps), state.notebook, state.run, state.cheated, state.cheat)
+    return Demonstration(
+        tuple(state.steps), state.notebook, state.run, state.cheated, state.cheat, state.start
+    )
 
 
 def _connect(state: _Run) -> bool:

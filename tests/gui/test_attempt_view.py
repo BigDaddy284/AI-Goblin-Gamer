@@ -26,6 +26,7 @@ from ai_goblin_gamer.challenges import Challenge, Finish, Rule, RuleKind, load_c
 from ai_goblin_gamer.cheats import Cheat, CheatEngine, CheatKind, make_cheat
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player import AttemptSettings, PlayerSettings, attempt
+from ai_goblin_gamer.player.demonstration import Demonstration
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import (
     DONE_TEXT,
@@ -44,6 +45,7 @@ from ai_goblin_gamer.ui.main_window import (
     NEED_CONNECTION,
     NEED_ENGINE,
     NEED_NOTEBOOK,
+    NEED_START,
     MainWindow,
 )
 from ai_goblin_gamer.ui.wording import Wording
@@ -316,14 +318,28 @@ def lab_window(qapp: QApplication, scroller: Gated) -> Iterator[MainWindow]:
     win.close()
 
 
+def handed_over(window: MainWindow, game: Gated) -> None:
+    """T-751e: the user hands the game over and the lab's demonstration saved that starting
+    point, which the window's attempts start from. The test stands in for the user as T-751b's
+    helper does, but hands over at the moment of the power-on itself, where these tests'
+    attempts started before T-751e (the way-in search would move the game on)."""
+    game.power_on()  # the user's own reset, before the hand-over
+    game.take_over()
+    heard = window.lab_view.on_result  # what the window hears of a finished demonstration
+    assert heard is not None
+    heard(Demonstration((), start=game.save_state()))
+
+
 def ready(window: MainWindow, game: Gated) -> CheatEngine:
-    """Connect, learn, attach the cheats engine and set "no damage" through the form."""
+    """Connect, learn, attach the cheats engine and set "no damage" through the form; then a
+    demonstration's starting point (T-751e)."""
     window.game_view.connect_emulator()
     window.show_notebook(lab_notebook(game))
     engine = CheatEngine(game)
     window.attach_engine(engine)
     window.challenge_builder.rule_boxes[RuleKind.NO_DAMAGE].setChecked(True)
     window.challenge_builder.set_button.click()
+    handed_over(window, game)
     game.arm()
     return engine
 
@@ -353,10 +369,14 @@ def test_start_is_offered_only_when_the_lab_is_ready(
     assert view.ready_label.text() == NOT_YET + NEED_CHALLENGE
     assert not view.start_button.isEnabled()
     lab_window.challenge_builder.set_button.click()  # no cheats only: a level, no rule else
+    assert view.ready_label.text() == NOT_YET + NEED_START  # T-751e: no starting point yet
+    assert not view.start_button.isEnabled()
+    handed_over(lab_window, scroller)
     assert view.start_button.isEnabled()
     job = view.job
     assert job is not None
     assert (job.adapter, job.engine, job.notebook) == (scroller, engine, notebook)
+    assert job.start == lab_window.start
     assert job.challenge == lab_window.challenge_builder.challenge
     assert job.store is None
     lab_window.challenge_builder.finish.setCurrentIndex(-1)  # a challenge with no finish

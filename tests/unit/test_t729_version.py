@@ -1,7 +1,7 @@
 """T-729 Part G, moved on by T-731 (AC 7), by T-734 (Part G), by T-736 (AC 8), by T-739
 (AC 5), by T-741 (AC 7), by T-743 (AC 8), by T-746 (AC 7), by T-748d6 (AC 9), by T-748d7
-(AC 9), by T-751c (AC 8) and by T-751d (AC 12): the version is 0.1.0rc23, and the Windows
-build's zip is named for it (G1)."""
+(AC 9), by T-751c (AC 8), by T-751d (AC 12) and by T-751e (AC 6): the version is 0.1.0rc24,
+and the Windows build's zip is named for it (G1)."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ from assemble import release_name
 from ai_goblin_gamer import __version__
 
 
-def test_g1_the_version_is_0_1_0rc23() -> None:
-    # was: assert __version__ == "0.1.0rc23" (T-751c)
-    assert __version__ == "0.1.0rc23"
-    assert release_name(__version__) == "AI-Goblin-Gamer-0.1.0rc23"
+def test_g1_the_version_is_0_1_0rc24() -> None:
+    # was: assert __version__ == "0.1.0rc23" (T-751d)
+    assert __version__ == "0.1.0rc24"
+    assert release_name(__version__) == "AI-Goblin-Gamer-0.1.0rc24"
     said = subprocess.run(
         [sys.executable, "-m", "ai_goblin_gamer", "--version"],
         capture_output=True,
@@ -25,8 +25,8 @@ def test_g1_the_version_is_0_1_0rc23() -> None:
         check=True,
         timeout=60,
     )
-    assert said.stdout.strip() == "ai-goblin-gamer 0.1.0rc23"
+    assert said.stdout.strip() == "ai-goblin-gamer 0.1.0rc24"
 
 
 def test_g1_the_installed_metadata_says_so_too() -> None:
-    assert version("ai-goblin-gamer") == "0.1.0rc23"
+    assert version("ai-goblin-gamer") == "0.1.0rc24"

@@ -10,7 +10,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QLabel, QMainWindow, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
-from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
 from ai_goblin_gamer.challenges import Challenge, save_counted_run
 from ai_goblin_gamer.cheats import Cheat, CheatEngine, load_cheats, save_cheats
 from ai_goblin_gamer.core import Capability, GameId, GoblinError, InvalidValueError
@@ -39,6 +39,7 @@ NEED_CONNECTION = "connect to the emulator first"
 NEED_NOTEBOOK = "the lab hasn't learned anything about this game yet"
 NEED_ENGINE = "the lab can't switch cheats off on this connection, so no run can count"
 NEED_CHALLENGE = "set a challenge first"
+NEED_START = "hand the game over first (Game tab: Take over from here)"
 
 # Said when the lab's result came after the link had gone and the game's file had been closed.
 KEPT_THOUGH_LOST = "The link to the emulator was lost; what the lab learned is kept for this game."
@@ -83,6 +84,10 @@ VIDEOS = "videos"  # the folder in the app's data folder where show-mode videos 
 
 class MainWindow(QMainWindow):
     """The app's main window. Shows what the lab does; never offers game controls."""
+
+    # The last demonstration's starting point (T-751e): every attempt starts from it. It lasts
+    # while the connection does; the window never asks for a power-on.
+    start: StateHandle | None = None
 
     def __init__(
         self,
@@ -276,11 +281,15 @@ class MainWindow(QMainWindow):
             reason = NEED_ENGINE
         else:
             self.runs_view.set_ready(ReplayParts(adapter, engine, notebook))
-            if isinstance(challenge, Challenge):
-                job = AttemptJob(adapter, engine, notebook, challenge, store=self.store)
-                self.attempt_view.set_ready(job)
-            else:
+            if not isinstance(challenge, Challenge):
                 self.attempt_view.set_ready(None, NEED_CHALLENGE)
+            elif self.start is None:
+                self.attempt_view.set_ready(None, NEED_START)
+            else:
+                job = AttemptJob(
+                    adapter, engine, notebook, challenge, store=self.store, start=self.start
+                )
+                self.attempt_view.set_ready(job)
             return
         self.runs_view.set_ready(None, reason)
         self.attempt_view.set_ready(None, reason)
@@ -289,6 +298,7 @@ class MainWindow(QMainWindow):
 
     def _connection(self, adapter: EmulatorAdapter | None) -> None:
         """A game connected (or gone): open what is kept for it, and its cheats engine."""
+        self.start = None  # a starting point lasts while its connection does (T-751e)
         if adapter is None:
             self.lab_view.set_ready(None, NEED_CONNECTION)
             self.attach_engine(None)
@@ -347,7 +357,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{NOT_KEPT}{error}")
 
     def _lab_result(self, result: Demonstration) -> None:
-        """What the lab's demonstration learned joins what the window shows, and is kept."""
+        """What the lab's demonstration learned joins what the window shows, and is kept.
+        The starting point it saved is where the Challenges tab's attempts start (T-751e)."""
+        if self.game_view.adapter is not None:  # the link gone: its starting point went too
+            self.start = result.start
+            self.refresh_attempt()
         learned = result.notebook
         if learned is None:
             return

@@ -30,6 +30,7 @@ from ai_goblin_gamer.challenges.model import (
 from ai_goblin_gamer.challenges.referee import Outcome, RunRecord, Score, Verdict, judge
 from ai_goblin_gamer.challenges.runs import (
     POWER_ON,
+    USER_START,
     CountedRun,
     Player,
     ReplayProof,
@@ -40,6 +41,7 @@ from ai_goblin_gamer.challenges.runs import (
     play_counted_run,
     prove_counted_run,
     save_counted_run,
+    started_from,
     watching_runs,
 )
 from ai_goblin_gamer.challenges.setup import SetUp, set_up
@@ -48,6 +50,7 @@ __all__ = [
     "BUTTON",
     "NO_CHEATS",
     "POWER_ON",
+    "USER_START",
     "Better",
     "Challenge",
     "CountedRun",
@@ -88,5 +91,6 @@ __all__ = [
     "setting_values",
     "stage_findings",
     "stages_looked_at",
+    "started_from",
     "watching_runs",
 ]

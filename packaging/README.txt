@@ -56,8 +56,12 @@ Getting started
    5 minutes for it, then stops and says so.
    The lab runs the game as fast as EmuHawk can go while it works (the
    sound may be choppy) and puts it back to normal speed afterwards.
-7. On the Challenges tab, set a challenge and press "Start attempt". A pass
-   counts only with every cheat off, and only once its replay is proven.
+7. On the Challenges tab, set a challenge and press "Start attempt". The
+   attempt plays from your starting point (the moment you handed over in
+   step 6), so hand the game over first. A pass counts only with every cheat
+   off, and only once its replay is proven. A run kept from before can be
+   replayed while EmuHawk stays open: your starting point lasts only that
+   long.
    "Record a video" (beside "Take over from here") keeps a video of what you
    see.
 

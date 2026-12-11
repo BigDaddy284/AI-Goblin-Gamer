@@ -23,7 +23,12 @@ from PySide6.QtWidgets import (
 )
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.challenges import POWER_ON, CountedRun, load_counted_runs, prove_counted_run
+from ai_goblin_gamer.challenges import (
+    CountedRun,
+    load_counted_runs,
+    prove_counted_run,
+    started_from,
+)
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import InvalidValueError, StorageError
 from ai_goblin_gamer.storage import GameStore
@@ -66,7 +71,8 @@ class ReplayParts:
 
 
 def start_text(run: CountedRun) -> str:
-    return "power-on" if run.start == POWER_ON else f"save state {run.start}"
+    """Where a kept run started: the words of ``started_from`` (T-751e)."""
+    return started_from(run)
 
 
 def details(run: CountedRun, wording: Wording | None = None) -> tuple[str, ...]:

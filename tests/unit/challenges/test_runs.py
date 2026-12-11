@@ -738,11 +738,10 @@ def test_a_start_state_that_isnt_known_or_clean_cant_be_proven() -> None:
     handle = game.save_state()
     run = play(game, start=handle)
     other = connected()  # another connection never made that state
-    replayed = prove(other, run)
-    assert not replayed.proven
-    assert replayed.proof is not None
-    assert "can't start the replay the same way" in replayed.proof.reason
-    assert replayed.proof.verdict is None
+    # was: a proof that doesn't hold, "can't start the replay the same way" (T-751e: a start
+    # that is gone is an error, before anything is asked of the game)
+    with pytest.raises(InvalidValueError, match="a starting point that is gone"):
+        prove(other, run)
 
 
 def test_a_different_start_frame_cant_be_proven() -> None:

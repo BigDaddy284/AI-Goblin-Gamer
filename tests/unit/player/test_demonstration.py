@@ -1351,7 +1351,18 @@ T751B_ON_MAIN = {  # the pad's buttons that steer -> main's step 2 line and play
 def as_on_main(text: str, *, whole: bool) -> str:
     """A step text as T8 compares it with main's: with SMALL the save states' ids only; with
     WHOLE read as before T-736 Part F and T-751b too."""
-    return before_part_f(before_t751b_states(text)) if whole else same_ids(text)
+    # T-751e (plan change 1): before_t751e added; was
+    # return before_part_f(before_t751b_states(text)) if whole else same_ids(text)
+    return before_part_f(before_t751b_states(before_t751e(text))) if whole else same_ids(text)
+
+
+def before_t751e(text: str) -> str:
+    """T-751e (plan change 1, the planner's word of 11 December): a step text with the replay's
+    reason read as on main. T-751e words a run from the user's starting point "your starting
+    point (save state X)" where main said "save state X"; measured on the seed-13 whole
+    demonstration on main c27bffd and on T-751e's branch, that is the only difference in its
+    report (steps 5 and 7)."""
+    return re.sub(r"from your starting point \(save state ([^)\s]+)\)", r"from save state \1", text)
 
 
 def before_t751b_states(text: str) -> str:
@@ -2537,8 +2548,9 @@ def test_t8_t719_everything_recorded_is_as_with_mains_running_out_in_the_same_ru
     said_after, findings_after = without_views(after)
     assert t724_sign(before) == t724_sign(after) == RIGHT_UP_LEFT_DOWN  # T-724
     assert (
-        # T-736 Part F: was same_ids; T-751b: was before_part_f(t)
-        digest([before_part_f(before_t751b_states(t)) for t in said_before])
+        # T-736 Part F: was same_ids; T-751b: was before_part_f(t); T-751e (plan change 1): was
+        # digest([before_part_f(before_t751b_states(t)) for t in said_before])
+        digest([before_part_f(before_t751b_states(before_t751e(t))) for t in said_before])
         == MAIN_ON["practice game, seed 13, every step"][0]
     )
     assert len(findings_before) == 139

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from hand_over import bring_to_play
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
@@ -213,6 +214,7 @@ def through_step_2(
             raise EnoughError
 
     game.connect()
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstrate(game, settings=settings, say=said.append, look=look, now=seen.nows.append)
     return said[1], books[-1]

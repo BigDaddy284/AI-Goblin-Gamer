@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 
 import pytest
+from hand_over import bring_to_play, brought
 from scroller_game import Scroller
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle, WriteRecord
@@ -42,6 +43,7 @@ from ai_goblin_gamer.player.demonstration import (
     CHALLENGE,
     CHEATS_OFF,
     LEARN_WITH_CHEATS,
+    NOW_HAND_OVER,
     NOW_NAMING,
     PLAY_CLEAN,
     SCOUT_WITH_CHEATS,
@@ -170,9 +172,11 @@ def test_every_step_on_the_practice_game(seed: int) -> None:
     def decide(text: str) -> None:
         decided.append((len(said), text, {w.source for w in game.write_log.records}))
 
+    bring_to_play(game)  # T-751b: the test stands in for the user
     result = demonstrate(game, say=said.append, look=look, decide=decide)
     report = result.report()
-    assert "button(s) to reach play (frame " in result.steps[1].text()
+    # T-751b (step 10), was: assert "button(s) to reach play (frame " in result.steps[1].text()
+    assert "started where the user handed the game over (frame " in result.steps[1].text()
     assert "play was not found" not in report
     assert result.complete, report
     assert [s.title for s in result.steps] == list(TITLES)
@@ -221,23 +225,27 @@ def test_every_step_on_the_practice_game(seed: int) -> None:
 
 def test_nothing_to_name_stops_at_mapping_and_skips_the_rest() -> None:
     game = Still()
+    bring_to_play(game)  # T-751b: the test stands in for the user
     result = demonstrate(game, settings=SMALL)
     outcomes = [s.outcome for s in result.steps]
     assert outcomes == [StepOutcome.DONE, StepOutcome.NOT_DONE] + [StepOutcome.SKIPPED] * 5
-    assert "lives: not found" in result.steps[1].text()
-    assert "what gets out of a hit: not measured (no value is named" in result.steps[1].text()
-    # T-628a: it says play itself was not found, not that it pressed 0 buttons to reach it.
-    assert (
-        "play was not found: no button steers the game at any moment the lab reached from "
-        "power-on; mapped from frame 0 all the same"
-    ) in result.steps[1].text()
-    assert "to reach play" not in result.steps[1].text()
-    # T-630b: one button can't be held together with another, and the step says so (the
-    # fourth line since T-704 put the line on memory areas that show others third; was [2]).
-    assert result.steps[1].text().splitlines()[2].strip() == "no memory area shows another's bytes"
-    assert result.steps[1].text().splitlines()[3].strip() == (
-        "buttons held together: the pad has fewer than two buttons, so there is none"
-    )
+    # T-751b plan change 1 (A): mapping where no button steers anything is gone on purpose;
+    # step 2 is not done with the one line that says the lab can't steer the game where it was
+    # handed over. Was:
+    # assert "lives: not found" in result.steps[1].text()
+    # assert "what gets out of a hit: not measured (no value is named" in result.steps[1].text()
+    # assert (
+    #     "play was not found: no button steers the game at any moment the lab reached from "
+    #     "power-on; mapped from frame 0 all the same"
+    # ) in result.steps[1].text()
+    # assert "to reach play" not in result.steps[1].text()
+    # assert result.steps[1].text().splitlines()[2].strip() == (
+    #     "no memory area shows another's bytes"
+    # )
+    # assert result.steps[1].text().splitlines()[3].strip() == (
+    #     "buttons held together: the pad has fewer than two buttons, so there is none"
+    # )
+    assert result.steps[1].lines == (demonstration.no_sign_line(0),)
     assert all("step 2 wasn't done" in s.text() for s in result.steps[2:])
     assert result.run is None
     assert not result.complete
@@ -254,9 +262,9 @@ def test_a_missing_capability_stops_at_connecting() -> None:
 
 
 def test_saying_decisions_changes_nothing() -> None:
-    quiet = demonstrate(PracticeAdapter(7), settings=SMALL)
+    quiet = demonstrate(brought(PracticeAdapter(7)), settings=SMALL)
     decided: list[str] = []
-    told = demonstrate(PracticeAdapter(7), settings=SMALL, decide=decided.append)
+    told = demonstrate(brought(PracticeAdapter(7)), settings=SMALL, decide=decided.append)
     assert decided
     assert told.report() == quiet.report()
     assert told.notebook is not None
@@ -272,14 +280,16 @@ def test_look_is_told_only_once_there_is_a_notebook() -> None:
     looked: list[Notebook] = []
     demonstrate(Still(frozenset(Capability) - {Capability.SAVE_STATES}), look=looked.append)
     assert looked == []  # never connected properly: nothing to look at
-    result = demonstrate(Still(), settings=SMALL, look=looked.append)
+    result = demonstrate(brought(Still()), settings=SMALL, look=looked.append)
     assert result.notebook is not None
     assert looked == [result.notebook] * len(TITLES)
 
 
 def test_an_error_mid_way_is_reported_not_raised() -> None:
     class Broken(Still):
-        def _do_power_on(self) -> None:
+        # T-751b plan change 1 (B): the lab no longer powers on; the hand-over fails instead.
+        # Was: def _do_power_on(self) -> None:
+        def _do_take_over(self) -> None:
             raise InvalidValueError("the reset button is stuck")
 
     result = demonstrate(Broken(), settings=SMALL)
@@ -307,6 +317,7 @@ def test_stopped_part_way_it_leaves_no_cheat_on_and_no_button_held(held: bool) -
 
     game.connect()
     game.watch_frames(watch)
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(StopError):  # a stop is not a failed step: it reaches the caller
         demonstrate(game, say=said.append)
     assert stopped_at
@@ -333,6 +344,7 @@ def test_a_stop_in_any_step_leaves_no_cheat_on(monkeypatch: pytest.MonkeyPatch) 
         raise StopError
 
     monkeypatch.setattr(demonstration, "_cheats_off", careless)
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(StopError):
         demonstrate(game)
     assert game.frame_hooks == ()
@@ -375,6 +387,7 @@ def through_step_2(game: PracticeAdapter, **parts: object) -> tuple[list[str], N
         if len(said) == 2:
             raise EnoughError
 
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstrate(game, settings=SMALL, say=said.append, look=look, **parts)  # type: ignore[arg-type]
     return said, books[-1]
@@ -385,107 +398,29 @@ def test_a_first_run_records_how_play_starts_and_started_from_nothing() -> None:
     start = book.get(PLAY_START)
     assert start is not None
     assert start.confidence is Confidence.CONFIRMED
-    assert len(start.evidence) == 1  # the search itself
+    assert len(start.evidence) == 1  # the looks at the hand-over (T-751b; was: the search)
     way = PlayStart.from_finding(start)
     assert way is not None
-    assert way.found
+    # T-751b (step 10): how play starts is now the hand-over. Was:
+    # assert way.found
+    # assert said[1].splitlines()[1].strip() == (
+    #     f"started from power-on and pressed {len(way.presses)} button(s) to reach play "
+    #     f"(frame {way.reached.number})"
+    # )
+    assert way.handed_over
+    assert not way.found  # a hand-over has no way in to follow
     assert said[1].splitlines()[1].strip() == (
-        f"started from power-on and pressed {len(way.presses)} button(s) to reach play "
-        f"(frame {way.reached.number})"
+        f"started where the user handed the game over (frame {way.start.number})"
     )
     assert book.started_empty
 
 
-def test_a_run_given_what_was_kept_follows_the_kept_way_in_without_searching(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _, first = through_step_2(PracticeAdapter(13))
-    kept = first.get(PLAY_START)
-    assert kept is not None
-    way = PlayStart.from_finding(kept)
-    assert way is not None
-
-    def no_search(*_: object, **__: object) -> PlayStart:
-        raise AssertionError("the way into play was searched for again")
-
-    monkeypatch.setattr(demonstration, "reach_play", no_search)
-    result = demonstrate(PracticeAdapter(13), known=first)
-    assert result.complete, result.report()  # every step, as on a first run
-    assert result.steps[1].text().splitlines()[1].strip() == (
-        f"started from power-on and followed the way into play kept from before "
-        f"({len(way.presses)} button(s), frame {way.reached.number}): the same buttons steer "
-        "the game there"
-    )
-    book = result.notebook
-    assert book is not None
-    start = book.get(PLAY_START)
-    assert start is not None
-    assert start.evidence[:-1] == kept.evidence  # the search, from the session that made it
-    assert dict(start.evidence[-1].details) == {"retraced": True}  # and this session's check
-    assert PlayStart.from_finding(start) == way
-    # It did not start from nothing, and no run judged with this notebook may say it did.
-    assert not book.started_empty
-    assert result.run is not None
-    assert result.run.proven
-    assert first.get(PLAY_START) == kept  # what it was handed is left as it was
-
-
-def kept_that_doesnt_serve(what: str, first: Notebook) -> Notebook:
-    start = first.get(PLAY_START)
-    assert start is not None
-    way = PlayStart.from_finding(start)
-    assert way is not None
-    known = Notebook(GAME if what == "another game's" else first.game)
-    if what == "nothing about the start":
-        known.record(next(f for f in first if f.subject != PLAY_START))
-    elif what == "a damaged start":
-        broken = replace(start.evidence[0], details={"presses": [{"button": "Start"}]})
-        known.record(Finding(PLAY_START, start.claim, start.confidence, (broken,)))
-    elif what == "a way that no longer leads there":
-        known.record(replace(way, reached=Frame(way.reached.number + 1)).to_finding())
-    elif what == "a start that was not found":
-        known.record(replace(way, presses=()).to_finding())
-    elif what == "a start with no way recorded":
-        seen = Evidence(start.evidence[0].kind, "it started somehow", trials=1)
-        known.record(Finding(PLAY_START, start.claim, Confidence.MEDIUM, (seen,)))
-    else:
-        known.record(start)  # the right finding, in another game's notebook
-    return known
-
-
-@pytest.mark.parametrize(
-    "what",
-    [
-        "another game's",
-        "nothing about the start",
-        "a damaged start",
-        "a way that no longer leads there",
-        "a start that was not found",
-        "a start with no way recorded",
-    ],
-)
-def test_kept_knowledge_that_doesnt_serve_is_passed_over_and_the_search_is_made(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, what: str
-) -> None:
-    caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
-    _, first = through_step_2(PracticeAdapter(13))
-    known = kept_that_doesnt_serve(what, first)
-    searched: list[int] = []
-
-    def noted(adapter: EmulatorAdapter) -> PlayStart:
-        searched.append(adapter.current_frame().number)
-        return reach_play(adapter)
-
-    monkeypatch.setattr(demonstration, "reach_play", noted)
-    said, book = through_step_2(PracticeAdapter(13), known=known)
-    assert searched == [0]  # searched for, from power-on
-    assert "button(s) to reach play (frame " in said[1]
-    assert "kept from before" not in said[1]
-    start = book.get(PLAY_START)
-    assert start == first.get(PLAY_START)  # this run's own search, the same as the first's
-    assert book.started_empty  # nothing kept was used
-    told = "the way into play kept from before no longer leads there" in caplog.text
-    assert told == (what == "a way that no longer leads there")
+# T-751b (step 10): taken out as no longer applicable, by the user's decision of 10 December
+# (the lab starts where the user hands the game over; it never follows or searches a way into
+# play): test_a_run_given_what_was_kept_follows_the_kept_way_in_without_searching and
+# test_kept_knowledge_that_doesnt_serve_is_passed_over_and_the_search_is_made (with its helper
+# kept_that_doesnt_serve), which asserted "started from power-on and followed the way into
+# play kept from before ..." and "the way into play kept from before no longer leads there".
 
 
 def test_what_is_kept_must_be_a_notebook() -> None:
@@ -594,6 +529,7 @@ def test_step_2_imagines_at_most_a_quarter_of_the_frames_it_did(seed: int) -> No
     proven as before; the frames imagined in step 2 at most a quarter of main's."""
     game = Imagining(seed)
     at_each_step: list[int] = []
+    bring_to_play(game)  # T-751b: the test stands in for the user
     result = demonstrate(game, say=lambda _: at_each_step.append(game.imagined))
     assert result.complete, result.report()
     assert result.run is not None
@@ -755,7 +691,9 @@ FINDING_SETBACK = [  # T-748d5
 
 EVERY_NOW = [
     "step 1 of 7: connecting to the emulator",
-    "step 2 of 7: finding the way into play",
+    # T-751b: step 2 starts where the user hands the game over. Was:
+    # "step 2 of 7: finding the way into play",
+    "step 2 of 7: checking it can steer the game where it was handed over",
     "step 2 of 7: finding memory areas that show others",  # T-704
     "step 2 of 7: learning what each button does",
     # Updated on purpose by T-748d4: its text, said after the controls are learned and the stop
@@ -789,7 +727,7 @@ EVERY_NOW = [
 def test_every_now_text_of_a_whole_demonstration() -> None:
     """T1 (AC 1): the whole list, in order, on a demonstration where every step is done."""
     texts: list[str] = []
-    result = demonstrate(PracticeAdapter(13), settings=WHOLE, now=texts.append)
+    result = demonstrate(brought(PracticeAdapter(13)), settings=WHOLE, now=texts.append)
     assert result.complete, result.report()
     assert scores_hidden(texts) == scores_hidden(EVERY_NOW)
     assert all("\n" not in text for text in texts)  # each one line
@@ -811,7 +749,8 @@ class Connecting(PracticeAdapter):
 # proof its run already holds, so the next thing after it is step 7 being said).
 NAMED_WORK = {
     "step 1 of 7: connecting to the emulator": "work: connect",
-    "step 2 of 7: finding the way into play": "work: reach_play",
+    # T-751b, was: "step 2 of 7: finding the way into play": "work: reach_play",
+    "step 2 of 7: checking it can steer the game where it was handed over": "work: hand_over",
     "step 2 of 7: finding memory areas that show others": "work: find_views",  # T-704
     "step 2 of 7: learning what each button does": "work: learn_controls",
     # T-748d4: its text and the work it names
@@ -849,7 +788,7 @@ def test_each_text_is_said_just_before_its_work_and_before_its_step_is_said(
         return run
 
     for name in (
-        "reach_play",
+        "hand_over",  # T-751b, was: "reach_play"
         "find_views",  # T-704
         "learn_controls",
         "find_away_buttons",  # T-748d4
@@ -867,8 +806,13 @@ def test_each_text_is_said_just_before_its_work_and_before_its_step_is_said(
     ):
         monkeypatch.setattr(demonstration, name, marked(name, getattr(demonstration, name)))
     monkeypatch.setattr(CheatEngine, "all_off", marked("all_off", CheatEngine.all_off))
+    # T-751b: the test stands in for the user and brings the game into play, then lets go of
+    # the emulator, so that step 1's text is still said just before the lab connects.
+    game = brought(Connecting(13, heard))
+    game.disconnect()
+    heard.clear()
     result = demonstrate(
-        Connecting(13, heard),
+        game,
         settings=WHOLE,
         now=lambda text: heard.append(f"now: {text}"),
         say=lambda text: heard.append(f"say: {text[0]}"),
@@ -906,26 +850,25 @@ SMALL_EXPLORING = [*exploring(1, 60, [30, 60]), *exploring(2, 60, [30, 60])]
 def test_a_run_that_stops_early_says_only_the_work_it_started() -> None:
     """T3 (AC 2): the still game: step 2 is not done, and nothing after it is said."""
     texts: list[str] = []
-    result = demonstrate(Still(), settings=SMALL, now=texts.append)
+    result = demonstrate(brought(Still()), settings=SMALL, now=texts.append)
     assert [s.outcome for s in result.steps][:2] == [StepOutcome.DONE, StepOutcome.NOT_DONE]
+    # T-751b plan change 1 (A): the still game shows no sign of play where it is handed over,
+    # so step 2 stops at the hand-over's check: mapping a game the lab can't see it steers is
+    # gone on purpose. Was the full step 2 list:
+    # "step 2 of 7: finding the way into play",
+    # "step 2 of 7: finding memory areas that show others",  # T-704
+    # "step 2 of 7: learning what each button does",
+    # "step 2 of 7: finding the buttons that take control away",  # T-748d4
+    # "step 2 of 7: finding what goes down at a setback",  # T-748d5
+    # "step 2 of 7: finding what goes down at a setback: long play 1 of 1: 1,000 frames",
+    # *SMALL_EXPLORING,
+    # *naming(7),  # T-711; measured: the still game
+    # "step 2 of 7: testing limits with cheats",
+    # "step 2 of 7: measuring what running out costs",
+    # "step 2 of 7: measuring what gets out of a hit",
     assert texts == [
         "step 1 of 7: connecting to the emulator",
-        "step 2 of 7: finding the way into play",
-        "step 2 of 7: finding memory areas that show others",  # T-704
-        "step 2 of 7: learning what each button does",
-        # Updated on purpose by T-748d4: its text (the still game has no sign of play, so the
-        # test plays nothing and its line says "not tested"); there was none here.
-        "step 2 of 7: finding the buttons that take control away",
-        # Updated on purpose by T-748d5: its text and the first round's, said before the play is
-        # asked for (the still game has no sign of play, so the long play plays nothing and the
-        # line says "not looked for"); there was none here.
-        "step 2 of 7: finding what goes down at a setback",
-        "step 2 of 7: finding what goes down at a setback: long play 1 of 1: 1,000 frames",
-        *SMALL_EXPLORING,
-        *naming(7),  # T-711; measured: the still game
-        "step 2 of 7: testing limits with cheats",
-        "step 2 of 7: measuring what running out costs",
-        "step 2 of 7: measuring what gets out of a hit",
+        NOW_HAND_OVER,
     ]
 
 
@@ -933,7 +876,9 @@ def test_a_run_stopped_by_an_error_says_only_the_work_it_started() -> None:
     """T3 (AC 2): an error before the way into play is looked for: only connecting was said."""
 
     class Broken(Still):
-        def _do_power_on(self) -> None:
+        # T-751b plan change 1 (B): the lab no longer powers on; the hand-over fails instead.
+        # Was: def _do_power_on(self) -> None:
+        def _do_take_over(self) -> None:
             raise InvalidValueError("the reset button is stuck")
 
     texts: list[str] = []
@@ -947,9 +892,32 @@ def test_a_run_stopped_by_an_error_says_only_the_work_it_started() -> None:
 
 def test_one_button_gets_no_together_text() -> None:
     """T4 (AC 3): the one-button game says nothing about buttons held together."""
+    # T-751b plan change 1 (A): a one-button game can show no sign of play where it is handed
+    # over (a sign is a byte one held button raises and another lowers), so the demonstration
+    # stops at the hand-over's check before the buttons are learned. The part of step 2 that
+    # decides about buttons held together is asked directly, on the one-button game connected
+    # and handed over, as the demonstration asks it. Was:
+    # demonstrate(brought(Still()), settings=SMALL, now=texts.append)
+    # assert "step 2 of 7: learning what each button does" in texts
     texts: list[str] = []
-    demonstrate(Still(), settings=SMALL, now=texts.append)
-    assert "step 2 of 7: learning what each button does" in texts
+    game = Still()
+    game.connect()
+    game.take_over()
+    run = demonstration._Run(
+        game,
+        SMALL,
+        say=lambda _: None,
+        look=lambda _: None,
+        decide=lambda _: None,
+        now=texts.append,
+    )
+    run.notebook = Notebook(game.game_id())
+    line = demonstration._learn_together(run)
+    assert line == "buttons held together: the pad has fewer than two buttons, so there is none"
+    assert texts == []
+    assert len(run.notebook) == 0  # nothing learned, nothing recorded
+    # Through the whole demonstration: nothing about buttons held together either.
+    demonstrate(brought(Still()), settings=SMALL, now=texts.append)
     assert not [t for t in texts if "together" in t]
 
 
@@ -1044,7 +1012,9 @@ def test_t8_naming_says_each_stage_of_the_mapping_while_it_maps(
 
     monkeypatch.setattr(demonstration, "map_game", marked)
     result = demonstrate(
-        PracticeAdapter(13), settings=WHOLE, now=lambda text: heard.append(f"now: {text}")
+        brought(PracticeAdapter(13)),  # T-751b: the test stands in for the user
+        settings=WHOLE,
+        now=lambda text: heard.append(f"now: {text}"),
     )
     assert result.complete, result.report()
     begin, end = heard.index("work: map_game"), heard.index("done: map_game")
@@ -1060,8 +1030,10 @@ def test_t8_naming_says_each_stage_of_the_mapping_while_it_maps(
 def test_saying_what_it_is_doing_costs_nothing() -> None:
     """T10 (AC 8): the same requests and frames with and without ``now``."""
     quiet, told = Counted(13), Counted(13)
+    bring_to_play(quiet)  # T-751b: the test stands in for the user
     plain = demonstrate(quiet, settings=WHOLE)
     texts: list[str] = []
+    bring_to_play(told)  # T-751b: the test stands in for the user
     said = demonstrate(told, settings=WHOLE, now=texts.append)
     assert scores_hidden(texts) == scores_hidden(EVERY_NOW)
     assert said.complete
@@ -1142,6 +1114,7 @@ def test_t4_step_2_logs_where_the_buttons_changes_lie(
         if len(said) == 2:
             raise EnoughError
 
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstrate(game, settings=SMALL, say=said.append, look=look)
     assert said[1].startswith("2. ")
@@ -1335,6 +1308,59 @@ SETBACK_SMALL_LINE = (
 )
 SETBACK_WHOLE_LINE = SETBACK_SMALL_LINE.replace("1,000", "6,000")
 
+# T-751b (plan change 1, C): the lab starts where the user hands the game over. The test stands
+# in for the user (``bring_to_play``: power-on and main's search for the way into play, as main's
+# demonstration made them), then the lab checks for a sign of play there (``hand_over``) and
+# makes no search of its own. Measured on T-751b's branch against main (b13b814) in the same
+# Python 3.13 run, on the practice game (seeds 13 and 99 with SMALL, 13 with WHOLE) and the
+# scripted side-scroller (SMALL, frames only): what changes is step 2's first line, the play
+# start's claim before its sign (the sign itself is the same), four more save states before step
+# 5 (WHOLE: the run is replayed from "practice-X-21", was "practice-X-17"), and the frames and
+# requests of the hand-over's check below, the same in all four. Every outcome, every other line
+# and every other finding is main's: ``without_views`` reads the three changed things as main's
+# (``T751B_ON_MAIN``) and checks them, so main's digests stand.
+T751B_PLAYED = 400
+T751B_REQUESTS = {
+    "advance_frames": 400,
+    "current_frame": 782,
+    "game_id": 18,
+    "load_state": 24,
+    "read_memory": 420,
+    "release_state": 4,
+    "save_state": 4,
+    "screen": 36,
+    "set_buttons": 403,
+}
+T751B_STATES = 4
+T751B_WAY_LINE = "   started where the user handed the game over (frame 100)"
+T751B_CLAIM = "handed over by the user at frame 100"
+T751B_ON_MAIN = {  # the pad's buttons that steer -> main's step 2 line and play start claim
+    "Left, Right": (
+        "   started from power-on and pressed 2 button(s) to reach play (frame 100)",
+        "Start tapped, then Right held: afterwards 2 buttons steer the game (Left, Right), where "
+        "0 did before",
+    ),
+    "Jump, Left, Right": (
+        "   started from power-on and pressed 2 button(s) to reach play (frame 100)",
+        "Start tapped, then Right held: afterwards 3 buttons steer the game (Jump, Left, Right), "
+        "where 0 did before",
+    ),
+}
+
+
+def as_on_main(text: str, *, whole: bool) -> str:
+    """A step text as T8 compares it with main's: with SMALL the save states' ids only; with
+    WHOLE read as before T-736 Part F and T-751b too."""
+    return before_part_f(before_t751b_states(text)) if whole else same_ids(text)
+
+
+def before_t751b_states(text: str) -> str:
+    """T-751b: a step text with its save states' numbers read as on main (four fewer)."""
+    return re.sub(
+        r"practice-X-(\d+)", lambda m: f"practice-X-{int(m[1]) - T751B_STATES}", same_ids(text)
+    )
+
+
 # Updated on purpose by T-734: step 3 changes what it plays and asks for, and nothing else does.
 # Measured on its branch and on main (b4a472e) in the same Python 3.13 run, step by step (the
 # frames and requests between one step's first ``now`` text and the next's): steps 1 and 2 are
@@ -1374,7 +1400,9 @@ def before_t724(finding: Finding) -> str:
     return PLAY_SIGN.sub("", finding.claim)
 
 
-def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
+def without_views(
+    demo: Demonstration, steering: str = "Left, Right"
+) -> tuple[list[str], list[str]]:
     """The step texts without T-704's line in step 2, and the findings (subject, a tab, claim)
     without T-704's finding: what the demonstration said and recorded before T-704.
 
@@ -1405,10 +1433,17 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
 
     Updated on purpose by T-748d5 in the same way: step 2's line on what goes down at a setback
     (after the buttons that take control away) and its finding are left out too; ``t748d5_line``
-    gives the line. The lines kept were ``lines[:2] + lines[3:4] + lines[6:]``."""
+    gives the line. The lines kept were ``lines[:2] + lines[3:4] + lines[6:]``.
+
+    Updated on purpose by T-751b (plan change 1, C): step 2's first line and the play start's
+    claim (before its sign) are checked to be the hand-over's and read as main's for the game
+    whose steering buttons are ``steering`` (``T751B_ON_MAIN``)."""
     assert demo.notebook is not None
+    main_line, main_claim = T751B_ON_MAIN[steering]
     texts = [s.text() for s in demo.steps]
     lines = texts[1].split("\n")
+    assert lines[1] == T751B_WAY_LINE  # T-751b
+    lines[1] = main_line
     assert lines[2] == NO_VIEWS_LINE  # after the way-in line
     assert lines[4] == NO_STOPS_LINE  # after the buttons held together
     assert lines[5] == AWAY_LINE  # T-748d4: after the stop buttons
@@ -1431,8 +1466,11 @@ def without_views(demo: Demonstration) -> tuple[list[str], list[str]]:
         PRACTICE_WITH_CHEATS,
         SPENT,
     )
+    start = demo.notebook.get(PLAY_START)  # T-751b: the hand-over's claim, read as main's
+    assert start is not None
+    assert before_t724(start) == T751B_CLAIM
     findings = [
-        f"{f.subject}\t{before_t724(f)}"
+        f"{f.subject}\t{main_claim if f.subject == PLAY_START else before_t724(f)}"
         for f in demo.notebook
         if f.subject not in left_out and not f.subject.startswith(LIVES_TEST)  # T-736
     ]
@@ -1733,6 +1771,7 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
     too, and the frames and requests add STOPS_PLAYED and STOPS_REQUESTS (ADDED_...).
     """
     game = Counted(13)
+    bring_to_play(game)  # T-751b: the test stands in for the user
     demo = demonstrate(game, settings=SMALL)
     assert demo.notebook is not None
     texts, findings = without_views(demo)
@@ -1755,19 +1794,23 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
         + T741_SMALL_PLAYED
         + T748B2_SMALL_PLAYED  # T-748b2: + T748B2_SMALL_PLAYED
         + SETBACK_SMALL_PLAYED  # T-748d5: + SETBACK_SMALL_PLAYED
+        + T751B_PLAYED  # T-751b: + T751B_PLAYED
     )
-    assert dict(game.requests) == with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
-        with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
-            with_t741(  # T-741: was with_t736(...) alone
-                with_t741(  # T-743: + T743_SMALL_REQUESTS
-                    with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                    T741_SMALL_REQUESTS,
+    assert dict(game.requests) == with_t741(  # T-751b: + T751B_REQUESTS
+        with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
+            with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+                with_t741(  # T-741: was with_t736(...) alone
+                    with_t741(  # T-743: + T743_SMALL_REQUESTS
+                        with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                        T741_SMALL_REQUESTS,
+                    ),
+                    T743_SMALL_REQUESTS,
                 ),
-                T743_SMALL_REQUESTS,
+                T748B2_SMALL_REQUESTS,
             ),
-            T748B2_SMALL_REQUESTS,
+            SETBACK_SMALL_REQUESTS,
         ),
-        SETBACK_SMALL_REQUESTS,
+        T751B_REQUESTS,
     )
 
 
@@ -1895,6 +1938,14 @@ def before_part_f(text: str) -> str:
     return re.sub(r"practice-X-(\d+)", lambda m: f"practice-X-{int(m[1]) - 1}", same_ids(text))
 
 
+# T-751b: each game's steering buttons, for main's play start claim (``T751B_ON_MAIN``)
+T751B_STEERING = {
+    "practice game, seed 99": "Left, Right",
+    "practice game, seed 13, every step": "Left, Right",
+    "scripted side-scroller": "Jump, Left, Right",
+}
+
+
 @pytest.mark.parametrize("which", list(MAIN_ON))
 def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> None:
     """T8 (AC 8): apart from the new ``now`` text, step line and finding, as measured on main."""
@@ -1910,11 +1961,12 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     frames: list[int] = []
     game.watch_frames(lambda _frame, count: frames.append(count))
     texts: list[str] = []
-    demo = demonstrate(game, settings=settings, now=texts.append)
+    # T-751b: the test stands in for the user (``brought``)
+    demo = demonstrate(brought(game), settings=settings, now=texts.append)
     assert game.left_out == ()
     assert [r.name for r in game.capabilities.regions] == ["RAM"]
     assert texts[1:3] == [
-        "step 2 of 7: finding the way into play",
+        NOW_HAND_OVER,  # T-751b, was: "step 2 of 7: finding the way into play"
         "step 2 of 7: finding memory areas that show others",
     ]
     assert demo.notebook is not None
@@ -1922,7 +1974,7 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     assert views is not None
     assert views.claim == "no memory area shows another's bytes"
     assert views.confidence is Confidence.CONFIRMED
-    said, findings = without_views(demo)
+    said, findings = without_views(demo, T751B_STEERING[which])  # T-751b: and its buttons
     assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
     # T-734, T-736 and T-743: what each adds, said and recorded (T-743 added the third; T-748d5
     # the fourth, its line)
@@ -1932,8 +1984,11 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
         T743_ADDED[which],
         SETBACK_SMALL_LINE if settings is SMALL else SETBACK_WHOLE_LINE,
     )
+
     # T-736 Part F: with WHOLE, the save state's counter read as before it (``before_part_f``)
-    assert digest([(same_ids if settings is SMALL else before_part_f)(t) for t in said]) == steps
+    # T-751b: and as on main (``before_t751b_states``); was
+    # assert digest([(same_ids if settings is SMALL else before_part_f)(t) for t in said]) == steps
+    assert digest([as_on_main(t, whole=settings is WHOLE) for t in said]) == steps
     assert len(findings) == count
     assert digest(findings) == findings_digest
     if settings is SMALL:
@@ -1947,25 +2002,34 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
                 + T741_SMALL_PLAYED
                 + T748B2_SMALL_PLAYED  # T-748b2: + T748B2_SMALL_PLAYED
                 + SETBACK_SMALL_PLAYED  # T-748d5: + SETBACK_SMALL_PLAYED
+                + T751B_PLAYED  # T-751b: + T751B_PLAYED
             )
-            assert dict(game.requests) == with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
-                with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
-                    with_t741(  # T-741: was with_t736(...) alone
-                        with_t741(  # T-743: + T743_SMALL_REQUESTS
-                            with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                            T741_SMALL_REQUESTS,
+            assert dict(game.requests) == with_t741(  # T-751b: + T751B_REQUESTS
+                with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
+                    with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+                        with_t741(  # T-741: was with_t736(...) alone
+                            with_t741(  # T-743: + T743_SMALL_REQUESTS
+                                with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                                T741_SMALL_REQUESTS,
+                            ),
+                            T743_SMALL_REQUESTS,
                         ),
-                        T743_SMALL_REQUESTS,
+                        T748B2_SMALL_REQUESTS,
                     ),
-                    T748B2_SMALL_REQUESTS,
+                    SETBACK_SMALL_REQUESTS,
                 ),
-                SETBACK_SMALL_REQUESTS,
+                T751B_REQUESTS,
             )
         else:  # the side-scroller: step 3 skipped, as on main
             # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED; T-741: + its own
-            # T-748d5: + SETBACK_SMALL_PLAYED
+            # T-748d5: + SETBACK_SMALL_PLAYED; T-751b: + T751B_PLAYED
             assert sum(frames) == (
-                played + ADDED_PLAYED + PART_F_PLAYED + T741_SCROLLER_PLAYED + SETBACK_SMALL_PLAYED
+                played
+                + ADDED_PLAYED
+                + PART_F_PLAYED
+                + T741_SCROLLER_PLAYED
+                + SETBACK_SMALL_PLAYED
+                + T751B_PLAYED
             )
         return
     assert demo.complete
@@ -1975,6 +2039,7 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     # T-741: + T741_WHOLE_PLAYED and T741_WHOLE_REQUESTS
     # T-748b2: + T748B2_WHOLE_PLAYED and T748B2_WHOLE_REQUESTS
     # T-748d5: + SETBACK_WHOLE_PLAYED and SETBACK_WHOLE_REQUESTS
+    # T-751b: + T751B_PLAYED and T751B_REQUESTS
     assert sum(frames) == (
         played
         + ADDED_PLAYED
@@ -1982,19 +2047,25 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
         + T741_WHOLE_PLAYED
         + T748B2_WHOLE_PLAYED
         + SETBACK_WHOLE_PLAYED
+        + T751B_PLAYED
     )
     assert dict(game.requests) == with_t741(
         with_t741(
-            with_t741(  # T-743: + T743_WHOLE_REQUESTS
-                with_t741(
-                    dict(Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)),
-                    T741_WHOLE_REQUESTS,
+            with_t741(
+                with_t741(  # T-743: + T743_WHOLE_REQUESTS
+                    with_t741(
+                        dict(
+                            Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)
+                        ),
+                        T741_WHOLE_REQUESTS,
+                    ),
+                    T743_WHOLE_REQUESTS,
                 ),
-                T743_WHOLE_REQUESTS,
+                T748B2_WHOLE_REQUESTS,
             ),
-            T748B2_WHOLE_REQUESTS,
+            SETBACK_WHOLE_REQUESTS,
         ),
-        SETBACK_WHOLE_REQUESTS,
+        T751B_REQUESTS,
     )
     # without T-704's work, in this same run: the frames and requests it adds and nothing else
     plain = Counted(13)
@@ -2003,7 +2074,7 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     plain.watch_frames(lambda _frame, count: plain_frames.append(count))
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(demonstration, "_leave_out_views", lambda _state: NO_VIEWS_LINE.strip())
-        before = demonstrate(plain, settings=WHOLE)
+        before = demonstrate(brought(plain), settings=WHOLE)  # T-751b: brought by the test
     assert [same_ids(s.text()) for s in before.steps] == [same_ids(s.text()) for s in demo.steps]
     assert sum(frames) == sum(plain_frames) + VIEWS_PLAYED
     assert dict(game.requests) == dict(plain.requests + Counter(VIEWS_REQUESTS))
@@ -2140,7 +2211,7 @@ def moved_finding(finding: Finding) -> Finding:
 @functools.cache
 def learned() -> Notebook:
     """What the lab learns of the practice game (seed 13) in a whole demonstration."""
-    demo = demonstrate(PracticeAdapter(13), settings=WHOLE)
+    demo = demonstrate(brought(PracticeAdapter(13)), settings=WHOLE)
     assert demo.complete
     assert demo.notebook is not None
     return demo.notebook
@@ -2202,21 +2273,28 @@ def test_t9_with_a_kept_notebook_about_bus_the_lab_starts_maps_and_plays(
         leave(adapter, names)
 
     monkeypatch.setattr(Bus, "leave_out", leaving)
+    bring_to_play(game)  # T-751b: the test stands in for the user
     demo = demonstrate(game, settings=WHOLE, known=kept("everything"))
     assert demo.complete, demo.report()
     assert game.left_out == ("Bus",)
     assert demo.steps[1].lines[1] == BUS_CLAIM
-    assert "followed the way into play kept from before" in demo.steps[1].lines[0]
+    # T-751b: the kept notebook's way into play is not followed: the lab starts where the user
+    # handed the game over. Was:
+    # assert "followed the way into play kept from before" in demo.steps[1].lines[0]
+    assert demo.steps[1].lines[0].startswith("started where the user handed the game over (")
     (before,) = when_left
     assert game.asked["Bus"] == before  # nothing in Bus asked for once it was left out
 
 
-def left_out_bus(game: Bus) -> StateHandle:
+def left_out_bus(game: Bus, ways: list[PlayStart] | None = None) -> StateHandle:
     """As the lab does: from power-on to play, that moment kept as the clean start, then Bus
-    found to be a view and left out. The start is given back."""
+    found to be a view and left out. The start is given back; the way into play found is
+    added to ``ways`` when it is given (T-751b plan change 1, D)."""
     game.connect()
     game.power_on()
-    reach_play(game)
+    way = reach_play(game)
+    if ways is not None:
+        ways.append(way)
     start = game.save_state()
     views = find_views(game)
     assert [v.region for v in views] == ["Bus"]
@@ -2285,8 +2363,14 @@ def test_t9_a_cheat_made_from_kept_findings_in_a_left_out_area_is_refused() -> N
 def test_t9_a_kept_setting_in_a_left_out_area_is_not_read() -> None:
     """T9 (AC 9): a game setup rule whose setting is in Bus: said, not read, no error."""
     game = Bus(13)
-    start = left_out_bus(game)
+    ways: list[PlayStart] = []
+    start = left_out_bus(game, ways)
     book = kept("everything")
+    # T-751b plan change 1 (D): the demonstration no longer records the way into play, so
+    # the kept notebook is given a searched way's finding, as set_up needs to reach the start
+    # (set_up is unchanged).
+    (way,) = ways
+    book.record(way.to_finding())
     subject = f"{SETTING}Bus 0x0010"
     details = {
         "kind": "setting",
@@ -2361,6 +2445,7 @@ def step_2_with(region: str) -> tuple[str, list[WriteRecord]]:
         if len(said) == 2:
             raise EnoughError
 
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstrate(game, say=said.append, look=look)
     return said[1], list(game.write_log.records)
@@ -2394,7 +2479,7 @@ def test_t7_t719_the_now_texts_say_check_and_value_k_of_n() -> None:
     """T7 (AC 7): testing limits says "check K of N: <subject>" and running out says "value K
     of N: <subject>", each after its stage's own text, K counting 1 to N without a gap."""
     texts: list[str] = []
-    result = demonstrate(Counted(99), settings=SMALL, now=texts.append)
+    result = demonstrate(brought(Counted(99)), settings=SMALL, now=texts.append)
     assert result.steps[1].outcome is StepOutcome.DONE
     for head, word in (
         ("step 2 of 7: testing limits with cheats", "check"),
@@ -2444,15 +2529,16 @@ def test_t8_t719_everything_recorded_is_as_with_mains_running_out_in_the_same_ru
             "find_running_out_costs",
             functools.partial(real, frames=10**9, most=10**9, seconds=1e9),
         )
-        before = demonstrate(Counted(13), settings=WHOLE)
-    after = demonstrate(Counted(13), settings=WHOLE)
+        before = demonstrate(brought(Counted(13)), settings=WHOLE)
+    after = demonstrate(brought(Counted(13)), settings=WHOLE)
     assert before.complete
     assert after.complete
     said_before, findings_before = without_views(before)
     said_after, findings_after = without_views(after)
     assert t724_sign(before) == t724_sign(after) == RIGHT_UP_LEFT_DOWN  # T-724
     assert (
-        digest([before_part_f(t) for t in said_before])  # T-736 Part F: was same_ids
+        # T-736 Part F: was same_ids; T-751b: was before_part_f(t)
+        digest([before_part_f(before_t751b_states(t)) for t in said_before])
         == MAIN_ON["practice game, seed 13, every step"][0]
     )
     assert len(findings_before) == 139
@@ -2635,6 +2721,7 @@ def t731_after_step_2(game: LongLevel) -> tuple[list[str], Notebook, list[list[F
             raise EnoughError
 
     game.connect()
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstrate(game, settings=T731_SETTINGS, say=said.append, look=look)
     return said, books[-1], seen
@@ -2739,6 +2826,7 @@ def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes
     from the value it found (marked with cheats), and step 4 is reached."""
     game = LongLevel()
     game.connect()
+    bring_to_play(game)  # T-751b: the test stands in for the user
     demo = demonstrate(game, settings=T731_SETTINGS)
     assert demo.notebook is not None
     t2 = demo.steps[1].text().splitlines()
@@ -2820,6 +2908,7 @@ def test_t731_ac3_where_no_level_ever_ends_it_plays_and_says_so() -> None:
     game = LongLevel(ends=False)
     game.connect()
     steps: list[list[Finding]] = []
+    bring_to_play(game)  # T-751b: the test stands in for the user
     demo = demonstrate(game, settings=T731_SETTINGS, look=lambda b: steps.append(list(b)))
     assert {f.subject: f for f in steps[1]} == after_2  # step 2 as when stopped there
     assert scores_hidden([demo.steps[2].text()]) == scores_hidden([T731_NO_END])

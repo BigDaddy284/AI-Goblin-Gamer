@@ -39,6 +39,7 @@ game = tests.Counted(13)
 game.connect()
 frames = []
 game.watch_frames(lambda _frame, count: frames.append(count))
+tests.bring_to_play(game)  # T-751b: the test stands in for the user
 demo = tests.demonstrate(game, settings=tests.WHOLE)
 findings = [f"{f.subject}\\t{f.claim}" for f in demo.notebook]
 print(json.dumps({

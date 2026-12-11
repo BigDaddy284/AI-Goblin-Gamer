@@ -22,8 +22,6 @@ from ai_goblin_gamer.core import (
     MemoryRegion,
 )
 from ai_goblin_gamer.observation.memory_changes import ByteChange
-from ai_goblin_gamer.player import demonstration
-from ai_goblin_gamer.player.demonstration import demonstrate
 from ai_goblin_gamer.understanding import (
     Confidence,
     ControlEffect,
@@ -31,7 +29,6 @@ from ai_goblin_gamer.understanding import (
     EvidenceKind,
     Finding,
     Judgement,
-    Notebook,
     Press,
     Verdict,
     learn_controls,
@@ -1428,47 +1425,7 @@ def test_t7_t724_bad_extra_and_long_settle_refused(bad: dict[str, object]) -> No
     assert (adapter.frame, adapter.states) == (0, {})
 
 
-class StepTwoSaidError(Exception):
-    """The test has seen what it came for: step 2 was said."""
-
-
-def test_t5_t724_the_demonstration_searches_again_past_a_kept_menu_way(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    # The user's second game's case: the notebook kept a way (found before T-724) that ends
-    # on the title screen. It is not followed; the search is made, and it reaches play.
-    caplog.set_level("INFO", logger="ai_goblin_gamer")
-    adapter = title()
-    menu = PlayStart(
-        Frame(0), ("Right",), (StartPress(SELECT, Press.TAP, ("Right",)),), Frame(50), 20, 30
-    )
-    known = Notebook(adapter.game_id())
-    known.record(kept_finding(menu, before_t724=True))
-    searched: list[int] = []
-
-    def noted(adapter: EmulatorAdapter) -> PlayStart:
-        searched.append(adapter.current_frame().number)
-        return reach_play(adapter)
-
-    monkeypatch.setattr(demonstration, "reach_play", noted)
-    said: list[str] = []
-    books: list[Notebook] = []
-
-    def look(book: Notebook) -> None:
-        books.append(book)
-        if len(said) == 2:
-            raise StepTwoSaidError
-
-    with pytest.raises(StepTwoSaidError):
-        demonstrate(adapter, known=known, say=said.append, look=look)
-    assert searched == [0]  # searched for, from power-on
-    assert (
-        "Reaching play: the way into play kept from before no longer leads there; searching again"
-    ) in caplog.text
-    assert "kept from before" not in said[1]
-    assert "pressed 1 button(s) to reach play (frame 320)" in said[1]
-    start = books[-1].get(PLAY_START)
-    assert start is not None
-    assert start.claim == TITLE_CLAIM
-    assert start.confidence is Confidence.CONFIRMED
-    assert books[-1].started_empty  # nothing kept was used
+# T-751b: test_t5_t724_the_demonstration_searches_again_past_a_kept_menu_way is taken out.
+# The demonstration no longer follows or searches a way into play: it starts where the user
+# hands the game over (DESIGN.md, the hand-over, 10 December 2026), so a kept way is never
+# read by it. reach_play itself, and kept_finding's checks, are still tested above.

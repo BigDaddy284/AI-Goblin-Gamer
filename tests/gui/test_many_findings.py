@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from hand_over import bring_to_play
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from qt_wait import wait_until
@@ -107,6 +108,7 @@ def test_t1_the_window_keeps_responding_through_20000_findings(
     fired = [began]  # from the start: the first firing's wait counts too
     timer.timeout.connect(lambda: fired.append(time.monotonic()))
     timer.start()
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     try:
         # While the job runs and its findings are taken in: until the window has every one (the

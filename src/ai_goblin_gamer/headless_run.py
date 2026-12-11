@@ -9,8 +9,11 @@ stable-retro when it is installed and cynes otherwise, and the log's first line 
 used. It runs the same seven steps the window runs (``player.demonstration.demonstrate``), keeps
 what is learned in FOLDER as the app keeps it (the game's notebook file, its network, its
 cheats and counted runs; what was kept before is picked up), logs as the app does (to FILE, or
-to the console) and prints each step's outcome. The exit code is 0 when the run finished
-without an error, whatever the steps' outcomes; otherwise it is not 0 and one line says why.
+to the console) and prints each step's outcome. Before the lab starts, the runner stands in for
+the user (T-751b): it powers the game on and searches its way into play with the old way-in
+search (``reach_play``), and the lab takes over from the moment it reaches. The exit code is 0
+when the run finished without an error, whatever the steps' outcomes; otherwise it is not 0 and
+one line says why.
 
 For the threads that build and check the lab: the Windows app doesn't carry it. It sits beside
 ``cli.py``, outside the lab's layers; no lab module imports either test emulator's adapter.
@@ -41,7 +44,7 @@ from ai_goblin_gamer.player.demonstration import (
 )
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.console import batch_lines, cut
-from ai_goblin_gamer.understanding import FIND_ROUNDS, Finding, Notebook
+from ai_goblin_gamer.understanding import FIND_ROUNDS, Finding, Notebook, reach_play
 
 PROG = "ai_goblin_gamer.headless_run"
 LOG = logging.getLogger("ai_goblin_gamer.headless_run")
@@ -287,6 +290,27 @@ def _keep(store: GameStore, result: Demonstration, known: Notebook | None) -> No
             save_counted_run(store, counted)
 
 
+def stand_in_line(presses: int, frame: int) -> str:
+    """The one line saying how the runner stood in for the user (T-751b)."""
+    return (
+        "The runner stands in for the user: it powered the game on and searched its way into "
+        f"play ({presses} press(es), frame {frame}); the lab takes over from there"
+    )
+
+
+def _stand_in(adapter: EmulatorAdapter) -> None:
+    """The runner stands in for the user (T-751b): it powers the game on and searches its way
+    into play, so the lab takes over from there; ``_StoppedError`` on an error."""
+    try:
+        adapter.power_on()
+        way = reach_play(adapter)
+    except GoblinError as exc:
+        raise _StoppedError(f"the runner couldn't bring the game to play: {exc}") from exc
+    line = stand_in_line(len(way.presses), way.reached.number)
+    LOG.info("%s", line)
+    print(line, flush=True)
+
+
 def _demonstrate(
     adapter: EmulatorAdapter, store: GameStore, settings: DemoSettings
 ) -> Demonstration:
@@ -308,6 +332,7 @@ def _demonstrate(
         print(text, flush=True)
 
     watch.keep = keep
+    _stand_in(adapter)
     LOG.info("The lab starts")
     adapter.watch_frames(watch.frames)
     try:

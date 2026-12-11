@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 from by_hand import ByHand, Clock
+from hand_over import bring_to_play
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
@@ -53,6 +54,7 @@ def bottom_drawn(view: LabView) -> bool:
 def test_cards_go_in_the_banner_and_the_list(lab: tuple[LabView, ByHand, Clock]) -> None:
     view, worker, _clock = lab
     assert view.card_banner.isHidden()
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     job = worker.job
     assert job is not None
@@ -72,6 +74,7 @@ def test_the_newest_card_is_drawn_on_the_screen_for_a_few_seconds(
     lab: tuple[LabView, ByHand, Clock],
 ) -> None:
     view, worker, clock = lab
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     job = worker.job
     assert job is not None
@@ -98,6 +101,7 @@ def test_the_newest_card_is_drawn_on_the_screen_for_a_few_seconds(
 
 def test_a_new_start_clears_the_cards(lab: tuple[LabView, ByHand, Clock]) -> None:
     view, worker, _clock = lab
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     job = worker.job
     assert job is not None
@@ -105,6 +109,7 @@ def test_a_new_start_clears_the_cards(lab: tuple[LabView, ByHand, Clock]) -> Non
     job.finished.emit(None)
     worker.end()
     assert listed(view) == [FOUND.title]  # kept to read once the run is over
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert listed(view) == []
     assert view.card is None

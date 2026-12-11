@@ -22,6 +22,8 @@ import functools
 import re
 from collections.abc import Iterable
 
+from hand_over import bring_to_play
+
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.cheats import CheatStatus
 from ai_goblin_gamer.core import (
@@ -200,6 +202,7 @@ class Watched(Mirrored):
 def run(*, bus: bool) -> tuple[Watched, Demonstration]:
     game = Watched(bus=bus)
     game.connect()
+    bring_to_play(game)  # T-751b: the test stands in for the user
     return game, demonstrate(game, settings=SETTINGS)
 
 

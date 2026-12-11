@@ -16,6 +16,13 @@ memory areas it watches there, gets itself back into play when control stays awa
   state of the game at the last check in control before it and one from ``KEPT_BACK`` checks in
   control earlier, for the proof that is to come (T-748d3).
 
+From the user's starting point (T-751b, the hand-over: ``start`` given), the play never presses
+its way back: when control has stayed away ``LONG_LOST`` checks it waits (``BACK_CHECK`` frames
+of nothing at a time, up to ``BACK_PATIENCE``); when control does not come back the go has
+ended: the memory is read once more (a check not in control, before anything else is done), the
+open stretch is closed there as one that ended a go (``ended``), and the game is put back at the
+starting point, where the play goes on.
+
 Every ``MOVE_FRAMES`` play frames the next move is drawn from the caller's moves with one
 ``random.Random(seed)`` for the whole play, and held until the next move or check; but while
 the last check was away no button is held until the next check in control (a check by the way
@@ -70,6 +77,8 @@ from ai_goblin_gamer.core import Button, GoblinError, InvalidValueError
 from ai_goblin_gamer.understanding.findings import Confidence, Evidence, EvidenceKind, Finding
 from ai_goblin_gamer.understanding.notebook import Notebook
 from ai_goblin_gamer.understanding.playing import (
+    BACK_CHECK,
+    BACK_PATIENCE,
     WayBack,
     _ways,
     alive_least_of,
@@ -114,7 +123,9 @@ class Stretch:
     indexes in the record's checks of those two; ``pressed``, the way back had to press;
     ``waited``, the frames the way back waited (0 when it wasn't asked); ``state``, the game at
     ``before``; ``earlier``, the game at the check in control ``KEPT_BACK`` checks in control
-    before that one, or the earliest still kept."""
+    before that one, or the earliest still kept; ``ended``, the go ended there (T-751b): control
+    stayed away and waiting did not bring it back, ``after`` is a check not in control read
+    before the game was put back at the play's start, and nothing was pressed."""
 
     before: int
     after: int
@@ -122,6 +133,7 @@ class Stretch:
     waited: int
     state: StateHandle
     earlier: StateHandle
+    ended: bool = False
 
 
 @dataclass(frozen=True)
@@ -129,7 +141,9 @@ class PlayRecord:
     """What a long play saw: its checks and stretches, the play frames played, the least alive
     it asked of control, whether it stopped because nothing got back into play, and the ways
     back it kept at the end, the one used last first (T-748d4c). It holds its stretches' save
-    states until ``release``."""
+    states until ``release``. A play from a starting point (T-751b) marks the stretches that
+    ended a go (``Stretch.ended``) and never holds the starting point itself; its ``not_back``
+    says the game was not in control even at the starting point."""
 
     checks: tuple[Check, ...]
     stretches: tuple[Stretch, ...]
@@ -222,6 +236,7 @@ def long_play(
     seed: int = 0,
     ways: Sequence[PlayStart] = (),
     progress: Callable[[int, int], object] | None = None,
+    start: StateHandle | None = None,
 ) -> PlayRecord | None:
     """Play on from the moment the game is at with moves chosen at random, and record it
     (T-748d1).
@@ -251,6 +266,21 @@ def long_play(
     unchanged (T-748d3). ``progress``, when given, is told the play frames so far and the
     stretches closed so far each time the record's checks reach a multiple of ``LONG_TOLD``
     (not at the first check), and once at the end; it changes nothing of the play (T-748d5).
+
+    ``start`` (T-751b), the user's starting point: ``ways`` must then be empty, and ``start`` a
+    ``StateHandle`` (else ``InvalidValueError``, nothing played). At ``LONG_LOST`` checks away
+    in a row, in place of ``back_into_play``: ``BACK_CHECK`` frames of nothing at a time, with
+    ``control`` after each, while fewer than ``BACK_PATIENCE`` have been played; nothing is
+    pressed. Control back: a second check at the same play frame (in control) and the stretch
+    closed as for any other (``pressed`` False, ``waited`` the frames waited). Not back: the go
+    has ended: a check at the same play frame, not in control, its memory read before anything
+    else is done; the open stretch closed with it as ``after`` (``ended`` True, ``pressed``
+    False, ``waited`` the frames waited); every kept state no stretch holds let go and the kept
+    list emptied; ``start`` loaded, ``control`` asked and a further check taken at the same play
+    frame: in control, its state kept as for any check in control and the play goes on with no
+    stretch open; not in control, ``not_back`` and the play stops. ``start`` itself is never
+    let go by the play.
+
     A stretch still open at the end is
     dropped. Every state the record does not hold is let go; no button is left held; nothing
     is written. On an error every state taken is let go, no button held, and the error raised.
@@ -261,11 +291,16 @@ def long_play(
     kept = _ways(ways)
     if progress is not None and not callable(progress):
         raise InvalidValueError(f"progress must be a function or None, got {progress!r}")
-    start = control(adapter, opposed)
-    if start is None:
+    if start is not None:
+        if not isinstance(start, StateHandle):
+            raise InvalidValueError(f"start must be a save state or None, got {start!r}")
+        if kept:
+            raise InvalidValueError("a play from a starting point takes no ways back")
+    first = control(adapter, opposed)
+    if first is None:
         return None
-    least = alive_least_of(start)
-    play = _Play(adapter, opposed, least, kept, progress)
+    least = alive_least_of(first)
+    play = _Play(adapter, opposed, least, kept, progress, start)
     try:
         record = play.run(chosen, frames, seed)
     except BaseException:
@@ -276,12 +311,13 @@ def long_play(
         raise
     LOG.info(
         "The long play: %d frames, %d checks (%d in control), %d stretches, "
-        "the game wanted a press at %d",
+        "the game wanted a press at %d, %d ended a go",
         record.frames,
         len(record.checks),
         sum(1 for c in record.checks if c.held),
         len(record.stretches),
         sum(1 for s in record.stretches if s.pressed),
+        sum(1 for s in record.stretches if s.ended),
     )
     return record
 
@@ -290,7 +326,8 @@ class _Play:
     """One long play under way: its checks and stretches so far, the states of the last
     ``KEPT_BACK + 1`` checks in control, the stretch open (its ``before``, state and earlier
     state), the last check in control, the checks away in a row and the ways back kept, the one
-    used last first."""
+    used last first; ``start``, the starting point a go's end puts the game back at (T-751b),
+    never let go here."""
 
     def __init__(
         self,
@@ -299,8 +336,10 @@ class _Play:
         least: int,
         ways: tuple[PlayStart, ...] = (),
         progress: Callable[[int, int], object] | None = None,
+        start: StateHandle | None = None,
     ) -> None:
         self.adapter, self.opposed, self.least = adapter, opposed, least
+        self.start = start
         self.progress = progress
         self.told = 0  # the multiples of LONG_TOLD the checks have reached and been told
         self.ways: list[PlayStart] = list(ways)
@@ -366,6 +405,8 @@ class _Play:
         self.away += 1
         if self.away < LONG_LOST:
             return True
+        if self.start is not None:
+            return self._wait_or_restart(k)
         way = back_into_play(adapter, self.opposed, alive_least=self.least, ways=self.ways)
         back = way is not None and way.back
         self.checks.append(Check(k, back, self._memory()))
@@ -373,6 +414,42 @@ class _Play:
             return False
         self._keep(way)
         self._in_control(way.way is not None and bool(way.way.presses), way.waited)
+        return True
+
+    def _wait_or_restart(self, k: int) -> bool:
+        """From a starting point (T-751b): wait for control with nothing pressed; when it does
+        not come back the go has ended: read it, close the stretch as ended, put the game back
+        at the start. False when the play must stop (not in control even there)."""
+        adapter, start = self.adapter, self.start
+        assert start is not None
+        waited = 0
+        while waited < BACK_PATIENCE:
+            adapter.set_buttons(())
+            adapter.advance_frames(BACK_CHECK)
+            waited += BACK_CHECK
+            now = control(adapter, self.opposed, alive_least=self.least)
+            if now is not None and now.held:
+                self.checks.append(Check(k, True, self._memory()))
+                self._in_control(False, waited)
+                return True
+        # the go's end: read before the game is put back, nothing pressed across it
+        self.checks.append(Check(k, False, self._memory()))
+        if self.opened is not None:
+            before, state, earlier = self.opened
+            index = len(self.checks) - 1
+            self.stretches.append(Stretch(before, index, False, waited, state, earlier, ended=True))
+            self.opened = None
+        loose = [s for s in self.kept if not self._held_by_stretch(s)]
+        self.kept.clear()
+        _let_go(adapter, loose)
+        self.last_held = None
+        adapter.load_state(start)
+        adapter.set_buttons(())
+        now = control(adapter, self.opposed, alive_least=self.least)
+        self.checks.append(Check(k, now is not None and now.held, self._memory()))
+        if not self.checks[-1].held:
+            return False
+        self._in_control(False, 0)
         return True
 
     def _tell(self, k: int) -> None:
@@ -423,7 +500,10 @@ class Candidate:
     across and fell more than ``SMALL_FALL`` across; ``in_control``, the steps in control
     across which it changed; ``fell_at``, the indexes in the record's stretches of its small
     falls, in order (never a stretch the lab pressed its way back at); ``lowest`` and
-    ``highest`` over all the checks."""
+    ``highest`` over all the checks. From a starting point (T-751b) ``falls`` counts the small
+    falls across stretches that ended a go too, ``ended_falls`` those alone, and ``fell_at``
+    holds only the falls across stretches control came back from (the only ones the proof
+    tries)."""
 
     region: str
     address: int
@@ -434,6 +514,7 @@ class Candidate:
     fell_at: tuple[int, ...]
     lowest: int
     highest: int
+    ended_falls: int = 0
 
 
 def _areas(record: PlayRecord) -> tuple[tuple[str, int], ...]:
@@ -454,18 +535,26 @@ def _areas(record: PlayRecord) -> tuple[tuple[str, int], ...]:
 
 
 def _staircase(
-    befores: npt.NDArray[np.int16], afters: npt.NDArray[np.int16], small: npt.NDArray[np.bool_]
+    befores: npt.NDArray[np.int16],
+    afters: npt.NDArray[np.int16],
+    small: npt.NDArray[np.bool_],
+    ended: Sequence[bool] | None = None,
 ) -> npt.NDArray[np.bool_]:
     """For each byte: of the stretches it changed across, two in a row were small falls and the
-    value after the first is the value before the second."""
+    value after the first is the value before the second. After a stretch that ended a go
+    (``ended``, T-751b) the chain is cut for every byte: a fall in the next go does not carry on
+    a fall of the go before; the ended stretch's own small fall can still complete a chain."""
+    cuts = [False] * len(befores) if ended is None else list(ended)
     found = np.zeros(befores.shape[1], dtype=bool)
     last_small = np.zeros(befores.shape[1], dtype=bool)  # its last change was a small fall
     last_after = np.zeros(befores.shape[1], dtype=np.int16)  # the value after its last change
-    for before, after, fell in zip(befores, afters, small, strict=True):
+    for before, after, fell, cut in zip(befores, afters, small, cuts, strict=True):
         changed = before != after
         found |= fell & last_small & (last_after == before)
         last_small = np.where(changed, fell, last_small)
         last_after = np.where(changed, after, last_after)
+        if cut:  # a new go starts: no staircase runs on from the go before
+            last_small = np.zeros(befores.shape[1], dtype=bool)
     return found
 
 
@@ -502,9 +591,15 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
     control and its rises and big falls across stretches that ended by itself, together, are
     at most ``IN_CONTROL_SHARE`` of its small falls and its changes across pressed stretches
     together; and it shows a staircase (``_staircase``, given the small falls so defined, so a
-    small change across a pressed stretch breaks one). Most falls first, then fewest changes in
-    control, then the areas in the record's order, then the address. Not a ``PlayRecord``:
-    ``InvalidValueError``.
+    small change across a pressed stretch breaks one).
+
+    A stretch that ended a go (``ended``, T-751b: control stayed away, nothing was pressed, the
+    game was put back at the start after it) counts its small falls (``ended_falls`` those
+    alone; ``fell_at`` never holds them); a rise or big fall across it is the game clearing its
+    values as the go ends and is on neither side of the share; after it the staircase is cut.
+    A record with no such stretch gives what it gave before. Most falls first, then fewest
+    changes in control, then the areas in the record's order, then the address. Not a
+    ``PlayRecord``: ``InvalidValueError``.
     """
     if not isinstance(record, PlayRecord):
         raise InvalidValueError(f"expected a PlayRecord, got {record!r}")
@@ -517,6 +612,10 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
     after_at = np.array([s.after for s in record.stretches], dtype=np.intp)
     # a stretch ended by itself when the way back did not have to press (T-748d7)
     by_itself = np.array([not s.pressed for s in record.stretches], dtype=bool)[:, None]
+    # a go ended there (T-751b): nothing pressed, the game put back at the start after it
+    ended_list = [bool(s.ended) for s in record.stretches]
+    ended = np.array(ended_list, dtype=bool)[:, None]
+    came_back = by_itself & ~ended  # control came back by itself
     share, whole = IN_CONTROL_SHARE
     found: list[tuple[int, Candidate]] = []
     for order, (name, size) in enumerate(areas):
@@ -533,12 +632,14 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
         change = afters - befores
         small = (change < 0) & (change >= -SMALL_FALL) & by_itself
         falls = small.sum(axis=0)
+        ended_falls = (small & ended).sum(axis=0)
+        back_falls = small & came_back  # the only ones the proof tries
         rises = (change > 0).sum(axis=0)
         big_falls = (change < -SMALL_FALL).sum(axis=0)
-        other = (((change > 0) | (change < -SMALL_FALL)) & by_itself).sum(axis=0)
+        other = (((change > 0) | (change < -SMALL_FALL)) & came_back).sum(axis=0)
         new_go = ((change != 0) & ~by_itself).sum(axis=0)
         kept = (falls >= 2) & ((in_control + other) * whole <= (falls + new_go) * share)
-        kept &= _staircase(befores, afters, small)
+        kept &= _staircase(befores, afters, small, ended_list)
         lowest, highest = values.min(axis=0), values.max(axis=0)
         for column in np.flatnonzero(kept).tolist():
             address = int(addresses[column])
@@ -552,9 +653,10 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
                         rises=int(rises[column]),
                         big_falls=int(big_falls[column]),
                         in_control=int(in_control[column]),
-                        fell_at=tuple(np.flatnonzero(small[:, column]).tolist()),
+                        fell_at=tuple(np.flatnonzero(back_falls[:, column]).tolist()),
                         lowest=int(lowest[column]),
                         highest=int(highest[column]),
+                        ended_falls=int(ended_falls[column]),
                     ),
                 )
             )
@@ -790,7 +892,8 @@ class Round:
     its ``seed``; of its long play, the record's frames (``played``), checks, stretches, the
     stretches the way back had to press at (``by_press``) and whether it stopped because
     nothing got back (``not_back``); its candidates (all, in order) and the proofs of the first
-    of them, in order, as far as they were tried."""
+    of them, in order, as far as they were tried; ``ended``, the stretches of its long play
+    that ended a go (T-751b)."""
 
     frames: int
     seed: int
@@ -801,6 +904,7 @@ class Round:
     not_back: bool
     candidates: tuple[Candidate, ...]
     proofs: tuple[Proof, ...]
+    ended: int = 0
 
 
 def _named(candidate: Candidate) -> str:
@@ -832,6 +936,17 @@ class Search:
         if found is not None:
             candidate, proof = found
             last = self.rounds[-1]
+            if last.ended:  # from a starting point, some goes ended (T-751b)
+                return (
+                    f"{_named(candidate)} goes down at a setback: in a long play of "
+                    f"{last.played:,} frames it fell at "
+                    f"{candidate.falls - candidate.ended_falls:,} of the "
+                    f"{last.stretches - last.by_press - last.ended:,} times the game gave control "
+                    f"back by itself and at {candidate.ended_falls:,} of the {last.ended:,} "
+                    f"times a go ended, and changed {candidate.in_control:,} times while in "
+                    f"control; avoiding the setback at {len(proof.places):,} of them kept it "
+                    "the same"
+                )
             return (
                 f"{_named(candidate)} goes down at a setback: in a long play of "
                 f"{last.played:,} frames it fell at {candidate.falls:,} of the "
@@ -855,6 +970,13 @@ class Search:
         last = self.rounds[-1]
         if last.stretches == 0:
             return f"the lab never lost control in {last.played:,} frames of play"
+        if not last.candidates and last.ended:  # T-751b
+            came_back = last.stretches - last.by_press - last.ended
+            return (
+                f"no value fell at two or more of the {came_back + last.ended:,} times the lab "
+                f"lost control ({came_back:,} times the game gave control back by itself, "
+                f"{last.ended:,} times a go ended) in {last.played:,} frames of play"
+            )
         if not last.candidates:
             return (
                 f"no value fell at two or more of the {last.stretches - last.by_press:,} times "
@@ -995,6 +1117,7 @@ def find_setback(
     rounds: Sequence[int] = FIND_ROUNDS,
     seed: int = 0,
     progress: Callable[[str], object] | None = None,
+    restart: bool = False,
 ) -> Search | None:
     """Find the value that goes down at a setback (T-748d5), from the moment the game is at
     (the start of play).
@@ -1012,16 +1135,23 @@ def find_setback(
     ``progress``, when given, is told before each play "long play K of N: F frames", from the
     play's own progress "long play K of N: D of F frames, control lost T times", and before
     each proof "proving REGION 0xADDR (fell at A of S times control was lost)".
+
+    ``restart`` (T-751b; True or False, else ``InvalidValueError``): True when the moment is
+    the user's starting point: every round's ``long_play`` is given ``start=`` the state saved
+    here and no ways back, so a go's end puts the game back there (no press); each round counts
+    the stretches that ended a go (``Round.ended``). The proof is unchanged.
     """
     chosen = _moves(adapter, moves)
     frames = _rounds(rounds)
     _whole(seed, "seed", None)
     if progress is not None and not callable(progress):
         raise InvalidValueError(f"progress must be a function or None, got {progress!r}")
+    if not isinstance(restart, bool):
+        raise InvalidValueError(f"restart must be True or False, got {restart!r}")
     tell: Callable[[str], object] = progress if progress is not None else (lambda _: None)
     start = adapter.save_state()
     try:
-        search = _search(adapter, opposed, chosen, frames, seed, start, tell)
+        search = _search(adapter, opposed, chosen, frames, seed, start, tell, restart)
     except BaseException:
         with contextlib.suppress(GoblinError):
             adapter.set_buttons(())
@@ -1044,6 +1174,7 @@ def _search(
     seed: int,
     start: StateHandle,
     tell: Callable[[str], object],
+    restart: bool = False,
 ) -> Search | None:
     done: list[Round] = []
     ways: tuple[PlayStart, ...] = ()
@@ -1061,7 +1192,14 @@ def _search(
             )
 
         record = long_play(
-            adapter, opposed, moves, frames=asked, seed=seed + i, ways=ways, progress=told
+            adapter,
+            opposed,
+            moves,
+            frames=asked,
+            seed=seed + i,
+            ways=() if restart else ways,
+            progress=told,
+            start=start if restart else None,
         )
         if record is None:
             return None
@@ -1090,6 +1228,7 @@ def _search(
                 not_back=record.not_back,
                 candidates=found,
                 proofs=tuple(proofs),
+                ended=sum(1 for s in record.stretches if s.ended),
             )
         )
         if proofs and proofs[-1].verdict is ProofVerdict.PROVED:

@@ -33,6 +33,10 @@ def test_the_seven_steps_on_our_cartridge_to_the_end(
         [
             *("--rom", str(rom), "--store", str(store), "--log", str(log)),
             *("--practise-frames", "1", "--emulator", "cynes"),
+            # T-751b plan change 1 (E): the setback finder's long play now goes on past each go
+            # that ends (it loads the starting point), so on our cartridge it plays its whole
+            # 300,000 frames; a 6,000-frame round keeps this test near its old time. Was not given.
+            *("--setback-frames", "6000"),
         ]
     )
     out = capsys.readouterr()

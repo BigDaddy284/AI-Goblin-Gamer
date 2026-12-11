@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from hand_over import bring_to_play
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
 from scroller_game import GAME, HEALTH, Scroller, finding, place
@@ -126,6 +127,7 @@ def held_once_it_has_learned_something(
     view = window.lab_view
     view.settings = SHORT
     taken = Taken(window)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     wait_until(qapp, lambda: bool(taken.findings), LONG)
     game.hold.set()
@@ -287,6 +289,7 @@ def scripted(
 
 
 def run(qapp: QApplication, window: MainWindow) -> None:
+    bring_to_play(window.lab_view.adapter)  # T-751b: the test stands in for the user
     assert window.lab_view.start()
     wait_until(qapp, lambda: not window.lab_view.busy)
     qapp.processEvents()
@@ -543,6 +546,7 @@ def test_closing_the_window_while_the_lab_works_keeps_what_it_had_just_recorded(
 
     window = scripted(monkeypatch, windows, tmp_path, script)
     monkeypatch.setattr(lab_view, "demonstrate", until_stopped)
+    bring_to_play(window.lab_view.adapter)  # T-751b: the test stands in for the user
     assert window.lab_view.start()
     assert recorded.wait(WAIT_S)  # recorded on the lab's thread; the window hasn't heard yet
     assert in_file(tmp_path, GAME) == {}
@@ -697,12 +701,14 @@ def test_t734_f2_the_lab_is_handed_the_games_own_store_for_its_network(
     game = Scroller()
     game.connect()
     alone.set_ready(game)
+    bring_to_play(alone.adapter)  # T-751b: the test stands in for the user
     assert alone.start()
     wait_until(qapp, lambda: not alone.busy)
     assert script.stores[-1] is None
     with GameStore(tmp_path / "other", OTHER) as other:
         elsewhere = LabView(store=lambda: other)
         elsewhere.set_ready(game)
+        bring_to_play(elsewhere.adapter)  # T-751b: the test stands in for the user
         assert elsewhere.start()
         wait_until(qapp, lambda: not elsewhere.busy)
         assert script.stores[-1] is None  # not this game's: not handed
@@ -725,6 +731,7 @@ def test_with_nothing_kept_the_lab_is_handed_nothing(
     game = Scroller()
     game.connect()
     alone.set_ready(game)
+    bring_to_play(alone.adapter)  # T-751b: the test stands in for the user
     assert alone.start()
     wait_until(qapp, lambda: not alone.busy)
     assert alone.result is not None
@@ -744,27 +751,16 @@ def practice_window(windows: list[MainWindow], folder: Path) -> MainWindow:
 def started(qapp: QApplication, window: MainWindow) -> tuple[str, int]:
     """Start the lab and let it finish: what it said of step 2, and the frames it played."""
     view = window.lab_view
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     wait_until(qapp, lambda: not view.busy, LONG)
     return view.step_texts()[1], view.frames
 
 
-def test_a_second_start_follows_the_way_into_play_kept_from_the_first(
-    qapp: QApplication, windows: list[MainWindow], tmp_path: Path
-) -> None:
-    window = practice_window(windows, tmp_path)
-    first, first_frames = started(qapp, window)
-    assert "button(s) to reach play (frame " in first
-    assert "kept from before" not in first
-    second, second_frames = started(qapp, window)
-    assert "followed the way into play kept from before" in second
-    assert second_frames < first_frames  # the search was not made again
-    window.close()
-    # The app closed and opened again: what was kept is read from the game's file.
-    again = practice_window(windows, tmp_path)
-    third, third_frames = started(qapp, again)
-    assert "followed the way into play kept from before" in third
-    assert third_frames == second_frames
+# T-751b: test_a_second_start_follows_the_way_into_play_kept_from_the_first is taken out.
+# The demonstration no longer follows a way into play kept from before: every start begins
+# where the user handed the game over (the hand-over, 10 December 2026), so there is no way
+# kept from one start to follow at the next.
 
 
 # --- T-712: a batch of findings is kept in one transaction ------------------------------------

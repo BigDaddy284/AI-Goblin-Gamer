@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 from by_hand import ByHand, Clock
+from hand_over import bring_to_play
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 
@@ -67,6 +68,7 @@ def test_before_start_the_rules_wait(lab: tuple[LabView, ByHand, Clock]) -> None
 
 def test_the_step_label_and_clock_follow_the_lab(lab: tuple[LabView, ByHand, Clock]) -> None:
     view, worker, clock = lab
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert view.step_label.text() == step_label(0)
     assert view.clock_label.text() == "00:00"
@@ -102,6 +104,7 @@ def test_the_step_label_and_clock_follow_the_lab(lab: tuple[LabView, ByHand, Clo
 
 def test_stopped_and_failed_say_where(lab: tuple[LabView, ByHand, Clock]) -> None:
     view, worker, clock = lab
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     said(view, 2)
     assert view.running is not None
@@ -132,6 +135,7 @@ def test_the_rules_are_ticked_as_the_lab_can_judge_them(
     lab: tuple[LabView, ByHand, Clock],
 ) -> None:
     view, worker, _ = lab
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     job = view.running
     assert job is not None

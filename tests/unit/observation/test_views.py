@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 
 import pytest
+from hand_over import bring_to_play
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
@@ -40,8 +41,8 @@ from ai_goblin_gamer.observation.views import (
 from ai_goblin_gamer.player import demonstration
 from ai_goblin_gamer.player.demonstration import (
     NOW_CONTROLS,
+    NOW_HAND_OVER,
     NOW_VIEWS,
-    NOW_WAY_IN,
     DemoSettings,
     demonstrate,
 )
@@ -92,8 +93,14 @@ class Shown(EmulatorAdapter):
         buttons: Sequence[str] = ("A", "B"),
         unreadable: Mapping[str, int] | None = None,
         without: frozenset[Capability] = frozenset(),
+        steer: tuple[str, int, int, int] | None = None,
     ) -> None:
         super().__init__()
+        # T-751b plan change 1 (A): (part, byte, up, down): every frame the first button is
+        # held the byte goes up by ``up`` more, and every frame the second is held down by
+        # ``down``, so that two buttons move it opposite ways: the sign of play the lab looks
+        # for where the game is handed over.
+        self.steer = steer
         self.areas = {name: tuple(listed) for name, listed in areas.items()}
         self.start = {name: bytes(data) for name, data in parts.items()}
         self.parts = {name: bytearray(data) for name, data in self.start.items()}
@@ -155,6 +162,11 @@ class Shown(EmulatorAdapter):
         for _ in range(count):
             for name, move in self.moves.items():
                 move(self.parts[name], bool(self.held))
+            if self.steer is not None:
+                part, at, up, down = self.steer
+                first, second = self.buttons[0], self.buttons[1]
+                change = up * (first in self.held) - down * (second in self.held)
+                self.parts[part][at] = (self.parts[part][at] + change) % 256
             self.frame += 1
 
     def _do_set_speed(self, percent: int) -> None:
@@ -589,7 +601,11 @@ def test_t7_the_view_is_left_out_before_the_controls_are_learned(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
-    game = ac1()
+    # T-751b plan change 1 (A): byte 40 of Unrelated (one that never changed, in an area that
+    # shows nobody) goes up while A is held and down while B is held, a sign of play where
+    # the test hands the game over; a third button, C, so that the byte is not one every
+    # button changes (a copy of the pad). Was: game = ac1()
+    game = ac1(steer=("other", 40, 1, 1), buttons=("A", "B", "C"))
     texts: list[str] = []
     said: list[str] = []
     books: list[Notebook] = []
@@ -607,11 +623,13 @@ def test_t7_the_view_is_left_out_before_the_controls_are_learned(
         if len(said) == 2:
             raise EnoughError
 
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstrate(game, settings=SMALL_DEMO, now=texts.append, say=said.append, look=look)
-    # said just after the way in was found, just before the controls are learned
+    # said just after the hand-over was checked, just before the controls are learned
     i = texts.index(NOW_VIEWS)
-    assert texts[i - 1] == NOW_WAY_IN
+    # T-751b, was: assert texts[i - 1] == NOW_WAY_IN
+    assert texts[i - 1] == NOW_HAND_OVER
     assert texts[i + 1] == NOW_CONTROLS
     assert NOW_VIEWS == "step 2 of 7: finding memory areas that show others"
     # left out before the controls are learned: they see only the remaining areas
@@ -627,7 +645,8 @@ def test_t7_the_view_is_left_out_before_the_controls_are_learned(
     step = said[1].splitlines()
     assert step[0].startswith("2. Map lives, health, position and progress: ")
     assert step[2] == f"   {AC1_CLAIM}"
-    assert "button(s) to reach play" in step[1] or "play was not found" in step[1]
+    # T-751b, was: assert "button(s) to reach play" in step[1] or "play was not found" in step[1]
+    assert step[1].startswith("   started where the user handed the game over (frame ")
     finding = books[-1].get(VIEWS)
     assert finding is not None
     assert finding.claim == AC1_CLAIM
@@ -639,7 +658,11 @@ def test_t7_a_view_that_would_leave_nothing_is_not_left_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The check the rule makes needless: if every area would be left out, none is."""
-    game = ac1()
+    # T-751b plan change 1 (A): byte 40 of Unrelated (one that never changed, in an area that
+    # shows nobody) goes up while A is held and down while B is held, a sign of play where
+    # the test hands the game over; a third button, C, so that the byte is not one every
+    # button changes (a copy of the pad). Was: game = ac1()
+    game = ac1(steer=("other", 40, 1, 1), buttons=("A", "B", "C"))
     said: list[str] = []
     every: Callable[..., tuple[View, ...]] = lambda adapter, **_: tuple(  # noqa: E731
         View(r.name, (("elsewhere", (0,)),), 1, 0) for r in adapter.capabilities.regions
@@ -651,6 +674,7 @@ def test_t7_a_view_that_would_leave_nothing_is_not_left_out(
             assert book.get(VIEWS) is None
             raise EnoughError
 
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstrate(game, settings=SMALL_DEMO, say=said.append, look=look)
     assert game.left_out == ()
@@ -884,6 +908,11 @@ def test_t7_t723_find_views_gives_the_kept_areas_and_the_demonstration_says_them
         {"Copy": ["copy"], "Main": ["head", "copy", "own"]},
         {"copy": bytes(range(64)), "head": bytes(range(100, 108)), "own": bytes(100)},
         {"copy": counting(1, 20), "own": counting(1, 100)},
+        # T-751b plan change 1 (A): byte 0 of own (already counting) goes up more while A is
+        # held and down while B is held, a sign of play where the test hands the game over;
+        # a third button, C, so that the byte is not one every button changes
+        buttons=("A", "B", "C"),
+        steer=("own", 0, 1, 2),
     )
     found = find_views(connected(game))
     assert tuple(found) == ()
@@ -900,6 +929,7 @@ def test_t7_t723_find_views_gives_the_kept_areas_and_the_demonstration_says_them
         if len(said) == 2:
             raise EnoughError
 
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstrate(game, settings=SMALL_DEMO, say=said.append, look=look)
     assert game.left_out == ()

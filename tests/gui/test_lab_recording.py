@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from by_hand import ByHand, Clock
+from hand_over import bring_to_play
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from qt_wait import wait_until
@@ -61,6 +62,7 @@ def test_the_switch_needs_a_folder(lab: tuple[LabView, ByHand], tmp_path: Path) 
 def test_switched_off_nothing_is_recorded(lab: tuple[LabView, ByHand], tmp_path: Path) -> None:
     view, worker = lab
     view.set_videos_folder(tmp_path / "videos")
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert view.recorder is None
     assert view.video_label.text() == ""
@@ -79,6 +81,7 @@ def test_recording_follows_the_lab_and_a_new_start_is_a_new_file(
     view.record_box.setChecked(True)
     paths: list[Path] = []
     for _ in range(2):
+        bring_to_play(view.adapter)  # T-751b: the test stands in for the user
         assert view.start()
         recorder = view.recorder
         assert recorder is not None
@@ -108,6 +111,7 @@ def test_a_video_that_cant_be_started_doesnt_stop_the_lab(
     blocked.write_text("not a folder")
     view.set_videos_folder(blocked)
     view.record_box.setChecked(True)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert view.busy  # the lab runs anyway
     assert view.recorder is None
@@ -127,6 +131,7 @@ def test_a_video_that_fails_part_way_says_so_and_keeps_what_it_had(
     view, worker = lab
     view.set_videos_folder(tmp_path / "videos")
     view.record_box.setChecked(True)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     recorder = view.recorder
     assert recorder is not None
@@ -191,6 +196,7 @@ def test_with_the_end_card_the_video_goes_on_then_ends_by_itself(
     qapp: QApplication, lab: tuple[LabView, ByHand], tmp_path: Path
 ) -> None:
     view, worker = recording(lab, tmp_path / "videos", 0.75)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     recorder = view.recorder
     assert recorder is not None
@@ -217,6 +223,7 @@ def test_no_hold_asked_for_ends_at_once_even_with_the_card(
     qapp: QApplication, lab: tuple[LabView, ByHand], tmp_path: Path
 ) -> None:
     view, worker = recording(lab, tmp_path / "videos", 0)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     recorder = view.recorder
     assert recorder is not None
@@ -230,12 +237,14 @@ def test_a_new_start_during_the_hold_ends_that_video_first(
     qapp: QApplication, lab: tuple[LabView, ByHand], tmp_path: Path
 ) -> None:
     view, worker = recording(lab, tmp_path / "videos", 60)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     first = view.recorder
     assert first is not None
     at_end, _ = ended_with_the_card(qapp, view, worker)
     assert first.recording
     assert view.ending.isActive()
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert not first.recording  # ended, and whole
     assert len(read_avi(first.paths[0]).frames) >= at_end
@@ -260,6 +269,7 @@ def test_ending_the_video_during_the_hold(
     view, worker = recording(lab, tmp_path / "videos", 60)
     view.end_video()  # nothing recording: nothing happens
     assert view.video_label.text() == ""
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     recorder = view.recorder
     assert recorder is not None

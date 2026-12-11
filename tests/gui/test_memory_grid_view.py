@@ -7,6 +7,7 @@ import time
 from collections.abc import Iterator, Sequence
 
 import pytest
+from hand_over import bring_to_play
 from PySide6.QtCore import Qt
 from PySide6.QtGui import (
     QColor,
@@ -155,6 +156,7 @@ def test_the_lab_view_shows_the_grid_it_is_sent(qapp: QApplication) -> None:
     game = PracticeAdapter(6)
     game.connect()
     view.set_ready(game)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert view.memory.grid is None  # a new start: nothing looked at yet
     assert view.memory.note.text() == NOTHING_YET
@@ -747,6 +749,7 @@ def test_t7_the_lab_view_shows_the_page_where_memory_changes(qapp: QApplication)
 
     view._job = job  # type: ignore[method-assign]
     view.set_ready(game)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
 
     def marked() -> bool:

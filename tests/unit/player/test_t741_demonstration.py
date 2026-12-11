@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from hand_over import bring_to_play
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.cheats import running_out as running_out_module
@@ -196,6 +197,7 @@ def until_running_out(
     monkeypatch.setattr(demonstration, "find_running_out_costs", search)
     game = TwoAreas(**options)
     game.connect()
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(SeenError):
         demonstrate(game, settings=SETTINGS)
     found = given["notebook"].get(PLAY_START)

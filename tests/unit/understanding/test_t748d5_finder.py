@@ -242,6 +242,7 @@ def test_the_constants() -> None:
         "not_back",
         "candidates",
         "proofs",
+        "ended",  # T-751b (plan step 2: Round gains a last field ``ended``); was not there
     }
     assert [f.name for f in dataclasses.fields(SetbackSearch)] == ["rounds"]
 

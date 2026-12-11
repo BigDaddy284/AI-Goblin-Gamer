@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 import numpy as np
 import pytest
 from charger_game import LEFT, LEVEL, LIVES, RIGHT, START, Charger, X, lab_notebook
+from hand_over import bring_to_play
 from scroller_game import NO_DAMAGE
 from scroller_game import connected as scroller
 from scroller_game import lab_notebook as scroller_notebook
@@ -620,6 +621,7 @@ def test_e6_the_practice_game_does_all_seven_steps_at_the_default_settings(seed:
     first lives value tried, and the step says so."""
     game = PracticeAdapter(seed)
     game.connect()
+    bring_to_play(game)  # T-751b: the test stands in for the user
     demo = demonstrate(game, settings=DemoSettings())
     assert demo.complete, demo.report()
     assert [s.outcome for s in demo.steps] == [StepOutcome.DONE] * 7

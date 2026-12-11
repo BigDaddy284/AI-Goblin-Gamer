@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from by_hand import ByHand, Clock
+from hand_over import bring_to_play
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
@@ -114,6 +115,7 @@ def test_the_lab_view_shows_the_charts_it_is_sent(
     game = PracticeAdapter(3)
     game.connect()
     view.set_ready(game)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     job = worker.job
     assert job is not None
@@ -126,5 +128,6 @@ def test_the_lab_view_shows_the_charts_it_is_sent(
     job.finished.emit(None)
     worker.end()
     assert view.charts.charts == (OUT, LOST)  # kept to read once the run is over
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert len(view.charts.charts) == 0  # a new start clears them

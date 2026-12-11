@@ -660,8 +660,15 @@ def test_ac6_a_value_that_falls_only_where_the_lab_presses_is_not_found(
     assert game.states == {}
     # through step 2 and practice's first start
     said, book = step_2(connected("press"), monkeypatch)
+    # T-751b (step 10: the setback finding's words and counts): step 2's long play now goes on
+    # from the starting point each time a go ends; still none of the times the lab lost control
+    # did the game give it back by itself, so still nothing is found. Was:
+    # assert said.startswith(
+    #     "what goes down at a setback: not found: no value fell at two or more of the 0 times"
+    # )
     assert said.startswith(
-        "what goes down at a setback: not found: no value fell at two or more of the 0 times"
+        "what goes down at a setback: not found: no value fell at two or more of the 4 times the "
+        "lab lost control (0 times the game gave control back by itself, 4 times a go ended)"
     )
     assert book.get(SETBACK) is not None
     assert setback_place(book) is None

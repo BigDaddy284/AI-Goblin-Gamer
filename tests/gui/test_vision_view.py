@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from hand_over import bring_to_play
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QLabel
 from qt_wait import wait_until
@@ -166,6 +167,7 @@ def test_the_lab_view_paints_what_the_lab_sees(qapp: QApplication) -> None:
     game = PracticeAdapter(13)
     game.connect()
     view.set_ready(game)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert view.vision is None  # a new start sees nothing yet
     view.stop()

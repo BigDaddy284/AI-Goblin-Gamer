@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 
 import pytest
+from hand_over import bring_to_play
 from scroller_game import connected as scroller
 from scroller_game import lab_notebook
 
@@ -408,6 +409,7 @@ def test_ac10_step_2_finds_them_says_so_and_its_plays_never_hold_one(
     game = Boxed()
     game.connect()
     texts: list[str] = []
+    bring_to_play(game)  # T-751b: the test stands in for the user
     with pytest.raises(EnoughError):
         demonstration.demonstrate(
             game, settings=SMALL_DEMO, say=said.append, look=look, now=texts.append

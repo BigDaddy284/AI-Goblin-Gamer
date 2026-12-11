@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from by_hand import ByHand, Clock
+from hand_over import bring_to_play
 from PySide6.QtCore import QObject, QPoint, Slot
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QLabel, QListWidget
@@ -113,6 +114,7 @@ class Lab:
 
     def run(self, qapp: QApplication) -> None:
         lab = self.window.lab_view
+        bring_to_play(lab.adapter)  # T-751b: the test stands in for the user
         assert lab.start()
         wait_until(qapp, lambda: not lab.busy, LONG)
 
@@ -209,6 +211,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     assert window.notebook is None  # nothing kept yet for this game
     assert view.start_button.isEnabled()
     record_on(view)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert view.video_label.text().startswith(RECORDING)
     seen = Seen(view)
@@ -543,6 +546,7 @@ def reconnected(
     view.settings = SHORT
     view.run_strip.show_strip(Strip("an old run", None, (), 0, 0, 5))
     view.end_card.show_card(EndCard("an old run", 5, 0))
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert view.run_strip.strip is None  # a new start clears the strip
     assert view.run_strip.head.text() == NO_RUN
@@ -610,6 +614,7 @@ def test_stop_part_way_leaves_nothing_on_and_keeps_only_what_was_learned(
     window, game, view = lab.window, lab.game, lab.window.lab_view
     window.game_view.connect_emulator()
     view.record_box.setChecked(True)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     view.start()
     wait_until(qapp, lambda: view.frames > 200, LONG)
     view.stop()
@@ -644,6 +649,7 @@ def test_closing_the_window_while_the_lab_plays_finishes_the_video(
     window, view = lab.window, lab.window.lab_view
     window.game_view.connect_emulator()
     view.record_box.setChecked(True)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     recorder = view.recorder
     assert recorder is not None
@@ -775,6 +781,7 @@ def test_the_status_label_shows_what_the_lab_is_doing_until_the_job_ends(
     game = PracticeAdapter(3)
     game.connect()
     view.set_ready(game)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     job = view.running
     assert job is not None
@@ -824,6 +831,7 @@ def test_the_demonstration_tells_the_status_label_what_it_is_doing(
         shown.append((text, view.status_label.text()))
 
     monkeypatch.setattr(view, "_on_now", on_now)  # connected to the job when it starts
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     wait_until(qapp, lambda: not view.busy, LONG)
     assert view.result is not None
@@ -849,6 +857,7 @@ def test_f1_t734_the_status_label_shows_the_practice_as_it_goes(
         shown.append((text, view.status_label.text()))
 
     monkeypatch.setattr(view, "_on_now", on_now)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     wait_until(qapp, lambda: not view.busy, LONG)
     assert all(text == status for text, status in shown)  # each one shown as it was said
@@ -900,6 +909,7 @@ def test_f2_t734_the_window_keeps_the_network_and_the_next_run_carries_on(
         steps = []
         for run in (1, 2):
             said.clear()
+            bring_to_play(view.adapter)  # T-751b: the test stands in for the user
             assert view.start()
             wait_until(qapp, lambda: not view.busy, LONG)
             assert view.result is not None
@@ -967,6 +977,7 @@ def test_the_rules_panel_says_whether_the_challenge_is_being_played(qapp: QAppli
     assert phase(view) == NOT_PLAYED_YET_TEXT  # before the lab starts
     assert view.rules_phase.parent() is view.rules_panel  # under the title, in the panel
     assert view.rules_phase.wordWrap()
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert phase(view) == NOT_PLAYED_YET_TEXT  # 0 finished: step 1 under way
     expected = {
@@ -1001,6 +1012,7 @@ def test_after_a_finish_the_challenge_has_been_played(qapp: QApplication, finish
     """T1 (AC 1): a job that finished goes by its result, however many steps it said. T-703b:
     a result with fewer than five steps never played the challenge."""
     view, worker = by_hand(qapp)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     finish_steps(view, finished)
     done = DemoStep(1, TITLES[0], StepOutcome.DONE, ())
@@ -1025,6 +1037,7 @@ def test_after_a_stop_or_a_failure_the_phase_says_how_far_it_got(
 ) -> None:
     """T1 (AC 1): stopped or failed at 2 steps finished, at 4 (step 5 under way), and at 5."""
     view, worker = by_hand(qapp)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     finish_steps(view, finished)
     job = view.running
@@ -1058,6 +1071,7 @@ def lines_shown(view: LabView) -> list[tuple[str, str, QColor]]:
 def test_each_rule_line_says_whether_the_lab_can_judge_it(qapp: QApplication) -> None:
     """T2 (AC 2): a notebook that lets the lab judge some parts and not others."""
     view, _ = by_hand(qapp)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     job = view.running
     assert job is not None
@@ -1157,6 +1171,7 @@ def test_a_skipped_step_5_says_not_played_from_that_text_on(
     """T2 (AC 2): the texts one by one with step 5 skipped: the label after each, then after
     a finish, a stop or a failure with 5, 6 or 7 said."""
     view, worker = by_hand(qapp)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     shown = outcomes_said(view, STUCK_AT_2[:said])
     assert (
@@ -1195,6 +1210,7 @@ def test_a_step_5_that_was_played_still_says_played(qapp: QApplication, fifth: S
     """T2 (AC 1, 2): step 4 skipped but step 5 played, done or not, is played; only step 5's
     own first line counts, not the word "skipped" in a line under it."""
     view, worker = by_hand(qapp)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     job = view.running
     assert job is not None
@@ -1215,6 +1231,7 @@ def test_a_finish_goes_by_the_results_own_fifth_step(
     """T3 (AC 3), by hand: the result's own step 5 decides at the finish, whatever was said."""
     for said_fifth in (StepOutcome.DONE, StepOutcome.SKIPPED):
         view, worker = by_hand(qapp)
+        bring_to_play(view.adapter)  # T-751b: the test stands in for the user
         assert view.start()
         outcomes_said(view, [StepOutcome.DONE] * 4 + [said_fifth])
         result = Demonstration(
@@ -1292,6 +1309,7 @@ def run_on(
     view = LabView(LabWorker(), settings=settings, clock=Clock())
     game.connect()
     view.set_ready(game)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     wait_until(qapp, lambda: not view.busy, LONG)
     return view
@@ -1322,6 +1340,7 @@ def test_the_next_job_starts_again_after_a_skipped_one(qapp: QApplication, endin
     """T4 (AC 4): after a job that skipped step 5, the next starts with the first text and
     goes by its own steps."""
     view, worker = by_hand(qapp)
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     outcomes_said(view, STUCK_AT_2)
     job = view.running
@@ -1334,6 +1353,7 @@ def test_the_next_job_starts_again_after_a_skipped_one(qapp: QApplication, endin
     else:
         job.failed.emit("GoblinError: the link was lost")
     assert phase(view) == NOT_PLAYED_TEXT
+    bring_to_play(view.adapter)  # T-751b: the test stands in for the user
     assert view.start()
     assert phase(view) == NOT_PLAYED_YET_TEXT  # the first text again
     assert (

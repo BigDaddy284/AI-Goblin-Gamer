@@ -41,32 +41,30 @@ from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
     FIND_ROUNDS,
     GAME_SCORE,
-    PLAY_START,
+    HAND_LOOKS,
     SETBACK,
     Confidence,
     ControlEffect,
-    Finding,
     MappingSettings,
     Notebook,
-    PlayStart,
     Role,
     changes_by_region,
     find_away_buttons,
     find_setback,
     find_stop_buttons,
+    hand_over,
     learn_controls,
     learn_together,
     map_game,
     measure_escapes,
     play_sign,
-    reach_play,
     rejudge_end_of_level,
-    retrace_play,
     setback_place,
     stop_buttons,
     usable_sign,
     views_finding,
 )
+from ai_goblin_gamer.understanding.starting import NEAR_STEP
 
 LOG = logging.getLogger(__name__)
 
@@ -168,7 +166,7 @@ def _doing(step: int, what: str) -> str:
 
 # What the lab is doing right now, each said just before the work it names starts (T-702).
 NOW_CONNECTING = _doing(1, "connecting to the emulator")
-NOW_WAY_IN = _doing(2, "finding the way into play")
+NOW_HAND_OVER = _doing(2, "checking it can steer the game where it was handed over")
 NOW_VIEWS = _doing(2, "finding memory areas that show others")
 NOW_CONTROLS = _doing(2, "learning what each button does")
 NOW_AWAY = _doing(2, "finding the buttons that take control away")
@@ -282,11 +280,16 @@ def demonstrate(
 ) -> Demonstration:
     """Run DESIGN.md §10 steps 1 to 7 in order on the connected game, saying each step.
 
+    The user has brought the game to the moment the lab is to start from (T-751b, the
+    hand-over): step 2 tells the adapter the game is handed over (``take_over``), starts from
+    that moment, never powers the game on and never searches a way into play. When the lab's
+    work ends, however it ends, the game is put back at that starting point.
+
     ``look`` is told the lab's notebook as it stands after each step (on this thread), and
     ``decide`` each deliberate choice just before it is carried out. ``known`` is what is kept
-    for the game from earlier sessions: the way into play it records is followed and checked
-    in place of a new search (only read here, never changed). ``now`` is told, in one line,
-    what the lab is doing right now, just before it starts (T-702). ``store``, when given,
+    for the game from earlier sessions: it is checked as before and no longer read (the way
+    into play it records is not followed: the user hands the game over). ``now`` is told, in
+    one line, what the lab is doing right now, just before it starts (T-702). ``store``, when given,
     keeps the network the lab trains for the game, and gives it back next time (T-734).
     """
     plan = DemoSettings() if settings is None else settings
@@ -326,6 +329,7 @@ def demonstrate(
         if adapter.is_connected:
             with contextlib.suppress(GoblinError):
                 adapter.set_buttons(())
+        _back_to_start(state)
     return Demonstration(tuple(state.steps), state.notebook, state.run, state.cheated, state.cheat)
 
 
@@ -356,36 +360,31 @@ def _connect(state: _Run) -> bool:
     )
 
 
-def _kept_way(kept: Finding | None) -> PlayStart | None:
-    """The way into play a kept finding records, if it records one that can be followed."""
-    if kept is None:
-        return None
+def _back_to_start(state: _Run) -> None:
+    """Put the game back at the user's starting point when the lab's work ends (T-751b): the
+    user gets the game at their starting moment with a history nothing was written in, so they
+    can play on from it and hand it over again. A failure is logged, never raised."""
+    adapter, start = state.adapter, state.start
+    if start is None or not adapter.is_connected:
+        return
     try:
-        way = PlayStart.from_finding(kept)
-    except InvalidValueError:  # damaged: nothing to follow
-        return None
-    return way if way is not None and way.found else None
+        adapter.load_state(start)
+        frame = adapter.current_frame().number
+    except GoblinError as exc:
+        LOG.warning("The game could not be put back at the starting point: %s", exc)
+        return
+    LOG.info("The game is back at the starting point (frame %d)", frame)
 
 
-def _way_in(state: _Run) -> tuple[PlayStart, bool]:
-    """Reach play from power-on: by the way kept from before when it still leads there (True),
-    else by searching (False). How play starts is recorded at once, so it is kept at once."""
-    adapter, book, known = state.adapter, state.notebook, state.known
-    assert book is not None
-    kept = known.get(PLAY_START) if known is not None and known.game == book.game else None
-    way = _kept_way(kept)
-    if kept is not None and way is not None:
-        if retrace_play(adapter, way):
-            # Taken up from an earlier session: this notebook did not start from nothing.
-            book.recall(way.again(kept))
-            return way, True
-        LOG.info(
-            "Reaching play: the way into play kept from before no longer leads there; "
-            "searching again"
-        )
-    found = reach_play(adapter)
-    book.record(found.to_finding())
-    return found, False
+def no_sign_line(frame: int) -> str:
+    """Step 2's one line when the lab can't steer anything where the game was handed over."""
+    return (
+        "the lab can't see that it steers anything where the game was handed over "
+        f"(frame {frame}): at {HAND_LOOKS} moments over {(HAND_LOOKS - 1) * NEAR_STEP} frames "
+        "no held button raises a value another lowers. Hand the game over at a moment where "
+        "the player can move, such as the start of a level or of a life, and press Take over "
+        "from here again."
+    )
 
 
 def _learn_together(state: _Run) -> str:
@@ -437,6 +436,7 @@ def _find_setback(state: _Run) -> str:
         chosen,
         rounds=state.settings.setback_rounds,
         progress=lambda text: state.now(f"{NOW_SETBACK}: {text}"),
+        restart=True,  # a go's end puts the game back at the user's starting point (T-751b)
     )
     if search is None:
         LOG.info("What goes down at a setback: not looked for (no sign of play)")
@@ -493,10 +493,13 @@ def _map(state: _Run) -> bool:
     adapter, book, engine, plan = state.adapter, state.notebook, state.engine, state.settings
     assert book is not None
     assert engine is not None
-    adapter.power_on()
-    state.now(NOW_WAY_IN)
-    found, followed = _way_in(state)
-    state.start = adapter.save_state()  # only the lab's own buttons on the way: a clean start
+    adapter.take_over()  # the user brought the game here: the lab starts from this moment
+    state.now(NOW_HAND_OVER)
+    found = hand_over(adapter)
+    book.record(found.to_finding())
+    if not found.shows_play:
+        return state.add(StepOutcome.NOT_DONE, no_sign_line(found.start.number))
+    state.start = adapter.save_state()  # nothing written since the hand-over: a clean start
     views = _leave_out_views(state)  # before anything is learned: each byte watched once
     state.now(NOW_CONTROLS)
     effects = learn_controls(adapter, frames=20)
@@ -537,22 +540,9 @@ def _map(state: _Run) -> bool:
     )
     state.now(NOW_ESCAPES)
     escapes = measure_escapes(adapter, book, state.start, state.plays)  # no cheats: none on
-    if followed:
-        way_in = (
-            "started from power-on and followed the way into play kept from before "
-            f"({len(found.presses)} button(s), frame {found.reached.number}): the same buttons "
-            "steer the game there"
-        )
-    elif found.responsive:
-        way_in = (
-            f"started from power-on and pressed {len(found.presses)} button(s) to reach play "
-            f"(frame {found.reached.number})"
-        )
-    else:  # said plainly: what follows was mapped where no button steers anything
-        way_in = (
-            "play was not found: no button steers the game at any moment the lab reached "
-            f"from power-on; mapped from frame {found.reached.number} all the same"
-        )
+    way_in = f"started where the user handed the game over (frame {found.start.number})"
+    if found.waited:
+        way_in += f"; waited {found.waited} frames of nothing until a held button moved something"
     lines = [
         way_in,
         views,

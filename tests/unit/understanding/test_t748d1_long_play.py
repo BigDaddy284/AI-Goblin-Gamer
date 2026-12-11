@@ -704,9 +704,14 @@ def test_ac8_the_log_line(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
     play(connected(stuck_at=300, screens=[(100, 200)]), frames=2500, seed=1)
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("The long")]
+    # T-751b (plan step 3: the log's line gains ", N ended a go"). Was:
+    # assert lines == [
+    #     "The long play: 2500 frames, 26 checks (13 in control), 2 stretches, "
+    #     "the game wanted a press at 1"
+    # ]
     assert lines == [
         "The long play: 2500 frames, 26 checks (13 in control), 2 stretches, "
-        "the game wanted a press at 1"
+        "the game wanted a press at 1, 0 ended a go"
     ]
 
 

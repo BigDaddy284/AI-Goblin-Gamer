@@ -58,6 +58,10 @@ from ai_goblin_gamer.understanding import (
 )
 from ai_goblin_gamer.understanding.playing import control as real_control
 
+# T-752a: these tests are T-748d4's rule alone, so each asks for it with ``moments=0`` (T-752a's
+# AC 7: with it, the record, the claim and the finding are T-748d4's, and nothing more is played);
+# the test at moments is T-752a's own file's. The only change to this file.
+
 GAME = GameId("TEST", "crc32", "0748d401")
 SIGN = (("RAM", 0, "Right", "Left"),)
 X, PAUSED, PAUSE_BEFORE, BLINK, BLINK_BEFORE, DELAY, LATER_FROZEN, LATER_BEFORE = (
@@ -232,7 +236,7 @@ def test_ac1_a_pause_ignored_at_first_is_found_at_both_leads_and_the_old_test_mi
     assert not game.ram[PAUSED]
 
     game = connected("Left", "Right", "Pause", "A")
-    found = find_away_buttons(game, SIGN)
+    found = find_away_buttons(game, SIGN, moments=0)
     assert found is not None
     assert found.leads == (60, 200)
     assert found.tap == 8
@@ -274,7 +278,7 @@ def test_ac1_a_pause_ignored_at_first_is_found_at_both_leads_and_the_old_test_mi
 
 
 def test_ac1_no_button_found() -> None:
-    found = find_away_buttons(connected("Left", "Right", "A"), SIGN)
+    found = find_away_buttons(connected("Left", "Right", "A"), SIGN, moments=0)
     assert found is not None
     assert found.away == ()
     assert found.claim() == "no button takes control away"
@@ -288,7 +292,7 @@ def test_ac1_no_button_found() -> None:
 
 def test_ac2_away_for_a_moment_is_found_away_only_later_is_not() -> None:
     game = connected("Left", "Right", "Blink", "Later")
-    found = find_away_buttons(game, SIGN)
+    found = find_away_buttons(game, SIGN, moments=0)
     assert found is not None
     assert dict(found.taps) == {
         "Left": (False, False),
@@ -319,7 +323,7 @@ def test_ac2_away_for_a_moment_is_found_away_only_later_is_not() -> None:
 
 def test_ac2_away_at_one_usable_lead_of_two_is_not_found() -> None:
     game = connected("Left", "Right", "Pause", "A", ignore=100)  # ignored at 60, not at 200
-    found = find_away_buttons(game, SIGN)
+    found = find_away_buttons(game, SIGN, moments=0)
     assert found is not None
     assert found.leads == (60, 200)
     assert found.taps["Pause"] == (False, True)
@@ -332,7 +336,7 @@ def test_ac2_away_at_one_usable_lead_of_two_is_not_found() -> None:
 
 def test_ac3_an_unusable_lead_is_not_used() -> None:
     game = connected("Left", "Right", "Pause", "A", frozen=(150, 400))
-    found = find_away_buttons(game, SIGN)
+    found = find_away_buttons(game, SIGN, moments=0)
     assert found is not None
     assert found.leads == (60,)
     assert dict(found.taps) == {
@@ -350,7 +354,7 @@ def test_ac3_an_unusable_lead_is_not_used() -> None:
 
 def test_ac3_no_usable_lead_finds_nothing_and_says_not_tested() -> None:
     game = connected("Left", "Right", "Pause", "A", frozen=(50, 10**9))
-    found = find_away_buttons(game, SIGN)
+    found = find_away_buttons(game, SIGN, moments=0)
     assert found is not None
     assert found.leads == ()
     assert dict(found.taps) == {"Left": (), "Right": (), "Pause": (), "A": ()}
@@ -383,7 +387,7 @@ def test_ac4_each_tap_is_exactly_lead_then_tap_and_control_asked_at_once(
             adapter.logging = True
 
     monkeypatch.setattr(stopping, "control", spy)
-    found = find_away_buttons(game, SIGN, leads=(10, 45), tap=3)
+    found = find_away_buttons(game, SIGN, leads=(10, 45), tap=3, moments=0)
     assert found is not None
     assert found.leads == (10, 45)
     assert list(found.taps) == ["Left", "Pause", "A", "Right"]  # the emulator's order
@@ -409,7 +413,7 @@ def test_ac4_each_tap_is_exactly_lead_then_tap_and_control_asked_at_once(
 
 def test_ac4_a_lead_of_0_taps_at_once() -> None:
     game = connected("Left", "Right", "A")
-    found = find_away_buttons(game, SIGN, leads=(0,), tap=1)
+    found = find_away_buttons(game, SIGN, leads=(0,), tap=1, moments=0)
     assert found is not None
     assert found.leads == (0,)
     sets = [e for e in game.events if e[0] == "set" and e[1] == ("A",)]
@@ -425,7 +429,7 @@ def test_ac4_none_from_control_counts_as_away(monkeypatch: pytest.MonkeyPatch) -
         return seen if len(calls) <= 3 else None  # the first and the two leads answered
 
     monkeypatch.setattr(stopping, "control", spy)
-    found = find_away_buttons(connected("Left", "Right", "A"), SIGN)
+    found = find_away_buttons(connected("Left", "Right", "A"), SIGN, moments=0)
     assert found is not None
     assert found.leads == (60, 200)
     assert found.away == ("Left", "Right", "A")
@@ -438,7 +442,7 @@ def test_ac5_no_usable_sign_plays_nothing() -> None:
     for sign in ((), (("WORK", 0, "Right", "Left"),)):  # none, or in an area not offered
         game = connected()
         before = snapshot(game)
-        assert find_away_buttons(game, sign) is None
+        assert find_away_buttons(game, sign, moments=0) is None
         assert snapshot(game) == before
         assert game.advances == 0
         assert game.made == 0
@@ -468,7 +472,7 @@ def test_ac5_bad_leads_and_tap_are_refused_before_anything_is_played(
     game = connected()
     before = snapshot(game)
     with pytest.raises(InvalidValueError):
-        find_away_buttons(game, SIGN, **kwargs)
+        find_away_buttons(game, SIGN, **kwargs, moments=0)
     assert snapshot(game) == before
     assert game.advances == 0
     assert game.events == []
@@ -509,7 +513,7 @@ def test_ac6_the_game_is_put_back_and_nothing_is_written() -> None:
     game.advance_frames(2)
     game.set_buttons(())
     before = snapshot(game)
-    found = find_away_buttons(game, SIGN)
+    found = find_away_buttons(game, SIGN, moments=0)
     assert found is not None
     assert found.away == ("Pause", "Blink")
     assert snapshot(game) == before
@@ -519,7 +523,7 @@ def test_ac6_the_game_is_put_back_and_nothing_is_written() -> None:
 
 def total_advances() -> int:
     game = connected("Left", "Right", "Pause", "A")
-    find_away_buttons(game, SIGN)
+    find_away_buttons(game, SIGN, moments=0)
     return game.advances
 
 
@@ -535,7 +539,7 @@ def test_ac6_on_an_error_the_game_is_put_back_and_the_error_raised(point: str) -
     game.advance_frames(1)  # advance 1
     before = snapshot(game)
     with pytest.raises(AdapterError):
-        find_away_buttons(game, SIGN)
+        find_away_buttons(game, SIGN, moments=0)
     assert game.advances == at
     assert snapshot(game) == before
     assert game.states == {}

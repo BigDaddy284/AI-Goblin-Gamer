@@ -699,6 +699,13 @@ EVERY_NOW = [
     # Updated on purpose by T-748d4: its text, said after the controls are learned and the stop
     # buttons found; there was none between these two.
     "step 2 of 7: finding the buttons that take control away",
+    # Updated on purpose by T-752a (plan change 1): what the button test is doing at each moment,
+    # said after its text; there were none between these two. Measured: the practice game, seed
+    # 13, WHOLE (the 2 leads and 10 moments reached by play).
+    *(
+        f"step 2 of 7: finding the buttons that take control away: moment {k} of 12"
+        for k in range(1, 13)
+    ),
     "step 2 of 7: learning what buttons do together",
     # Updated on purpose by T-748d5: the setback finder's texts, said after "together" and before
     # the exploring plays; there were none between these. Measured: the practice game, seed 13,
@@ -1332,6 +1339,24 @@ T751B_REQUESTS = {
     "set_buttons": 403,
 }
 T751B_STATES = 4
+
+# T-752a (plan change 1): the button test goes on at moments reached by play (2 leads and 10
+# play moments, each button tapped at each, control waited for when away). Measured on T-752a's
+# branch against main (a2ddb00) with each checkout's own helpers, on the practice game (seeds 13
+# and 99 with SMALL, 13 with WHOLE) and the scripted side-scroller (SMALL, frames only;
+# runs/T-752a/build/measure/): the frames and requests below, the same in all of them; every
+# step text (as T8 reads it), every finding (as ``without_views`` gives it) and every other
+# ``now`` text is main's.
+T752A_PLAYED = 10220
+T752A_REQUESTS = {
+    "advance_frames": 5138,
+    "current_frame": 5138,
+    "load_state": 318,
+    "read_memory": 4920,
+    "release_state": 94,
+    "save_state": 94,
+    "set_buttons": 568,
+}
 T751B_WAY_LINE = "   started where the user handed the game over (frame 100)"
 T751B_CLAIM = "handed over by the user at frame 100"
 T751B_ON_MAIN = {  # the pad's buttons that steer -> main's step 2 line and play start claim
@@ -1806,22 +1831,26 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
         + T748B2_SMALL_PLAYED  # T-748b2: + T748B2_SMALL_PLAYED
         + SETBACK_SMALL_PLAYED  # T-748d5: + SETBACK_SMALL_PLAYED
         + T751B_PLAYED  # T-751b: + T751B_PLAYED
+        + T752A_PLAYED  # T-752a: + T752A_PLAYED
     )
-    assert dict(game.requests) == with_t741(  # T-751b: + T751B_REQUESTS
-        with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
-            with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
-                with_t741(  # T-741: was with_t736(...) alone
-                    with_t741(  # T-743: + T743_SMALL_REQUESTS
-                        with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                        T741_SMALL_REQUESTS,
+    assert dict(game.requests) == with_t741(  # T-752a: + T752A_REQUESTS
+        with_t741(  # T-751b: + T751B_REQUESTS
+            with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
+                with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+                    with_t741(  # T-741: was with_t736(...) alone
+                        with_t741(  # T-743: + T743_SMALL_REQUESTS
+                            with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                            T741_SMALL_REQUESTS,
+                        ),
+                        T743_SMALL_REQUESTS,
                     ),
-                    T743_SMALL_REQUESTS,
+                    T748B2_SMALL_REQUESTS,
                 ),
-                T748B2_SMALL_REQUESTS,
+                SETBACK_SMALL_REQUESTS,
             ),
-            SETBACK_SMALL_REQUESTS,
+            T751B_REQUESTS,
         ),
-        T751B_REQUESTS,
+        T752A_REQUESTS,
     )
 
 
@@ -2014,26 +2043,30 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
                 + T748B2_SMALL_PLAYED  # T-748b2: + T748B2_SMALL_PLAYED
                 + SETBACK_SMALL_PLAYED  # T-748d5: + SETBACK_SMALL_PLAYED
                 + T751B_PLAYED  # T-751b: + T751B_PLAYED
+                + T752A_PLAYED  # T-752a: + T752A_PLAYED
             )
-            assert dict(game.requests) == with_t741(  # T-751b: + T751B_REQUESTS
-                with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
-                    with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
-                        with_t741(  # T-741: was with_t736(...) alone
-                            with_t741(  # T-743: + T743_SMALL_REQUESTS
-                                with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                                T741_SMALL_REQUESTS,
+            assert dict(game.requests) == with_t741(  # T-752a: + T752A_REQUESTS
+                with_t741(  # T-751b: + T751B_REQUESTS
+                    with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
+                        with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+                            with_t741(  # T-741: was with_t736(...) alone
+                                with_t741(  # T-743: + T743_SMALL_REQUESTS
+                                    with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                                    T741_SMALL_REQUESTS,
+                                ),
+                                T743_SMALL_REQUESTS,
                             ),
-                            T743_SMALL_REQUESTS,
+                            T748B2_SMALL_REQUESTS,
                         ),
-                        T748B2_SMALL_REQUESTS,
+                        SETBACK_SMALL_REQUESTS,
                     ),
-                    SETBACK_SMALL_REQUESTS,
+                    T751B_REQUESTS,
                 ),
-                T751B_REQUESTS,
+                T752A_REQUESTS,
             )
         else:  # the side-scroller: step 3 skipped, as on main
             # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED; T-741: + its own
-            # T-748d5: + SETBACK_SMALL_PLAYED; T-751b: + T751B_PLAYED
+            # T-748d5: + SETBACK_SMALL_PLAYED; T-751b: + T751B_PLAYED; T-752a: + T752A_PLAYED
             assert sum(frames) == (
                 played
                 + ADDED_PLAYED
@@ -2041,6 +2074,7 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
                 + T741_SCROLLER_PLAYED
                 + SETBACK_SMALL_PLAYED
                 + T751B_PLAYED
+                + T752A_PLAYED
             )
         return
     assert demo.complete
@@ -2051,6 +2085,7 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     # T-748b2: + T748B2_WHOLE_PLAYED and T748B2_WHOLE_REQUESTS
     # T-748d5: + SETBACK_WHOLE_PLAYED and SETBACK_WHOLE_REQUESTS
     # T-751b: + T751B_PLAYED and T751B_REQUESTS
+    # T-752a: + T752A_PLAYED and T752A_REQUESTS
     assert sum(frames) == (
         played
         + ADDED_PLAYED
@@ -2059,24 +2094,30 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
         + T748B2_WHOLE_PLAYED
         + SETBACK_WHOLE_PLAYED
         + T751B_PLAYED
+        + T752A_PLAYED
     )
     assert dict(game.requests) == with_t741(
         with_t741(
             with_t741(
-                with_t741(  # T-743: + T743_WHOLE_REQUESTS
-                    with_t741(
-                        dict(
-                            Counter(MAIN_REQUESTS_WHOLE) + ADDED_REQUESTS + Counter(PART_F_REQUESTS)
+                with_t741(
+                    with_t741(  # T-743: + T743_WHOLE_REQUESTS
+                        with_t741(
+                            dict(
+                                Counter(MAIN_REQUESTS_WHOLE)
+                                + ADDED_REQUESTS
+                                + Counter(PART_F_REQUESTS)
+                            ),
+                            T741_WHOLE_REQUESTS,
                         ),
-                        T741_WHOLE_REQUESTS,
+                        T743_WHOLE_REQUESTS,
                     ),
-                    T743_WHOLE_REQUESTS,
+                    T748B2_WHOLE_REQUESTS,
                 ),
-                T748B2_WHOLE_REQUESTS,
+                SETBACK_WHOLE_REQUESTS,
             ),
-            SETBACK_WHOLE_REQUESTS,
+            T751B_REQUESTS,
         ),
-        T751B_REQUESTS,
+        T752A_REQUESTS,
     )
     # without T-704's work, in this same run: the frames and requests it adds and nothing else
     plain = Counted(13)

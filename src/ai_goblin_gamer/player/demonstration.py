@@ -465,7 +465,11 @@ def _find_away_buttons(state: _Run) -> str:
     adapter, book = state.adapter, state.notebook
     assert book is not None
     state.now(NOW_AWAY)
-    found = find_away_buttons(adapter, usable_sign(adapter, play_sign(book)))
+    found = find_away_buttons(
+        adapter,
+        usable_sign(adapter, play_sign(book)),
+        progress=lambda text: state.now(f"{NOW_AWAY}: {text}"),  # the moment it is at (T-752a)
+    )
     if found is None:
         LOG.info("Buttons that take control away: not tested (no sign of play)")
         return AWAY_NOT_TESTED

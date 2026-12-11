@@ -895,3 +895,98 @@ def test_tested_at_play_moments_alone_is_not_not_tested() -> None:
         (), 8, 1, {"A": ()}, (), ("play 1",), {"A": ("in control",)}, (True,), (), 3
     )
     assert record.claim() == "no button takes control away"
+
+
+# --- check round 1 (C6, C21, C22, C25) ----------------------------------------------------------
+
+
+def judged_and_not() -> AwayButtons:
+    """3 judged moments (the leads 10, 20, 30) and 2 not (the play moments: the go ends by
+    itself at frame 400); Pause heard at the leads 10 and 20 and at the play moments, ignored at
+    the lead 30 (so the old rule doesn't find it)."""
+    game = connected(ignore=[(25, 40)], frozen=[(400, 10**9)])
+    found = find_away_buttons(game, SIGN, leads=(10, 20, 30), moments=2)
+    assert found is not None
+    return found
+
+
+def test_c6_the_rule_counts_against_the_judged_moments_alone() -> None:
+    found = judged_and_not()
+    assert found.moments == ("lead 10", "lead 20", "lead 30", "play 1", "play 2")
+    assert found.judged == (True, True, True, False, False)
+    assert found.marks["Pause"] == ("stays away", "stays away", "in control") + ("stays away",) * 2
+    assert found.taps["Pause"] == (True, True, False)  # not the old rule's
+    # 2 of the 3 judged: more than half of them (though not more than half of the 5 usable)
+    assert stays(found, "Pause") == 2
+    assert found.ends == ("Pause",)
+    assert found.away == ("Pause",)
+
+
+def test_c21_c22_the_claim_counts_the_judged_moments_alone() -> None:
+    found = judged_and_not()
+    assert found.claim() == (
+        "Pause ends play (after a tap control did not come back within 900 frames, "
+        "at 2 of 3 moments)"
+    )
+
+
+def test_c25_none_from_control_at_the_moments_counts_as_not_in_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    old_part = 1 + 2 + 4 * 2  # the first ask, the two leads, each button at each lead
+
+    def spy(adapter: Played, opposed: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        seen = real_control(adapter, opposed, **kwargs)
+        return seen if len(calls) <= old_part else None  # every ask at the moments: None
+
+    monkeypatch.setattr(stopping, "control", spy)
+    game = connected("Left", "Right", "Pause", "A")
+    found = find_away_buttons(game, SIGN)
+    assert found is not None
+    assert found.leads == (60, 200)
+    assert found.away == ("Pause",)  # the old rule's, from the asks answered
+    # no play step was in control (each tried AWAY_TRIES times, AWAY_RESTARTS times over), and
+    # no moment usable: nothing held for the tap is not in control
+    assert found.moments == ()
+    assert found.ends == ()
+    assert found.asked == AWAY_TRIES * AWAY_RESTARTS + 2  # the play steps, the two leads' asks
+    assert len(calls) == old_part + found.asked
+
+
+class Tracked(Played):
+    """Remembers whether A was held since the lab last loaded a state."""
+
+    a_since_load = False
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        self.a_since_load = self.a_since_load or Button("A") in pressed
+        super()._do_set_buttons(pressed)
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        self.a_since_load = False
+        super()._do_load_state(handle)
+
+
+def test_c25_none_at_a_buttons_asks_is_stays_away(monkeypatch: pytest.MonkeyPatch) -> None:
+    # control answers None at every ask after A's tap from a moment: A "stays away" there
+    def spy(adapter: Tracked, opposed: Any, **kwargs: Any) -> Any:
+        after_a = adapter.a_since_load
+        seen = real_control(adapter, opposed, **kwargs)
+        adapter.a_since_load = after_a  # control's own holds and loads don't count
+        return None if after_a else seen
+
+    monkeypatch.setattr(stopping, "control", spy)
+    game = Tracked(("Left", "Right", "A"))
+    game.connect()
+    found = find_away_buttons(game, SIGN, leads=(60,), moments=0)
+    assert found is not None
+    assert found.away == ("A",)  # the old rule: None after A's tap counts as away (as today)
+    game = Tracked(("Left", "Right", "A"))
+    game.connect()
+    found = find_away_buttons(game, SIGN, leads=(60,), moments=1)
+    assert found is not None
+    assert found.moments[0] == "lead 60"
+    assert found.marks["A"][0] == "stays away"
+    assert found.marks["Left"][0] == "in control"

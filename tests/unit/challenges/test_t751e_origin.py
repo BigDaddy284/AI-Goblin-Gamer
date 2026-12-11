@@ -6,11 +6,13 @@ test stands in for the user: it brings the game to a moment and hands it over (`
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hand_over import bring_to_play
 from scroller_game import GAME, RIGHT, Scroller, lab_notebook
 
 from ai_goblin_gamer.adapters import StateHandle
@@ -30,9 +32,12 @@ from ai_goblin_gamer.challenges.runs import GONE, RUNS, _begin
 from ai_goblin_gamer.cheats import CheatEngine
 from ai_goblin_gamer.core import Button, InvalidValueError, StorageError
 from ai_goblin_gamer.observation.recording import FrameRecord
+from ai_goblin_gamer.player import demonstration
+from ai_goblin_gamer.player.demonstration import DemoSettings, StepOutcome, demonstrate
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.runs_view import details, start_text
-from ai_goblin_gamer.understanding import Notebook
+from ai_goblin_gamer.understanding import Notebook, hand_over
+from practice_adapter import PracticeAdapter
 
 CHALLENGE = Challenge("a level, no cheats", Finish.LEVEL, ())
 FRAMES = 40
@@ -272,3 +277,78 @@ def test_ac5_a_state_saved_before_any_start_is_still_refused() -> None:
     with pytest.raises(InvalidValueError) as raised:
         _begin(game, unknown)
     assert str(raised.value) == REFUSED
+
+
+# --- check round 1 (AC 4, C11): the real demonstration's starting point, and a dirty start ------
+
+SHORT = DemoSettings(
+    explore_frames=60,
+    limit_frames=20,
+    reach_frames=60,
+    attempt_frames=60,
+    tries=1,
+    practise_frames=200,
+    reach_most=60,
+    setback_rounds=(1_000,),
+)
+
+
+def test_ac4_the_real_demonstration_gives_the_starting_point_step_2_saved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    game = PracticeAdapter(7)
+    bring_to_play(game)  # the test stands in for the user (T-751b's helper)
+    found: list[bool] = []  # step 2 has looked at the handed-over game
+    saved: list[StateHandle] = []  # the states saved after that, in order
+    look, save = hand_over, game.save_state  # what step 2 calls, from where it is made
+
+    def looking(adapter: Any) -> Any:
+        try:
+            return look(adapter)
+        finally:
+            found.append(True)
+
+    def saving() -> StateHandle:
+        handle = save()
+        if found:
+            saved.append(handle)
+        return handle
+
+    monkeypatch.setattr(demonstration, "hand_over", looking)
+    monkeypatch.setattr(game, "save_state", saving)
+    result = demonstrate(game, settings=SHORT)
+    assert result.steps[1].outcome is StepOutcome.DONE
+    assert result.start is not None
+    assert result.start == saved[0]  # step 2's: the first state saved once the game was handed over
+    assert game.state_history(result.start).origin == USER_START
+    assert game.state_history(result.start).clean_start
+
+
+class Frozen(Scroller):
+    """The scroller with nothing ever moving: the lab can't steer it, so step 2 saves no
+    starting point."""
+
+    def _do_advance_frames(self, count: int) -> None:
+        self.frame += count
+
+
+def test_ac4_a_demonstration_that_saved_no_starting_point_gives_none() -> None:
+    game = Frozen()
+    game.connect()
+    result = demonstrate(game, settings=SHORT)
+    assert result.steps[1].outcome is StepOutcome.NOT_DONE
+    assert result.start is None
+    assert game.handed_over
+
+
+def test_c11_a_replay_from_a_known_state_that_isnt_a_clean_start_says_so() -> None:
+    game, book, engine, start = handed_over()
+    run = run_from(game, book, engine, start)
+    game.write_memory("RAM", 9, b"\x01", source="test")
+    dirty = game.save_state()
+    crafted = dataclasses.replace(run, start=dirty.id)  # a damaged or crafted kept run
+    replayed = prove_counted_run(game, engine, book, crafted)
+    assert not replayed.proven
+    assert replayed.proof is not None
+    assert replayed.proof.reason == f"can't start the replay the same way: {REFUSED}"
+    assert replayed.proof.verdict is None

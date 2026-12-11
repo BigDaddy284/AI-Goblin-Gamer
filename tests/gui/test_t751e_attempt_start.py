@@ -11,18 +11,22 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from hand_over import bring_to_play
 from PySide6.QtWidgets import QApplication
 from qt_wait import WAIT_S, wait_until
-from scroller_game import GAME, Gated, lab_notebook
+from scroller_game import GAME, NO_DAMAGE, Gated, lab_notebook
 
 from ai_goblin_gamer.adapters import StateHandle
 from ai_goblin_gamer.challenges import USER_START, load_counted_runs
 from ai_goblin_gamer.challenges.runs import GONE
-from ai_goblin_gamer.player.demonstration import Demonstration
+from ai_goblin_gamer.cheats import CheatEngine
+from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.player.demonstration import Demonstration, DemoSettings
 from ai_goblin_gamer.storage import GameStore
-from ai_goblin_gamer.ui.attempt_view import NOT_YET
+from ai_goblin_gamer.ui.attempt_view import NOT_YET, AttemptJob
 from ai_goblin_gamer.ui.main_window import NEED_CHALLENGE, NEED_START, MainWindow
 from ai_goblin_gamer.ui.runs_view import details
+from practice_adapter import PracticeAdapter
 
 
 class Recorded(Gated):
@@ -209,3 +213,55 @@ def test_ac3_a_run_whose_starting_point_is_gone_says_so_and_the_tab_stays_usable
         assert load_counted_runs(window.store) == kept  # nothing kept was changed
     finally:
         window.close()
+
+
+# --- check round 1 (AC 4, C12; C20): a real demonstration in the window; the job's start ----------
+
+SHORT = DemoSettings(
+    explore_frames=60,
+    limit_frames=20,
+    reach_frames=60,
+    attempt_frames=60,
+    tries=1,
+    practise_frames=200,
+    reach_most=60,
+    setback_rounds=(1_000,),
+)
+
+
+def test_ac4_after_a_real_demonstration_start_attempt_is_offered_from_its_starting_point(
+    qapp: QApplication,
+) -> None:
+    game = PracticeAdapter(7)
+    window = MainWindow(adapter_factory=lambda: game, demo_settings=SHORT)
+    window.show()
+    try:
+        window.game_view.connect_emulator()
+        bring_to_play(game)  # the test stands in for the user (T-751b's helper)
+        assert window.lab_view.start()  # the window's own "Take over from here"
+        wait_until(qapp, lambda: not window.lab_view.busy, 600.0)
+        result = window.lab_view.result
+        assert result is not None
+        assert result.start is not None
+        assert game.state_history(result.start).origin == USER_START
+        assert window.start == result.start
+        # "finish a level", chosen though the lab hasn't seen one end yet (it can't be judged
+        # yet; what is offered here is the start)
+        window.challenge_builder.finish.setCurrentIndex(0)
+        window.challenge_builder.set_button.click()
+        assert window.attempt_view.ready_label.text() == ""
+        assert start_offered(window)
+        job = window.attempt_view.job
+        assert job is not None
+        assert job.start == result.start
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("start", ["s1", 3, object()])
+def test_c20_an_attempt_jobs_start_must_be_a_save_state(start: object) -> None:
+    game = Recorded()
+    game.connect()
+    book = lab_notebook(game)
+    with pytest.raises(InvalidValueError, match="expected a StateHandle or None"):
+        AttemptJob(game, CheatEngine(game), book, NO_DAMAGE, start=start)  # type: ignore[arg-type]

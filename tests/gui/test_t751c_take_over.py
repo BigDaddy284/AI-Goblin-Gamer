@@ -234,6 +234,39 @@ def test_ac3_the_hint_with_the_real_worker(qapp: QApplication) -> None:
     assert not label.isHidden()
 
 
+# --- plan change 1: the longer text needs no more room ------------------------------------------
+
+
+@pytest.mark.parametrize("lay_out_sections", [False, True])
+def test_pc1_the_lab_view_needs_no_more_width_than_with_the_old_text(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch, lay_out_sections: bool
+) -> None:
+    new = LabView(ByHand(), clock=Clock(), lay_out_sections=lay_out_sections)
+    new.show()
+    qapp.processEvents()
+    assert new.start_button.text() == "Take over from here"
+    monkeypatch.setattr(lab_view, "START_LAB", "Start the lab")
+    old = LabView(ByHand(), clock=Clock(), lay_out_sections=lay_out_sections)
+    old.show()
+    qapp.processEvents()
+    assert old.start_button.text() == "Start the lab"
+    assert new.minimumSizeHint().width() <= old.minimumSizeHint().width()
+    new.close()
+    old.close()
+
+
+def test_pc1_the_button_text_is_whole_at_the_windows_usual_size(qapp: QApplication) -> None:
+    window = MainWindow(adapter_factory=lambda: PracticeAdapter(3))
+    try:
+        window.show()
+        qapp.processEvents()
+        button = window.lab_view.start_button
+        assert button.text() == "Take over from here"
+        assert button.width() >= button.sizeHint().width()
+    finally:
+        window.close()
+
+
 # --- AC 4: the press takes the game over first --------------------------------------------------
 
 

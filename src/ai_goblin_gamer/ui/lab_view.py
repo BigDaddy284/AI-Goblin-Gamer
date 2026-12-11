@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -215,6 +216,7 @@ class LabView(QWidget):
         self.ending.timeout.connect(self.end_video)
         self.now: Callable[[], datetime] = datetime.now  # for a video's name
         self._build(screen, lay_out_sections)
+        self._may_narrow(self.start_button)
         self.worker.busy_changed.connect(self._worker_busy)
         self._update_start()
 
@@ -271,6 +273,15 @@ class LabView(QWidget):
             seen.addWidget(self.screen_label)
             seen.addWidget(self.thinking)
             layout.addWidget(seen)
+
+    def _may_narrow(self, button: QPushButton) -> None:
+        """The start button's text is longer than its old "Start the lab" (T-751c, plan change
+        1): it gives up width when the window is narrow, down to the Stop button's, so the
+        window needs no more room than before. Whole at the window's usual size."""
+        policy = button.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Policy.Preferred)
+        button.setSizePolicy(policy)
+        button.setMinimumWidth(self.stop_button.minimumSizeHint().width())
 
     @staticmethod
     def _label(name: str, text: str) -> QLabel:

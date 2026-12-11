@@ -20,6 +20,7 @@ from ai_goblin_gamer.cheats import (
     Cheat,
     CheatEngine,
     CheatsOnError,
+    CheatStatus,
     check_limits,
     find_running_out_costs,
 )
@@ -64,7 +65,7 @@ from ai_goblin_gamer.understanding import (
     usable_sign,
     views_finding,
 )
-from ai_goblin_gamer.understanding.starting import NEAR_STEP
+from ai_goblin_gamer.understanding.starting import NEAR_STEP, Opposed
 
 LOG = logging.getLogger(__name__)
 
@@ -420,19 +421,28 @@ SETBACK_LABEL = "what goes down at a setback"
 SETBACK_NOT_LOOKED = f"{SETBACK_LABEL}: not looked for (no sign of play)"
 
 
+def _sign_and_moves(state: _Run) -> tuple[Opposed, list[tuple[Button, ...]]]:
+    """The sign of play the lab can read and its own moves, each move's buttons in the
+    emulator's order: what the setback finder plays with (T-748d5) and the no-setback cheat's
+    test plays again (T-751d)."""
+    adapter, book = state.adapter, state.notebook
+    assert book is not None
+    caps = adapter.capabilities
+    options = moves(caps.buttons, 1, together=learned_together(book), leave_out=stop_buttons(book))
+    chosen = [tuple(b for b in caps.buttons if b in option.steps[0]) for option in options]
+    return usable_sign(adapter, play_sign(book)), chosen
+
+
 def _find_setback(state: _Run) -> str:
     """Find the value that goes down at a setback, from the start of play, with the lab's own
     moves (T-748d5): step 2's line on it. The game is put back where it was."""
     adapter, book = state.adapter, state.notebook
     assert book is not None
     state.now(NOW_SETBACK)
-    caps = adapter.capabilities
-    options = moves(caps.buttons, 1, together=learned_together(book), leave_out=stop_buttons(book))
-    # each move's buttons in the emulator's order
-    chosen = [tuple(b for b in caps.buttons if b in option.steps[0]) for option in options]
+    sign, chosen = _sign_and_moves(state)
     search = find_setback(
         adapter,
-        usable_sign(adapter, play_sign(book)),
+        sign,
         chosen,
         rounds=state.settings.setback_rounds,
         progress=lambda text: state.now(f"{NOW_SETBACK}: {text}"),
@@ -597,6 +607,7 @@ def _reach(state: _Run) -> bool:
     lines = [practised_line(practice)]
     state.decide(SCOUT_WITH_CHEATS)
     state.now(NOW_SCOUTING)
+    sign, chosen = _sign_and_moves(state)  # the no-setback cheat's test plays them (T-751d)
     reach = reach_further(
         adapter,
         engine,
@@ -608,13 +619,29 @@ def _reach(state: _Run) -> bool:
         start=state.start,
         store=state.store,
         inputs=state.plays[0] if state.plays else None,  # T-736: the lives cheat's test plays it
+        opposed=sign,
+        moves=chosen,
     )
     if reach.practice is not None:
         state.network = reach.practice.network
     state.cheat = reach.cheat  # made and tested, whether or not it reached anywhere new
     lines.append(reach.line)
+    setback = reach.setback
+    if setback is not None:  # T-751d
+        LOG.info(
+            "Step 3's cheat: %s (%s): %s",
+            setback.cheat.description,
+            setback.cheat.status.value,
+            setback.reason,
+        )
+    if setback is not None and setback.status is not CheatStatus.WORKS:
+        # it did not work, so the lives search ran: its cheat and test first
+        lines.append(f"cheat: {setback.cheat.description} ({setback.cheat.status.value})")
+        lines.append(f"the cheat's test: {setback.reason}")
     if reach.cheat is not None:
         lines.append(f"cheat: {reach.cheat.description} ({reach.cheat.status.value})")
+    if setback is not None and setback.status is CheatStatus.WORKS and reach.setback_line:
+        lines.append(reach.setback_line)
     if reach.lives_line is not None:  # each lives value whose cheat was tested (T-736)
         lines.append(reach.lives_line)
     for value, (was, now) in sorted(reach.new.items()):

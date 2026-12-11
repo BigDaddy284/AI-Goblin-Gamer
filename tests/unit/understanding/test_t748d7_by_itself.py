@@ -136,7 +136,13 @@ def only(record: PlayRecord) -> SetbackCandidate:
 def test_ac1_two_falls_across_stretches_that_ended_by_themselves_are_a_candidate() -> None:
     record = story(5, ITSELF, 4, ITSELF, 3)
     assert [s.pressed for s in record.stretches] == [False, False]
-    assert only(record) == candidate(falls=2, fell_at=(0, 1), lowest=3, highest=5)
+    assert only(record) == candidate(
+        falls=2,
+        fell_at=(0, 1),
+        lowest=3,
+        highest=5,
+        fell_from=5,  # Updated on purpose by T-751d (new field)
+    )
 
 
 def test_ac1_the_same_falls_across_pressed_stretches_are_none() -> None:
@@ -151,7 +157,13 @@ def test_ac1_the_same_falls_across_pressed_stretches_are_none() -> None:
 def test_ac2_a_small_fall_across_a_pressed_stretch_is_not_in_the_candidate() -> None:
     record = story(5, ITSELF, 4, ITSELF, 3, PRESS, 2)
     assert [s.pressed for s in record.stretches] == [False, False, True]
-    assert only(record) == candidate(falls=2, fell_at=(0, 1), lowest=2, highest=5)
+    assert only(record) == candidate(
+        falls=2,
+        fell_at=(0, 1),
+        lowest=2,
+        highest=5,
+        fell_from=5,  # Updated on purpose by T-751d (new field)
+    )
 
 
 def test_ac2_a_small_fall_across_a_pressed_stretch_breaks_the_staircase() -> None:
@@ -171,14 +183,26 @@ def test_ac3_a_rise_across_a_stretch_that_ended_by_itself_counts_against() -> No
 
 def test_ac3_the_same_rise_across_a_pressed_stretch_counts_for() -> None:
     record = story(5, ITSELF, 4, ITSELF, 3, PRESS, 6)
-    assert only(record) == candidate(falls=2, rises=1, fell_at=(0, 1), lowest=3, highest=6)
+    assert only(record) == candidate(
+        falls=2,
+        rises=1,
+        fell_at=(0, 1),
+        lowest=3,
+        highest=6,
+        fell_from=5,  # Updated on purpose by T-751d (new field)
+    )
 
 
 def test_ac3_ten_falls_and_one_rise_by_itself_kept_nine_not() -> None:
     assert IN_CONTROL_SHARE == (1, 10)
     ten = story(*staircase(30, 10), ITSELF, 40)
     assert only(ten) == candidate(
-        falls=10, rises=1, fell_at=tuple(range(10)), lowest=20, highest=40
+        falls=10,
+        rises=1,
+        fell_at=tuple(range(10)),
+        lowest=20,
+        highest=40,
+        fell_from=30,  # Updated on purpose by T-751d (new field)
     )
     assert setback_candidates(story(*staircase(30, 9), ITSELF, 40)) == ()
 
@@ -187,7 +211,12 @@ def test_ac3_a_big_fall_by_itself_counts_the_same_as_a_rise() -> None:
     drop = SMALL_FALL + 1
     ten = story(*staircase(60, 10), ITSELF, 50 - drop)
     assert only(ten) == candidate(
-        falls=10, big_falls=1, fell_at=tuple(range(10)), lowest=50 - drop, highest=60
+        falls=10,
+        big_falls=1,
+        fell_at=tuple(range(10)),
+        lowest=50 - drop,
+        highest=60,
+        fell_from=60,  # Updated on purpose by T-751d (new field)
     )
     assert setback_candidates(story(*staircase(60, 9), ITSELF, 51 - drop)) == ()
     # a fall of SMALL_FALL by itself is a small fall: an eleventh, not against it
@@ -205,7 +234,14 @@ def pressed_changes(count: int) -> list[int | str]:
 def test_ac3_one_change_in_control_two_falls_and_eight_pressed_changes_kept_seven_not() -> None:
     eight = story(5, ITSELF, 4, ITSELF, 3, 2, *pressed_changes(8))
     assert only(eight) == candidate(
-        falls=2, rises=4, big_falls=4, in_control=1, fell_at=(0, 1), lowest=2, highest=30
+        falls=2,
+        rises=4,
+        big_falls=4,
+        in_control=1,
+        fell_at=(0, 1),
+        lowest=2,
+        highest=30,
+        fell_from=5,  # Updated on purpose by T-751d (new field)
     )
     assert setback_candidates(story(5, ITSELF, 4, ITSELF, 3, 2, *pressed_changes(7))) == ()
 
@@ -218,7 +254,13 @@ def test_ac4_rises_and_big_falls_count_every_stretch() -> None:
     record = story(*staircase(30, 10), ITSELF, 25, PRESS, 60, PRESS, 40)
     assert [s.pressed for s in record.stretches] == [False] * 11 + [True, True]
     assert only(record) == candidate(
-        falls=10, rises=2, big_falls=1, fell_at=tuple(range(10)), lowest=20, highest=60
+        falls=10,
+        rises=2,
+        big_falls=1,
+        fell_at=tuple(range(10)),
+        lowest=20,
+        highest=60,
+        fell_from=30,  # Updated on purpose by T-751d (new field)
     )
 
 
@@ -311,6 +353,12 @@ def main_rule(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
     return tuple(c for _, c in found)
 
 
+def as_main(found: tuple[SetbackCandidate, ...]) -> tuple[SetbackCandidate, ...]:
+    """Updated on purpose by T-751d: the candidates without ``fell_from``, the new last field
+    that ``main``'s rule never had (each one's own is checked by T-751d's finder tests)."""
+    return tuple(dataclasses.replace(c, fell_from=0) for c in found)
+
+
 def falls_only_record(seed: int) -> PlayRecord:
     """A random record with no pressed stretch, whose values only ever stay or fall by 1 to
     ``SMALL_FALL`` (in control too): no rise and no big fall."""
@@ -344,7 +392,8 @@ def no_rise_nor_big_fall(record: PlayRecord) -> bool:
 def test_ac4_as_main_on_records_with_no_press_rise_or_big_fall(seed: int) -> None:
     record = falls_only_record(seed)
     assert no_rise_nor_big_fall(record)
-    assert setback_candidates(record) == main_rule(record)
+    # Updated on purpose by T-751d: assert setback_candidates(record) == main_rule(record)
+    assert as_main(setback_candidates(record)) == main_rule(record)
 
 
 def test_ac4_the_random_records_give_candidates_and_none() -> None:
@@ -361,7 +410,8 @@ def test_ac4_as_main_on_the_hand_made_records_with_no_press_rise_or_big_fall() -
         story(5, ITSELF, 4, 3, ITSELF, 2),
     ):
         assert no_rise_nor_big_fall(record)
-        assert setback_candidates(record) == main_rule(record)
+        # Updated on purpose by T-751d: assert setback_candidates(record) == main_rule(record)
+        assert as_main(setback_candidates(record)) == main_rule(record)
 
 
 # --- scripted games -----------------------------------------------------------------------------
@@ -513,7 +563,8 @@ def test_ac4_as_main_on_a_long_play_of_a_scripted_game() -> None:
         assert no_rise_nor_big_fall(kept)
         found = setback_candidates(kept)
         assert [columns[c.address] for c in found] == [COUNT]
-        assert found == main_rule(kept)
+        # Updated on purpose by T-751d: assert found == main_rule(kept)
+        assert as_main(found) == main_rule(kept)
         # on the whole record the two differ only by what rises across a stretch by itself
         assert [c.address for c in setback_candidates(record)] == [COUNT]
     finally:

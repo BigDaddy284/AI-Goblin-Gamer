@@ -37,6 +37,14 @@ from ai_goblin_gamer.cheats.scouting import (
     save_scouting_run,
     scout,
 )
+from ai_goblin_gamer.cheats.setback import (
+    NO_SETBACK,
+    SETBACK_TEST,
+    SETBACK_TEST_MORE,
+    SetbackTest,
+    setback_hold,
+    test_setback_hold,
+)
 from ai_goblin_gamer.cheats.testing import CheatTest, try_cheat
 from ai_goblin_gamer.understanding.places import value_places
 
@@ -44,6 +52,9 @@ __all__ = [
     "INFINITE_LIVES",
     "LIVES_TRIES",
     "MAX_CHEAT_BYTES",
+    "NO_SETBACK",
+    "SETBACK_TEST",
+    "SETBACK_TEST_MORE",
     "Cheat",
     "CheatEngine",
     "CheatKind",
@@ -60,6 +71,7 @@ __all__ = [
     "RunOutOutcome",
     "ScoutSettings",
     "ScoutingRun",
+    "SetbackTest",
     "cheat_from_record",
     "cheat_id",
     "cheat_to_record",
@@ -77,6 +89,8 @@ __all__ = [
     "save_scouting_run",
     "scout",
     "search_lives",
+    "setback_hold",
+    "test_setback_hold",
     "try_cheat",
     "value_places",
 ]

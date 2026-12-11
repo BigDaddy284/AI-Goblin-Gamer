@@ -14,6 +14,7 @@ in it is any real game's.
 
 from __future__ import annotations
 
+import dataclasses
 import random
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -38,11 +39,14 @@ from ai_goblin_gamer.core import (
     GoblinError,
     InvalidValueError,
 )
+from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import (
     BACK_CHECK,
     BACK_PATIENCE,
     IN_CONTROL_SHARE,
+    SETBACK,
     Check,
+    Notebook,
     PlayRecord,
     PlayStart,
     ProofVerdict,
@@ -53,6 +57,7 @@ from ai_goblin_gamer.understanding import (
     Stretch,
     find_setback,
     setback_candidates,
+    setback_place,
     setbacks,
 )
 from ai_goblin_gamer.understanding.setbacks import LONG_CHECK, LONG_LOST, MOVE_FRAMES, long_play
@@ -380,7 +385,14 @@ def only(record: PlayRecord) -> SetbackCandidate:
 def test_ac4a_a_fall_by_itself_and_one_at_a_go_end_are_a_candidate() -> None:
     record = story(3, AWAY_, 2, AWAY_, end(1), 3)
     assert [s.ended for s in record.stretches] == [False, True]
-    assert only(record) == candidate(falls=2, ended_falls=1, fell_at=(0,), lowest=1, highest=3)
+    assert only(record) == candidate(
+        falls=2,
+        ended_falls=1,
+        fell_at=(0,),
+        lowest=1,
+        highest=3,
+        fell_from=3,  # T-751d
+    )
 
 
 def test_ac4b_falls_only_at_two_goes_ends_are_none() -> None:
@@ -524,8 +536,14 @@ def test_ac4f_with_no_go_end_the_rule_is_mains(seed: int) -> None:
     record = random_record(seed)
     assert not any(s.ended for s in record.stretches)
     found = setback_candidates(record)
-    assert found == main_rule(record)
+    # T-751d: fell_from is new; main's rule has none
+    assert tuple(dataclasses.replace(c, fell_from=0) for c in found) == main_rule(record)
     assert all(c.ended_falls == 0 for c in found)
+    for c in found:  # the highest value before a fall control came back from
+        tops = [
+            record.checks[record.stretches[i].before].memory["RAM"][c.address] for i in c.fell_at
+        ]
+        assert c.fell_from == max(tops)
 
 
 def test_ac4f_the_random_records_give_candidates_and_none() -> None:
@@ -647,3 +665,119 @@ def test_ac6_the_other_wordings_stay() -> None:
         "not found: 1 value fell when the lab lost control, but avoiding the setback did not "
         "show which one counts them"
     )
+
+
+# --- T-751d AC 1: the highest value it fell from with control given back --------------------
+
+
+@pytest.mark.parametrize(
+    ("tokens", "fell_from", "highest"),
+    [
+        # a count 2, 1, 0 that shows 255 after a go's end, then a new go from 2
+        ((2, AWAY_, 1, AWAY_, 0, AWAY_, end(255), 2, AWAY_, 1), 2, 255),
+        # a fall at a go's end from 6 does not count
+        ((6, AWAY_, end(5), 3, AWAY_, 2, AWAY_, 1), 3, 6),
+        # a fall across a pressed stretch from 6 does not count
+        ((6, PRESS, 3, AWAY_, 2, AWAY_, 1), 3, 6),
+        # 9, reached only by a rise (at a go's end), does not count
+        ((3, AWAY_, 2, AWAY_, 1, AWAY_, end(9)), 3, 9),
+    ],
+    ids=["255 after the go's end", "a fall at a go's end", "a pressed fall", "a rise"],
+)
+def test_t751d_ac1_fell_from_is_the_highest_value_before_a_fall_control_came_back_from(
+    tokens: tuple[int | str | tuple[str, int], ...], fell_from: int, highest: int
+) -> None:
+    found = only(story(*tokens))
+    assert (found.fell_from, found.highest) == (fell_from, highest)
+
+
+def test_t751d_ac1_fell_from_is_the_last_field_and_0_by_default() -> None:
+    assert list(SetbackCandidate.__dataclass_fields__)[-1] == "fell_from"
+    assert SetbackCandidate("RAM", 0, 2, 0, 0, 0, (0, 1), 0, 3).fell_from == 0
+
+
+# --- T-751d AC 2: the first go's end and every go's end of the round's long play --------------
+
+TWO_GOES = (3, AWAY_, 2, AWAY_, AWAY_, end(1), 3, AWAY_, 2, AWAY_, end(1), 3)
+
+
+def test_t751d_ac2_the_first_go_end_and_the_go_ends_of_a_record() -> None:
+    # checks 0 to 11 at 0, 100, ... 1,100: a fall by itself (0 to 2), a go ended (2 to 5), a fall
+    # by itself (6 to 8), a go ended (8 to 10)
+    record = story(*TWO_GOES)
+    assert [(s.before, s.after, s.ended) for s in record.stretches] == [
+        (0, 2, False),
+        (2, 5, True),
+        (6, 8, False),
+        (8, 10, True),
+    ]
+    assert setbacks._goes(record) == ((200, 500, 1), (500, 1_000))
+    assert setbacks._goes(story(3, AWAY_, 2, AWAY_, 1)) == (None, ())
+    # a pressed stretch before the first go's end is not one control came back from by itself
+    assert setbacks._goes(story(3, PRESS, 3, AWAY_, 2, AWAY_, end(1), 3)) == ((400, 600, 1), (600,))
+
+
+def test_t751d_ac2_the_round_and_the_finding_keep_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    game = connected()
+    kept = game.save_state()  # the stretches' states, held by the record until it is let go
+    record = story(*TWO_GOES)
+    record = PlayRecord(
+        record.checks,
+        tuple(
+            Stretch(s.before, s.after, s.pressed, s.waited, kept, kept, s.ended)
+            for s in record.stretches
+        ),
+        60_000,
+        1,
+        False,
+    )
+    plays: list[dict[str, Any]] = []
+
+    def played(*_args: Any, **kwargs: Any) -> PlayRecord:
+        plays.append(kwargs)
+        return record
+
+    proof = SetbackProof(ProofVerdict.PROVED, (0, 2), 12, 6, 0, 0, 6, 1_200)
+    monkeypatch.setattr(setbacks, "long_play", played)
+    monkeypatch.setattr(setbacks, "prove", lambda *_a, **_k: proof)
+    found = find_setback(game, SIGN, MOVES, rounds=(60_000,), seed=4, restart=True)
+    assert found is not None
+    (played_round,) = found.rounds
+    assert (played_round.first_end, played_round.go_ends) == ((200, 500, 1), (500, 1_000))
+    assert plays[0]["seed"] == 4
+    assert list(SetbackRound.__dataclass_fields__)[-2:] == ["first_end", "go_ends"]
+    finding = found.to_finding()
+    details = finding.evidence[0].details
+    assert {k: details[k] for k in ("seed", "fell_from", "ended", "first_end", "go_ends")} == {
+        "seed": 4,
+        "fell_from": 3,
+        "ended": 2,
+        "first_end": (200, 500, 1),
+        "go_ends": (500, 1_000),
+    }
+    assert finding.claim == found.claim()  # its words don't change
+    book = Notebook(game.game_id())
+    book.record(finding)
+    place = setback_place(book)
+    assert place is not None
+    assert place[1] == details
+    with GameStore(tmp_path, game.game_id()) as store:
+        book.save(store)
+        again = Notebook.load(store)
+    back = again.get(SETBACK)
+    assert back is not None
+    assert back.evidence[0].details == details
+    again_place = setback_place(again)
+    assert again_place is not None
+    assert again_place[1]["first_end"] == (200, 500, 1)
+    assert again_place[1]["go_ends"] == (500, 1_000)
+
+
+def test_t751d_ac2_a_round_with_no_go_ended_has_none() -> None:
+    game = connected()
+    found = find_setback(game, SIGN, MOVES, rounds=(200,), restart=True)
+    assert found is not None
+    assert found.rounds[0].ended == 0
+    assert (found.rounds[0].first_end, found.rounds[0].go_ends) == (None, ())

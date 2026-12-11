@@ -243,6 +243,8 @@ def test_the_constants() -> None:
         "candidates",
         "proofs",
         "ended",  # T-751b (plan step 2: Round gains a last field ``ended``); was not there
+        "first_end",  # Updated on purpose by T-751d (plan step 2): new last fields
+        "go_ends",
     }
     assert [f.name for f in dataclasses.fields(SetbackSearch)] == ["rounds"]
 
@@ -599,6 +601,12 @@ def test_ac6_the_finding_by_hand_kept_and_given_back(tmp_path: Path) -> None:
         "checks": played.checks,
         "stretches": played.stretches,
         "by_press": played.by_press,
+        # Updated on purpose by T-751d (plan step 2): the five new keys
+        "seed": played.seed,
+        "fell_from": cand.fell_from,
+        "ended": played.ended,
+        "first_end": played.first_end,
+        "go_ends": played.go_ends,
     }
     assert cand.highest == 200
     assert cand.lowest <= 200 - cand.falls  # a fall in a stretch still open at the end counts

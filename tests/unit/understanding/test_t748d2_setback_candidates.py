@@ -140,6 +140,7 @@ def test_ac1_three_falls_then_back_up() -> None:
         fell_at=(0, 1, 2),
         lowest=1,
         highest=4,
+        fell_from=4,  # Updated on purpose by T-751d: the new last field (was its default, 0)
     )
 
 

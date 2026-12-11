@@ -37,7 +37,10 @@ from ai_goblin_gamer.cheats import (
     CheatStatus,
     LivesSearch,
     LivesTest,
+    SetbackTest,
     search_lives,
+    setback_hold,
+    test_setback_hold,
 )
 from ai_goblin_gamer.cheats.lives import LIVES_CHECK_EVERY, LIVES_TEST_FRAMES
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
@@ -61,6 +64,7 @@ from ai_goblin_gamer.understanding import (
     rejudge_end_of_level,
 )
 from ai_goblin_gamer.understanding.places import usable, value_places
+from ai_goblin_gamer.understanding.starting import Opposed
 
 REASON = "infinite lives on, only to reach a part of the game not reached before"
 LABEL = f"reaching further ({REASON}); it never counts"
@@ -96,6 +100,7 @@ class Reach:
     reason: str = REASON
     practice: Practice | None = None  # the network's practice with the cheat, if it played
     lives: tuple[LivesTest, ...] = ()  # each lives value whose cheat was tested (T-736)
+    setback: SetbackTest | None = None  # the no-setback cheat's test, if one was made (T-751d)
 
     @property
     def line(self) -> str:
@@ -110,6 +115,11 @@ class Reach:
     def lives_line(self) -> str | None:
         """Step 3's line on each lives value whose cheat was tested, if any (T-736)."""
         return LivesSearch(self.lives).line if self.lives else None
+
+    @property
+    def setback_line(self) -> str | None:
+        """Step 3's line on the no-setback cheat's test, if it was tested (T-751d)."""
+        return None if self.setback is None else f"the cheat's test: {self.setback.reason}"
 
     @property
     def counts(self) -> bool:
@@ -201,6 +211,8 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
     store: GameStore | None = None,
     seed: int = 0,
     inputs: Sequence[Sequence[Button]] | None = None,
+    opposed: Opposed | None = None,
+    moves: Sequence[Sequence[Button]] | None = None,
 ) -> Reach:
     """Make, test and play with an infinite-lives cheat; the game is put back afterwards.
 
@@ -214,6 +226,11 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
     ``network``: with no progress value named, the network chooses and learns (see the
     module's docstring), from ``start`` (the moment it is called at when None), keeping it in
     ``store`` when given; with one named it is not used.
+
+    First (T-751d) the no-setback cheat (``setback_hold``): made, and with ``opposed``,
+    ``moves`` and ``start`` all given, tested (``test_setback_hold``). When it works it is the
+    cheat played on with and the lives search is not run; anything else: the lives search as
+    before. ``Reach.setback`` says what its test found either way.
     """
     _check_reach(adapter, engine, notebook, frames, chunk, settings)
     if most is not None and _whole(most, "most") < frames:
@@ -224,28 +241,15 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
         raise InvalidValueError(f"expected a Network, got {network!r}")
     if start is not None and not isinstance(start, StateHandle):
         raise InvalidValueError(f"start must be a save state, got {start!r}")
-    search = search_lives(
-        adapter,
-        engine,
-        notebook,
-        inputs=inputs,
-        start=start,
-        frames=LIVES_TEST_FRAMES,
-        every=LIVES_CHECK_EVERY,
-    )
-    last = search.last
-    if last is None:
-        return Reach(ReachOutcome.NO_CHEAT, None)
-    tested, lives = last.cheat, search.tried
-    if last.status is CheatStatus.FAILED:
-        return Reach(ReachOutcome.CHEAT_FAILED, tested, lives=lives)
-    if last.status is not CheatStatus.WORKS:
-        return Reach(ReachOutcome.CHEAT_UNJUDGED, tested, lives=lives)
+    made = _cheat(adapter, engine, notebook, inputs, start, opposed, moves)
+    if isinstance(made, Reach):
+        return made
+    tested, lives, setback = made
     places = _progress_places(notebook)
     if not places and not adapter.capabilities.supports(Capability.SCREEN):
         # "Further" is judged only by progress values, and without screens one can't be
         # found (a scene change can't be seen): nothing is played (T-729).
-        return Reach(ReachOutcome.CANT_JUDGE, tested, lives=lives)
+        return Reach(ReachOutcome.CANT_JUDGE, tested, lives=lives, setback=setback)
     before = {s: int(p["max"]) for s, p in places.items()}
     tell = progress if progress is not None else (lambda _: None)
     limit = frames if most is None else most
@@ -278,7 +282,45 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
         reach = replace(_level_end(notebook, tested, played, recordings), practice=practice)
     else:
         reach = _further(notebook, tested, before, places, played, recordings, practice)
-    return replace(reach, lives=lives)
+    return replace(reach, lives=lives, setback=setback)
+
+
+def _cheat(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    notebook: Notebook,
+    inputs: Sequence[Sequence[Button]] | None,
+    start: StateHandle | None,
+    opposed: Opposed | None,
+    moves: Sequence[Sequence[Button]] | None,
+) -> tuple[Cheat, tuple[LivesTest, ...], SetbackTest | None] | Reach:
+    """The cheat to play on with, the lives values tried and the no-setback cheat's test; or,
+    when no cheat that works was found, what step 3 reached (nothing). The no-setback cheat
+    first (T-751d): when it works the lives search is not run."""
+    setback = None
+    hold = setback_hold(notebook)
+    if hold is not None and opposed is not None and moves is not None and start is not None:
+        setback = test_setback_hold(adapter, engine, notebook, hold, opposed, moves, start=start)
+    if setback is not None and setback.status is CheatStatus.WORKS:
+        return setback.cheat, (), setback
+    search = search_lives(
+        adapter,
+        engine,
+        notebook,
+        inputs=inputs,
+        start=start,
+        frames=LIVES_TEST_FRAMES,
+        every=LIVES_CHECK_EVERY,
+    )
+    last = search.last
+    if last is None:
+        return Reach(ReachOutcome.NO_CHEAT, None, setback=setback)
+    tested, lives = last.cheat, search.tried
+    if last.status is CheatStatus.FAILED:
+        return Reach(ReachOutcome.CHEAT_FAILED, tested, lives=lives, setback=setback)
+    if last.status is not CheatStatus.WORKS:
+        return Reach(ReachOutcome.CHEAT_UNJUDGED, tested, lives=lives, setback=setback)
+    return tested, lives, setback
 
 
 def _check_reach(

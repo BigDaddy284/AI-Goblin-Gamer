@@ -10,6 +10,7 @@ practice game is reached through its adapter only (AC 7), by the lab's own way i
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import importlib.util
 import inspect
@@ -475,10 +476,17 @@ def random_record(seed: int) -> PlayRecord:
     return record_of(shared(checks), pressed=pressed)
 
 
+def as_main(found: tuple[SetbackCandidate, ...]) -> tuple[SetbackCandidate, ...]:
+    """Updated on purpose by T-751d: the candidates without ``fell_from``, the new last field
+    that ``main``'s rule never had (each one's own is checked by T-751d's finder tests)."""
+    return tuple(dataclasses.replace(c, fell_from=0) for c in found)
+
+
 @pytest.mark.parametrize("seed", range(40))
 def test_ac3_the_same_as_main_on_random_records_with_shared_objects(seed: int) -> None:
     record = random_record(seed)
-    assert setback_candidates(record) == on_main(record)
+    # Updated on purpose by T-751d: assert setback_candidates(record) == on_main(record)
+    assert as_main(setback_candidates(record)) == on_main(record)
 
 
 def test_ac3_the_random_records_share_objects_and_give_candidates_and_none() -> None:
@@ -510,7 +518,8 @@ def test_ac3_a_changing_byte_at_an_areas_last_address_and_first() -> None:
         shared([(h, {"RAM": area(f, v)}) for h, f, v in zip(held, firsts, lasts, strict=True)])
     )
     found = setback_candidates(record)
-    assert found == on_main(record)
+    # Updated on purpose by T-751d: assert found == on_main(record)
+    assert as_main(found) == on_main(record)
     assert [(c.region, c.address, c.falls) for c in found] == [("RAM", 0, 3), ("RAM", 31, 3)]
 
 
@@ -553,7 +562,8 @@ def test_ac3_the_same_as_main_on_t748d2s_hand_made_records(monkeypatch: pytest.M
             with pytest.raises(InvalidValueError):
                 on_main(record)
             raise
-        assert got == on_main(record)
+        # Updated on purpose by T-751d: assert got == on_main(record)
+        assert as_main(got) == on_main(record)
         seen.append(record)
         return got
 
@@ -592,7 +602,8 @@ def test_ac3_the_same_as_main_on_a_long_plays_record() -> None:
         a.memory["STILL"] is b.memory["STILL"]
         for a, b in zip(made.checks, made.checks[1:], strict=False)
     )
-    assert setback_candidates(made) == on_main(made)
+    # Updated on purpose by T-751d: assert setback_candidates(made) == on_main(made)
+    assert as_main(setback_candidates(made)) == on_main(made)
     record.release(game)
 
 

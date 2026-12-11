@@ -503,7 +503,9 @@ class Candidate:
     ``highest`` over all the checks. From a starting point (T-751b) ``falls`` counts the small
     falls across stretches that ended a go too, ``ended_falls`` those alone, and ``fell_at``
     holds only the falls across stretches control came back from (the only ones the proof
-    tries)."""
+    tries). ``fell_from`` (T-751d): the highest value it had at the check before a small fall
+    across a stretch control came back from by itself (neither pressed nor ended); 0 when it
+    had none."""
 
     region: str
     address: int
@@ -515,6 +517,7 @@ class Candidate:
     lowest: int
     highest: int
     ended_falls: int = 0
+    fell_from: int = 0
 
 
 def _areas(record: PlayRecord) -> tuple[tuple[str, int], ...]:
@@ -597,7 +600,10 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
     game was put back at the start after it) counts its small falls (``ended_falls`` those
     alone; ``fell_at`` never holds them); a rise or big fall across it is the game clearing its
     values as the go ends and is on neither side of the share; after it the staircase is cut.
-    A record with no such stretch gives what it gave before. Most falls first, then fewest
+    A record with no such stretch gives what it gave before. ``fell_from`` is the highest value
+    at the ``before`` check of a small fall across a stretch control came back from (T-751d): a
+    fall at a go's end, a fall across a pressed stretch and a value reached only by a rise
+    don't count. Most falls first, then fewest
     changes in control, then the areas in the record's order, then the address. Not a
     ``PlayRecord``: ``InvalidValueError``.
     """
@@ -634,6 +640,8 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
         falls = small.sum(axis=0)
         ended_falls = (small & ended).sum(axis=0)
         back_falls = small & came_back  # the only ones the proof tries
+        # the highest value before a small fall control came back from (T-751d)
+        fell_from = np.where(back_falls, befores, 0).max(axis=0)
         rises = (change > 0).sum(axis=0)
         big_falls = (change < -SMALL_FALL).sum(axis=0)
         other = (((change > 0) | (change < -SMALL_FALL)) & came_back).sum(axis=0)
@@ -657,6 +665,7 @@ def candidates(record: PlayRecord) -> tuple[Candidate, ...]:
                         lowest=int(lowest[column]),
                         highest=int(highest[column]),
                         ended_falls=int(ended_falls[column]),
+                        fell_from=int(fell_from[column]),
                     ),
                 )
             )
@@ -893,7 +902,10 @@ class Round:
     stretches the way back had to press at (``by_press``) and whether it stopped because
     nothing got back (``not_back``); its candidates (all, in order) and the proofs of the first
     of them, in order, as far as they were tried; ``ended``, the stretches of its long play
-    that ended a go (T-751b)."""
+    that ended a go (T-751b). Of its long play (T-751d): ``first_end``, the first stretch that
+    ended a go (the play frame of the check before it, the play frame of the check at its end,
+    the number of stretches before it that control came back from by itself), None when no go
+    ended; ``go_ends``, the play frame of every go's end check, in order."""
 
     frames: int
     seed: int
@@ -905,6 +917,24 @@ class Round:
     candidates: tuple[Candidate, ...]
     proofs: tuple[Proof, ...]
     ended: int = 0
+    first_end: tuple[int, int, int] | None = None
+    go_ends: tuple[int, ...] = ()
+
+
+def _goes(record: PlayRecord) -> tuple[tuple[int, int, int] | None, tuple[int, ...]]:
+    """Of a long play's record (T-751d): the first stretch that ended a go (the play frame of
+    the check before it, of the check at its end, and the stretches before it that control came
+    back from by itself, neither pressed nor ended), None when none did; and the play frame of
+    every go's end check, in order."""
+    checks = record.checks
+    go_ends = tuple(checks[s.after].frame for s in record.stretches if s.ended)
+    back = 0
+    for stretch in record.stretches:
+        if stretch.ended:
+            return (checks[stretch.before].frame, checks[stretch.after].frame, back), go_ends
+        if not stretch.pressed:
+            back += 1
+    return None, go_ends
 
 
 def _named(candidate: Candidate) -> str:
@@ -1034,6 +1064,12 @@ class Search:
                 "checks": last.checks,
                 "stretches": last.stretches,
                 "by_press": last.by_press,
+                # T-751d: what the no-setback cheat is made and tested from
+                "seed": last.seed,
+                "fell_from": candidate.fell_from,
+                "ended": last.ended,
+                "first_end": last.first_end,
+                "go_ends": last.go_ends,
             },
         )
         tried = Evidence(
@@ -1204,6 +1240,7 @@ def _search(
         if record is None:
             return None
         try:
+            first_end, go_ends = _goes(record)
             found = candidates(record)
             proofs: list[Proof] = []
             for candidate in found[:FIND_TRIED]:
@@ -1229,6 +1266,8 @@ def _search(
                 candidates=found,
                 proofs=tuple(proofs),
                 ended=sum(1 for s in record.stretches if s.ended),
+                first_end=first_end,
+                go_ends=go_ends,
             )
         )
         if proofs and proofs[-1].verdict is ProofVerdict.PROVED:

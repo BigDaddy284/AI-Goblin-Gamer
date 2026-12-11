@@ -1,7 +1,11 @@
 """The lab at work on the Game tab (DESIGN.md §6 and §10).
 
-"Start the lab" runs the demonstration (DESIGN.md §10) on the connected game, on the window's
-lab worker (A-019): it connects, maps the game, makes and tests a cheat, turns every cheat
+"Take over from here" is the hand-over (CLAUDE.md §6, the user's decision of 10 December 2026):
+the user brings the game to its starting moment in EmuHawk with the emulator's own controls,
+pauses there and presses it; the lab takes the game at that press (``take_over``, before
+anything else is asked of the emulator) and the user does not touch the game after it. It then
+runs the demonstration (DESIGN.md §10) on the connected game, on the window's lab worker
+(A-019): it connects, maps the game, makes and tests a cheat, turns every cheat
 off, attempts a challenge from a clean start, shows the verdict and replays the pass. Every
 frame it plays shows on the Game tab's screen, with the values it has named read out live and a
 speed badge (AI vision, DESIGN.md §6.1), and each step appears as it is done beside the page of
@@ -70,7 +74,20 @@ from ai_goblin_gamer.ui.vision import Vision
 from ai_goblin_gamer.ui.vision_view import show_vision
 from ai_goblin_gamer.understanding import Finding, Notebook
 
-START_LAB = "Start the lab"
+START_LAB = "Take over from here"
+# Shown under the buttons while a game is connected and the lab is not at work (T-751c).
+HAND_OVER_HINT = (
+    "EmuHawk is paused while the lab is connected. In EmuHawk, unpause (the Pause key), play "
+    "to the moment the lab should start from, pause there, then press Take over from here and "
+    "leave the game to the lab. To start the game again, use Emulation > Hard Reset in EmuHawk "
+    "(Reboot Core breaks the connection)."
+)
+CANT_TAKE_OVER = (
+    "The lab can't take the game over: {}. A starting point must be a moment nothing has "
+    "changed. Close EmuHawk, start it again from the Game tab, play to the moment and press "
+    "Take over from here."
+)
+COULDNT_TAKE_OVER = "The lab couldn't take the game over: {}"
 WORKING_TEXT = "The lab is at work. Every input comes from the lab."
 STOPPING_TEXT = "Stopping at the next frame."
 STOPPED_TEXT = "Stopped. Every cheat is off; what the unfinished run learned wasn't kept."
@@ -213,6 +230,7 @@ class LabView(QWidget):
         self.ready_label = QLabel()
         self.ready_label.setObjectName("labReady")
         self.ready_label.setWordWrap(True)
+        self.hint_label = self._label("labHint", HAND_OVER_HINT)
         self.status_label = QLabel()
         self.status_label.setObjectName("labStatus")
         self.status_label.setWordWrap(True)
@@ -234,6 +252,7 @@ class LabView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(buttons)
+        layout.addWidget(self.hint_label)
         layout.addWidget(self.status_label)
         layout.addWidget(self.frames_label)
         layout.addWidget(self.video_label)
@@ -252,6 +271,13 @@ class LabView(QWidget):
             seen.addWidget(self.screen_label)
             seen.addWidget(self.thinking)
             layout.addWidget(seen)
+
+    @staticmethod
+    def _label(name: str, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName(name)
+        label.setWordWrap(True)
+        return label
 
     def sections(self) -> tuple[Section, ...]:
         """What this view shows besides its own lines, for an owner that places them itself:
@@ -425,6 +451,8 @@ class LabView(QWidget):
     def _update_start(self) -> None:
         self.ready_label.setText("" if self.adapter is not None else NOT_YET + self._reason)
         self.start_button.setEnabled(self.adapter is not None and not self.worker.busy)
+        # How to hand the game over: while a game is connected and the lab is not at work.
+        self.hint_label.setHidden(self.adapter is None or self.busy or self.worker.busy)
 
     @Slot(bool)
     def _worker_busy(self, _busy: bool) -> None:
@@ -455,6 +483,8 @@ class LabView(QWidget):
         """Start the demonstration on the lab worker. False if it can't start now."""
         adapter, settings = self.adapter, self.settings
         if adapter is None or self.worker.busy:
+            return False
+        if not self._take_over(adapter):
             return False
         self.end_video()  # one still going on through the last run's end card
         self.busy = True
@@ -515,6 +545,20 @@ class LabView(QWidget):
                 adapter.watch_frames(None)
 
         self.worker.start(running, adapter, work)
+        return True
+
+    def _take_over(self, adapter: EmulatorAdapter) -> bool:
+        """The hand-over, here at the press, on the window's thread: the game stops where the
+        user left it before anything else is asked of the emulator (the speed the worker sets
+        can't move the moment). Refused: the status line says why and nothing else changes."""
+        try:
+            adapter.take_over()
+        except InvalidValueError as error:
+            self.status_label.setText(CANT_TAKE_OVER.format(error))
+            return False
+        except GoblinError as error:
+            self.status_label.setText(COULDNT_TAKE_OVER.format(error))
+            return False
         return True
 
     def _store(self, adapter: EmulatorAdapter) -> GameStore | None:

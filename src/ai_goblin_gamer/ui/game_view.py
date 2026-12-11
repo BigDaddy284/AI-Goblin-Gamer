@@ -14,7 +14,10 @@ from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import Capability, GoblinError
 from ai_goblin_gamer.ui.emuhawk import Launcher
 
-REFRESH_MS = 50
+# The screen is asked for four times a second while the lab is not at work (T-751c): while the
+# user plays, EmuHawk's bridge looks for a request only on every 12th wake, so each can wait
+# about 100 ms, and asking more often only holds the user's game up.
+REFRESH_MS = 250
 WAIT_POLL_MS = 100
 BRIDGE_SCRIPT = "goblin_bridge.lua"
 NO_ADAPTER_TEXT = "No emulator connection is available yet."

@@ -383,12 +383,28 @@ comm.socketServerSetTimeout(10)
 send("HELLO goblin-bridge " .. PROTOCOL)
 event.onexit(function() client.unpause() end)
 
+-- The waiting loop. While EmuHawk is unpaused (the user playing to the moment to hand over) a
+-- script waiting in emu.yield() is woken twice for every frame, and each look for a message
+-- holds EmuHawk's own thread for up to the socket's time-out (10 ms): looking on every wake ran
+-- the game at half speed. So while unpaused the bridge looks only on every IDLE_SKIP-th wake
+-- (a message then waits at most that many wakes, about 100 ms); while paused, when the lab is
+-- at work and nothing runs, it looks on every wake. After a look the count starts again.
+local IDLE_SKIP = 12
+local wakes = 0
+
 while running do
-  local message = comm.socketServerResponse()
-  if message ~= nil and message ~= "" then
-    handle(message)
+  if client.ispaused() or wakes >= IDLE_SKIP then
+    wakes = 0
+    local message = comm.socketServerResponse()
+    if message ~= nil and message ~= "" then
+      handle(message)
+    else
+      emu.yield()
+      wakes = wakes + 1
+    end
   else
     emu.yield()
+    wakes = wakes + 1
   end
 end
 

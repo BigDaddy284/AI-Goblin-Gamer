@@ -43,7 +43,7 @@ The lab sends commands: `<id> <COMMAND> [args...] #<n>` (the check, above), wher
 
 | Command | Args | OK payload | Lua used |
 |---|---|---|---|
-| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `6` since T-632, `5` since T-631, `4` since T-624b, `3` since T-623d, `2` since T-622a; the lab refuses any other) | `comm.socketServerSend` |
+| (bridge, on connect) | – | `HELLO goblin-bridge <protocol>` (protocol `7` since T-751a, `6` since T-632, `5` since T-631, `4` since T-624b, `3` since T-623d, `2` since T-622a; the lab refuses any other) | `comm.socketServerSend` |
 | `CAPS` | – | domains `hex(name):size` comma list; `;`; buttons `hex(name)` comma list; optionally `;` and the domains EmuHawk lists but can't read, `hex(name)` comma list (a domain is offered only if its first and last bytes can be read; some cores list domains that throw when read) | `memory.getmemorydomainlist`, `memory.getmemorydomainsize`, `memory.read_bytes_as_array`, `joypad.get` |
 | `GAME` | – | `<system> <hash>` | `emu.getsystemid`, `gameinfo.getromhash` |
 | `FRAME` | – | frame number | `emu.framecount` |
@@ -58,6 +58,7 @@ The lab sends commands: `<id> <COMMAND> [args...] #<n>` (the check, above), wher
 | `LOAD` | id | frame number, then what changed | `memorysavestate.loadcorestate` |
 | `FORGET` | `hex(domain)` comma list (protocol 6) | – | none: the bridge stops reporting those domains |
 | `DROP` | id | – | `memorysavestate.removestate` (added in T-510a: frees a state the lab no longer needs) |
+| `PAUSE` | – (protocol 7, T-751a) | frame number, then what changed | `client.pause`: the user's hand-over; EmuHawk stops where the user left the game |
 | `BYE` | – | – | bridge stops and unpauses |
 
 Notes:
@@ -77,6 +78,10 @@ Notes:
 - **Analog controls.** On some systems `joypad.get()` also returns analog controls with numbers as values (for example stick axes). Those are not on/off buttons, so the bridge reports only the entries whose value is a boolean; `joypad.set` in 2.11.1 ignores names that aren't buttons anyway. The bridge learns the buttons once a game is open, because with `--lua=` it can start before there is a controller. Analog input is not supported yet.
 - **Dropping states** (T-510a): thinking ahead makes a save state for every imagined future, so the lab drops each one when it's done with it. `DROP` calls `memorysavestate.removestate`. **[verify T-119]** that memory use stays flat over a long thinking-ahead session and that other states still load after one is dropped.
 - **Power-on** (needed for clean-start challenge runs) is `POWERON`, which calls `client.reboot_core()` and replies with `emu.framecount()` (added in T-501) and, since protocol 6, what changed. **[verify T-119]** that it restarts the game as a power-on would, what the frame count is afterwards, that the Lua script keeps running across it, and that save states made before it can still be loaded.
+
+- **The hand-over** (`PAUSE`, protocol 7, T-751a). The user brings the game to its starting moment in EmuHawk with EmuHawk's own controls, pauses there and presses "Take over from here". The lab sends `PAUSE`: EmuHawk is paused (it may be already) and, because the user played frames the lab did not ask for, the reply tells the frame number and every piece that differs from what the lab was last told, as after `POWERON`. From then on the lab never sends `POWERON` on that connection; when a go ends it loads the starting point it saved.
+- **The waiting loop** (T-751c). Between requests the bridge waits in `emu.yield()`. While EmuHawk is unpaused (the user playing to the moment to hand over) EmuHawk wakes a yielding script twice a frame (in `MainForm.ProgramRunLoop` and in `LuaConsole.UpdateAfter`, 2.11.1), and each look for a message (`comm.socketServerResponse()`, with the socket's 10 ms time-out) holds EmuHawk's own thread. Looking on every wake ran the game at 29 to 31 frames a second (25 with the Game tab's screen asked every 50 ms) on a real EmuHawk (BizHawk 2.11.1 on Linux, the planner's stand, 10 December 2026). So the bridge looks on every wake while EmuHawk is paused (`client.ispaused()`: the lab at work, nothing running) and on every 12th wake (`IDLE_SKIP`) while it is unpaused; after a look the count starts again. A request sent while the user plays then waits at most 12 wakes, about 100 ms. Measured on the same stand: 60 frames a second with nothing asked and with the screen asked every 250 ms (the Game tab's rate since T-751c), `PAUSE` answered in about 100 ms while the user plays and at once while EmuHawk is paused. `ADVANCE` ends paused, so the lab's next request is taken on the next wake. The protocol is unchanged (still 7).
+- **The user's Reboot Core** (reading of T-751a's branch on the stand). Emulation > Reboot Core (Ctrl+R) restarts EmuHawk's scripts: the bridge greets again on the same connection, the lab's next request ends with "protocol error: unexpected reply 'HELLO goblin-bridge N'", and the save states the lab made are gone. Emulation > Hard Reset and Soft Reset press the console's own buttons and restart no script. The window tells the user to use Hard Reset to start the game again; the lab connecting again by itself after a restart is a later task.
 
 ## 4. Failure handling (T-118)
 

@@ -39,10 +39,18 @@ Getting started
    again). EmuHawk opens with the right settings and the app's script
    already loaded.
 5. In EmuHawk, open your game (File > Open ROM). The app connects by itself
-   and shows the game.
-6. Press "Start the lab" and leave it: the lab looks at the game, learns how
-   it works and fills in the Map, Cheats and Notebook tabs. Every input
-   comes from the lab; you never play.
+   and shows the game. EmuHawk is paused while the app is connected.
+6. In EmuHawk, unpause (the Pause key) and play to the moment the lab should
+   start from: past the title and menus, to where you can move the player
+   (the start of a level, say). Pause there. Then press "Take over from
+   here" and leave the game alone: from then on every input comes from the
+   lab, which goes back to your moment whenever a go ends. The lab looks at
+   the game, learns how it works and fills in the Map, Cheats and Notebook
+   tabs. If the lab says it can't steer the game there, play on to a moment
+   where the player can move and press "Take over from here" again.
+   To start the game from its beginning, use Emulation > Hard Reset in
+   EmuHawk (Reboot Core breaks the connection: then close EmuHawk and press
+   "Start EmuHawk" again). Your moment lasts while EmuHawk stays open.
    While the lab works, leave EmuHawk's window and menus alone: a menu left
    open, or the window being moved, holds the game up. The lab waits up to
    5 minutes for it, then stops and says so.
@@ -50,7 +58,8 @@ Getting started
    sound may be choppy) and puts it back to normal speed afterwards.
 7. On the Challenges tab, set a challenge and press "Start attempt". A pass
    counts only with every cheat off, and only once its replay is proven.
-   "Record a video" (beside "Start the lab") keeps a video of what you see.
+   "Record a video" (beside "Take over from here") keeps a video of what you
+   see.
 
 Arranging the Game tab
 Each section of the Game tab (Thinking ahead, The rules, Discoveries and

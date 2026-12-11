@@ -37,6 +37,10 @@ class MockEmuHawk:
     - some cores list memory domains that can't be read (or only partly): ``broken`` maps such
       an extra domain's name to its size and the addresses that throw when read. They are
       listed first; one with any such address throws when written, too.
+    - ``looks`` counts the times the script asked the socket for a message (T-751c). With
+      ``by_hand`` (set before ``start``) the script's ``emu.yield()`` returns only when the
+      test wakes it (``wake``), so a test counts wakes as EmuHawk would give them: one frame
+      runs per wake while unpaused, none while paused.
     """
 
     def __init__(
@@ -95,6 +99,13 @@ class MockEmuHawk:
         self.lost_bytes: list[bytes] = []
         self.messages: list[bytes] = []  # every message handed to the script, whole
         self.frame_delay = 0.0  # seconds each frame takes to run (a slow core)
+        self.looks = 0  # comm.socketServerResponse calls: the script looking for a message
+        # Wakes given by the test (``by_hand``): the script yields until one is given.
+        self.by_hand = False
+        self._wakes = threading.Condition()
+        self._wakes_given = 0  # wakes the test has given
+        self.woken = 0  # wakes the script has taken
+        self.yielded = 0  # times the script has called emu.yield()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -159,6 +170,7 @@ class MockEmuHawk:
         in digits up to a space, then exactly that many bytes. Whatever goes wrong on the way
         (a wait that runs out part-way, a length that isn't a number) gives "" and what was
         read so far is gone: the next call starts wherever the stream has got to."""
+        self.looks += 1
         if self._sock is None or self._lost or self._stop.is_set():
             return GONE
         try:
@@ -179,6 +191,39 @@ class MockEmuHawk:
             return ""
         except OSError:
             return GONE
+
+    def wake(self, count: int = 1, timeout: float = 5.0) -> None:
+        """``by_hand``: wake the yielding script ``count`` times, one wake at a time, each
+        waiting until the script has yielded again (it is waiting at its next wake)."""
+        assert self.by_hand, "wake() is for an EmuHawk woken by hand (by_hand = True)"
+        for _ in range(count):
+            with self._wakes:
+                if not self._wakes.wait_for(lambda: self.yielded > self.woken, timeout):
+                    raise TimeoutError("the script is not waiting in emu.yield()")
+                self._wakes_given += 1
+                self._wakes.notify_all()
+                target = self.woken + 1
+
+                def again(target: int = target) -> bool:  # taken, and yielding again
+                    return self.woken >= target and self.yielded > self.woken
+
+                if not self._wakes.wait_for(again, timeout):
+                    raise TimeoutError("the script did not yield again after the wake")
+
+    def _wait_for_wake(self) -> None:
+        """A yield: a moment's pause, or with ``by_hand`` until the test wakes the script."""
+        if not self.by_hand:
+            time.sleep(0.001)
+            return
+        with self._wakes:
+            self.yielded += 1
+            self._wakes.notify_all()
+            while self._wakes_given <= self.woken and not self._stop.is_set():
+                self._wakes.wait(0.05)
+            if self._stop.is_set():
+                raise RuntimeError("EmuHawk closed")
+            self.woken += 1
+            self._wakes.notify_all()
 
     def _drawn(self) -> None:
         self.shown = self.game.render()
@@ -281,7 +326,7 @@ class MockEmuHawk:
             step()
 
         def idle() -> None:
-            time.sleep(0.001)
+            self._wait_for_wake()
             if not self.paused and self.system != "NULL":  # unpaused, EmuHawk runs freely
                 self.free_frames += 1
                 self.game.step(tuple(name for name, down in self.pressed.items() if down))
@@ -336,6 +381,7 @@ class MockEmuHawk:
             "client": {
                 "pause": set_paused(True),
                 "unpause": set_paused(False),
+                "ispaused": lambda: self.paused,
                 "speedmode": set_speed,
                 "reboot_core": reboot_core,
             },

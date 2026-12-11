@@ -97,7 +97,8 @@ def test_no_game_controls(window: MainWindow) -> None:
             "Stop",
             "Replay",
             "Stop",
-            "Start the lab",
+            # was: "Start the lab", (T-751c: the button is the hand-over)
+            "Take over from here",
             "Stop",
             "Record a video",  # records the window; plays nothing
             *["Show details"] * 3,

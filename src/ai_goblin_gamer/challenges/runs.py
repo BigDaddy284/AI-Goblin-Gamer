@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import contextlib
 import threading
-from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
@@ -207,13 +207,28 @@ def _check_game(adapter: EmulatorAdapter, notebook: Notebook, challenge: Challen
         raise InvalidValueError("that notebook belongs to another game")
 
 
-def _same_moment(adapter: EmulatorAdapter, latest: FrameRecord) -> bool:
-    """Is the game still exactly where the run left it?"""
-    if adapter.current_frame() != latest.frame:
+def _same_moment(adapter: EmulatorAdapter, frame: Frame, whole: Mapping[str, bytes]) -> bool:
+    """Is the game still exactly where the run left it? ``whole`` is the latest reading of
+    every area a run recorded before T-753c (the writable ones, or all), however few the
+    run's recording keeps: the check is as strong as it was."""
+    if adapter.current_frame() != frame:
         return False
-    return all(
-        adapter.read_memory(name, 0, len(data)) == data for name, data in latest.memory.items()
-    )
+    return all(adapter.read_memory(name, 0, len(data)) == data for name, data in whole.items())
+
+
+def _read_whole(
+    adapter: EmulatorAdapter, names: tuple[str, ...], record: FrameRecord
+) -> dict[str, bytes]:
+    """One reading of each of ``names``, whole, at ``record``'s moment; a run holds only the
+    latest (T-753c). An area the record holds was read whole for it just now: its bytes are
+    that reading, so each area is read once a step."""
+    caps = adapter.capabilities
+    return {
+        name: record.memory[name]
+        if name in record.memory
+        else adapter.read_memory(name, 0, caps.region(name).size)
+        for name in names
+    }
 
 
 @dataclass(slots=True)
@@ -222,6 +237,7 @@ class _Played:
     inputs: list[tuple[str, ...]]
     rewinds: list[Frame]
     looked_ahead: list[Frame]
+    whole: dict[str, bytes] = field(default_factory=dict)  # the latest reading of every area
 
 
 def _check_watch(watch: Watch | None) -> None:
@@ -244,7 +260,9 @@ def _play(
     watch: Watch | None = None,
     challenge: Challenge | None = None,
 ) -> _Played:
+    every = _every_area(adapter)
     played = _Played(recorder.start(), [], [], [])
+    played.whole = _read_whole(adapter, every, played.latest)
     if challenge is not None:
         _tell(challenge, played.latest, 0, replay=False)
     first_progress = _progress(played.latest, place)
@@ -259,10 +277,11 @@ def _play(
         if not all(isinstance(b, Button) for b in held):
             raise InvalidValueError("the player must return Buttons")
         # Thinking ahead may load states, but must come back to exactly this moment.
-        if not _same_moment(adapter, played.latest):
+        if not _same_moment(adapter, played.latest.frame, played.whole):
             played.rewinds.append(played.latest.frame)
             break  # the real timeline was broken: the run ends here
         played.latest = recorder.step(held)
+        played.whole = _read_whole(adapter, every, played.latest)
         played.inputs.append(tuple(sorted(b.name for b in held)))
         if watch is not None:
             watch(played.latest)  # a real frame of the run, never an imagined one
@@ -302,7 +321,7 @@ def play_counted_run(  # noqa: PLR0913 - the run's parts, each a keyword after t
     origin = _origin(adapter, start)
     clean_start = adapter.history.clean_start
     writes_before = len(adapter.write_log)
-    recorder = _recorder(adapter)
+    recorder = _recorder(adapter, notebook)
     place = _level_place(notebook, challenge.finish)
     try:
         played = _play(adapter, recorder, player, place, max_frames, watch, challenge)
@@ -392,10 +411,42 @@ def _close(
     return record, verdict
 
 
-def _recorder(adapter: EmulatorAdapter) -> Recorder:
+def _every_area(adapter: EmulatorAdapter) -> tuple[str, ...]:
+    """The areas a counted run recorded before T-753c: the writable ones, or all when none
+    is. The same-moment check still compares every one of them."""
     regions = adapter.capabilities.regions
-    names = [r.name for r in regions if r.writable] or [r.name for r in regions]
-    return Recorder(adapter, names, screen=False)
+    return tuple(r.name for r in regions if r.writable) or tuple(r.name for r in regions)
+
+
+def _named_areas(value: object, named: set[str]) -> None:
+    """Every text under a ``region`` key in ``value``, nested mappings and lists searched."""
+    if isinstance(value, Mapping):
+        for key, inner in value.items():
+            if key == "region" and isinstance(inner, str):
+                named.add(inner)
+            _named_areas(inner, named)
+    elif isinstance(value, list | tuple):
+        for inner in value:
+            _named_areas(inner, named)
+
+
+def judged_areas(adapter: EmulatorAdapter, notebook: Notebook) -> tuple[str, ...]:
+    """The areas a counted run and its replay keep for every frame (T-753c): the emulator's
+    areas, in its own order, named under a ``region`` key anywhere in the details of any
+    evidence of any of the notebook's findings (a name the emulator doesn't have is left
+    out). With none named, the areas recorded before T-753c."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    named: set[str] = set()
+    for finding in notebook:
+        for evidence in finding.evidence:
+            _named_areas(evidence.details, named)
+    kept = tuple(r.name for r in adapter.capabilities.regions if r.name in named)
+    return kept or _every_area(adapter)
+
+
+def _recorder(adapter: EmulatorAdapter, notebook: Notebook) -> Recorder:
+    return Recorder(adapter, judged_areas(adapter, notebook), screen=False)
 
 
 # --- replay proof ---------------------------------------------------------------------------
@@ -436,7 +487,7 @@ def prove_counted_run(
         return replace(run, proof=ReplayProof(False, f"can't start the replay the same way: {exc}"))
     clean_start = adapter.history.clean_start
     writes_before = len(adapter.write_log)
-    recorder = _recorder(adapter)
+    recorder = _recorder(adapter, notebook)
     latest = recorder.start()
     if latest.frame.number != run.start_frame:
         reason = (

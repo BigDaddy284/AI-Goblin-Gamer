@@ -1,5 +1,6 @@
 """The player AI (layer 7): thinking ahead, practising and attempting challenges."""
 
+from ai_goblin_gamer.player.clean_run import CleanLine, find_clean_line
 from ai_goblin_gamer.player.exploring import explore_inputs, explorer_for
 from ai_goblin_gamer.player.player import (
     Aims,
@@ -35,6 +36,7 @@ __all__ = [
     "Aims",
     "AttemptReport",
     "AttemptSettings",
+    "CleanLine",
     "Evaluate",
     "Future",
     "Guard",
@@ -52,6 +54,7 @@ __all__ = [
     "attempt",
     "explore_inputs",
     "explorer_for",
+    "find_clean_line",
     "imagining",
     "moves",
     "replay_with_cheat",

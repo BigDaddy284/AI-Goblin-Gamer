@@ -10,12 +10,23 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
-from ai_goblin_gamer.challenges import Challenge, CountedRun, Finish, Outcome, Rule, RuleKind
+from ai_goblin_gamer.challenges import (
+    Challenge,
+    CountedRun,
+    Finish,
+    Outcome,
+    Rule,
+    RuleKind,
+    play_counted_run,
+    prove_counted_run,
+)
+from ai_goblin_gamer.challenges.runs import Player
 from ai_goblin_gamer.cheats import (
     Cheat,
     CheatEngine,
@@ -24,8 +35,9 @@ from ai_goblin_gamer.cheats import (
     check_limits,
     find_running_out_costs,
 )
-from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.core import Button, Capability, Frame, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.views import find_views
+from ai_goblin_gamer.player.clean_run import CleanLine, find_clean_line
 from ai_goblin_gamer.player.exploring import explore_inputs
 from ai_goblin_gamer.player.learning import Practice, practice_claim, practise
 from ai_goblin_gamer.player.network import Network
@@ -46,6 +58,9 @@ from ai_goblin_gamer.understanding import (
     SETBACK,
     Confidence,
     ControlEffect,
+    Evidence,
+    EvidenceKind,
+    Finding,
     LevelPlay,
     MappingSettings,
     Notebook,
@@ -67,6 +82,7 @@ from ai_goblin_gamer.understanding import (
     views_finding,
 )
 from ai_goblin_gamer.understanding.level_end import LEVEL_FRAMES, check_level_frames
+from ai_goblin_gamer.understanding.places import first_details
 from ai_goblin_gamer.understanding.starting import NEAR_STEP, Opposed
 
 LOG = logging.getLogger(__name__)
@@ -187,6 +203,7 @@ NOW_SCOUTING = _doing(3, "scouting further with a cheat")
 NOW_RECHECKING = _doing(3, "checking again without cheats")
 NOW_UNBROKEN = _doing(3, "one unbroken play with the cheat on")  # T-753b
 NOW_CHEATS_OFF = _doing(4, "turning every cheat off and checking")
+NOW_CLEAN_LINE = _doing(5, "looking ahead with save states for a line of play with no setback")
 NOW_CHALLENGE = _doing(5, "playing the challenge")
 NOW_CHEATED_REPLAY = _doing(6, "replaying the run with the cheat on")
 NOW_PROOF = _doing(7, "replaying the run to prove it")
@@ -739,6 +756,9 @@ def _challenge(state: _Run) -> bool:
     assert book is not None
     assert engine is not None
     state.decide(PLAY_CLEAN)
+    level = _level_finding(book)
+    if setback_place(book) is not None and level is not None and state.start is not None:
+        return _clean_run(state, level)  # T-753d: the run built before it is played
     state.now(NOW_CHALLENGE)
     report = attempt(
         adapter,
@@ -752,6 +772,131 @@ def _challenge(state: _Run) -> bool:
     state.run = report.proven or (report.runs[-1] if report.runs else None)
     passed = report.proven is not None
     return state.add(StepOutcome.DONE if passed else StepOutcome.NOT_DONE, *report.lines)
+
+
+def _level_finding(book: Notebook) -> tuple[Finding, Mapping[str, Any]] | None:
+    """The lab's own ``END_OF_LEVEL`` finding at medium or above and its place (region, address,
+    size), even one seen only with cheats on; None without one (T-753d)."""
+    finding = book.get(END_OF_LEVEL)
+    if finding is None or finding.imported or finding.confidence < Confidence.MEDIUM:
+        return None
+    details = first_details(finding)
+    if details is None:
+        return None
+    region, address, size = details.get("region"), details.get("address"), details.get("size", 1)
+    if (
+        not isinstance(region, str)
+        or isinstance(address, bool)
+        or not isinstance(address, int)
+        or isinstance(size, bool)
+        or not isinstance(size, int)
+    ):
+        return None
+    return finding, details
+
+
+def _clean_run(state: _Run, level: tuple[Finding, Mapping[str, Any]]) -> bool:
+    """Step 5 with a proven setback value and a level's end (T-753d): look ahead with save
+    states for a line of play with no setback, then play its inputs as the counted run from the
+    starting point with no state loaded, judged by the referee, and replay it for proof."""
+    adapter, book, engine = state.adapter, state.notebook, state.engine
+    assert book is not None
+    assert engine is not None
+    assert state.start is not None
+    setback = setback_place(book)
+    assert setback is not None
+    finding, place = level
+    _, chosen = _sign_and_moves(state)
+    state.now(NOW_CLEAN_LINE)
+    line = find_clean_line(
+        adapter,
+        chosen,
+        setback[1],
+        place,
+        start=state.start,
+        progress=lambda text: state.now(f"{NOW_CLEAN_LINE}: {text}"),
+    )
+    if not line.found:
+        return state.add(StepOutcome.NOT_DONE, no_clean_line(line))
+    book.record(finding.with_evidence(clean_evidence(line, place)))
+    state.now(NOW_CHALLENGE)
+    run = play_counted_run(
+        adapter,
+        engine,
+        book,
+        CHALLENGE,
+        line_player(adapter, line),
+        start=state.start,
+        max_frames=len(line.inputs),
+    )
+    if run.passed:
+        run = prove_counted_run(adapter, engine, book, run)
+    state.run = run
+    lines = [clean_line(line), run_line(run)]
+    if run.passed and run.proof is not None:
+        lines.append(f"replay: {run.proof.reason}")
+    return state.add(StepOutcome.DONE if run.proven else StepOutcome.NOT_DONE, *lines)
+
+
+def line_player(adapter: EmulatorAdapter, line: CleanLine) -> Player:
+    """A player that gives the line's inputs in order, one a frame, and stops after the last."""
+    named = {b.name: b for b in adapter.capabilities.buttons}
+    given = iter(line.inputs)
+
+    def player(_record: object) -> Iterable[Button] | None:
+        step = next(given, None)
+        return None if step is None else [named[name] for name in step]
+
+    return player
+
+
+def clean_evidence(line: CleanLine, place: Mapping[str, Any]) -> Evidence:
+    """The level's end seen in the lab's own play with no cheat on: the line's rise (T-753d)."""
+    region, address = str(place["region"]), int(place["address"])
+    value = f"{region} 0x{address:04X}"
+    frames = len(line.inputs)
+    return Evidence(
+        EvidenceKind.RECORDING,
+        f"in the lab's own play with no cheat on, {value} went from {line.level_before} to "
+        f"{line.level_after} at frame {frames:,}",
+        frames=(Frame(frames),),
+        with_cheats=False,
+        details={
+            "kind": "progress",
+            "region": region,
+            "address": address,
+            "size": int(place.get("size", 1)),
+            "order": str(place.get("order", "little")),
+            "before": line.level_before,
+            "after": line.level_after,
+            "value_subject": value,
+        },
+    )
+
+
+def clean_line(line: CleanLine) -> str:
+    """Step 5's first line when a line of play with no setback was found (T-753d)."""
+    backs = f"{line.backs} step{'s' * (line.backs != 1)} taken back"
+    return (
+        "looked ahead with save states for a line of play with no setback: found one of "
+        f"{len(line.inputs):,} frames after trying {line.played:,} frames ({backs})"
+    )
+
+
+def no_clean_line(line: CleanLine) -> str:
+    """Step 5's line when no line of play with no setback was found (T-753d)."""
+    return (
+        f"no line of play to a level's end with no setback was found in {line.played:,} frames "
+        f"tried (the longest got to frame {line.furthest:,})"
+    )
+
+
+def run_line(run: CountedRun) -> str:
+    """A counted run's verdict, as an attempt words it."""
+    line = f"{run.verdict.outcome.value}: {run.verdict.reason}"
+    if run.verdict.score is not None:
+        line += f"; score: {run.verdict.score.describe()}"
+    return line
 
 
 def _verdicts(state: _Run) -> bool:

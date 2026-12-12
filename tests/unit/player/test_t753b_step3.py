@@ -535,7 +535,11 @@ def test_ac7_found(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFix
     assert told.index(NOW_SCOUTING) < told.index(playing[0])
     finding = result.notebook.get(END_OF_LEVEL)
     assert finding is not None
-    assert finding.found_with_cheats
+    # T-753d (plan change 1): was `assert finding.found_with_cheats`; step 5 now adds one piece
+    # of evidence seen without cheats (the clean run's line)
+    assert all(e.with_cheats for e in finding.evidence[:8])  # step 3's eight rises, with the cheat
+    assert [e.with_cheats for e in finding.evidence[8:]] == [False]  # step 5's, without
+    assert not finding.found_with_cheats
     logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Step 3's")]
     assert logged == [f"Step 3's cheat: {HOLD} (works): {REASON}"]
 

@@ -16,6 +16,7 @@ from ai_goblin_gamer.understanding import (
     END_OF_GAME,
     END_OF_LEVEL,
     HIT_KIND,
+    SETBACK,
     SETTING,
     STAGE,
     STAGES,
@@ -24,6 +25,7 @@ from ai_goblin_gamer.understanding import (
     Notebook,
     Role,
     role_place,
+    setback_place,
 )
 from ai_goblin_gamer.understanding.places import first_details, usable, value_places
 
@@ -388,6 +390,17 @@ def _hits_need(rule: Rule, notebook: Notebook) -> Need:
     return Need(rule.describe(), True, f"health is confirmed, and {finding.claim}")
 
 
+def lives_place(notebook: Notebook) -> tuple[str, Mapping[str, Any], Confidence] | None:
+    """Where "no lives lost" is read: the value step 2 proved goes down at a setback (its name,
+    its details, confirmed), else the lives naming; None when there is neither (T-753a)."""
+    if not isinstance(notebook, Notebook):
+        raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
+    setback = setback_place(notebook)
+    if setback is not None:
+        return setback[0], setback[1], Confidence.CONFIRMED
+    return role_place(notebook, Role.LIVES)
+
+
 def known_values(notebook: Notebook) -> dict[str, Mapping[str, Any]]:
     """Every value the lab found and can read: mapped values and named roles, by subject."""
     places = dict(value_places(notebook))
@@ -472,6 +485,19 @@ def _rule_need(rule: Rule, notebook: Notebook) -> Need:
     role = _ROLE_OF.get(rule.kind)
     if role is None:
         return Need(rule.describe(), True, "checked from the emulator itself")
+    if rule.kind is RuleKind.NO_LIVES_LOST and setback_place(notebook) is not None:
+        return _setback_need(rule, notebook)
+    return _role_need(rule, role, notebook)
+
+
+def _setback_need(rule: Rule, notebook: Notebook) -> Need:
+    """No lives lost, read off the value step 2 proved goes down at a setback (T-753a)."""
+    setback = notebook.get(SETBACK)
+    assert setback is not None
+    return Need(rule.describe(), True, f"what goes down at a setback is proven: {setback.claim}")
+
+
+def _role_need(rule: Rule, role: Role, notebook: Notebook) -> Need:
     finding = _own(notebook.get(role.subject))
     if finding is not None and finding.found_with_cheats:
         return Need(

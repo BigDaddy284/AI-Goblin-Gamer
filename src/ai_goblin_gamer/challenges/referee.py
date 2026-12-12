@@ -29,6 +29,7 @@ from ai_goblin_gamer.challenges.model import (
     bonus_stages,
     hit_kind_place,
     known_values,
+    lives_place,
     needs,
     setting_place,
     stage_findings,
@@ -210,7 +211,10 @@ def _value_breaks(
     rule: Rule, notebook: Notebook, recording: Recording, end: int
 ) -> tuple[_Break | None, str | None]:
     role = _ROLE_OF[rule.kind]
-    named = role_place(notebook, role)
+    # "No lives lost" reads the value proven to go down at a setback where there is one (T-753a).
+    named = (
+        lives_place(notebook) if rule.kind is RuleKind.NO_LIVES_LOST else role_place(notebook, role)
+    )
     if named is None:
         return None, None  # reported by the needs
     subject, place, _ = named

@@ -206,20 +206,21 @@ def level_rule(
         table = np.stack([np.frombuffer(b, dtype=np.uint8) for b in data]).astype(np.int16)
         d = np.diff(table, axis=0)
         ups, downs = (d > 0).sum(axis=0), (d < 0).sum(axis=0)
-        for col in np.flatnonzero((downs == 0) & (ups >= RISES_LEAST) & (ups <= RISES_MOST)):
-            at = np.flatnonzero(d[:, col] > 0) + 1  # the look it is higher at
+        for where in np.flatnonzero((downs == 0) & (ups >= RISES_LEAST) & (ups <= RISES_MOST)):
+            col = int(where)
+            at = [int(x) + 1 for x in np.flatnonzero(d[:, col] > 0)]  # the looks it is higher at
             if not all(len(bursts) and np.abs(bursts - x).min() <= LEVEL_NEAR for x in at):
                 continue
             steps = tuple((int(table[x - 1, col]), int(table[x, col])) for x in at)
             by_one = all(after - before == 1 for before, after in steps)
             value = LevelValue(
                 name,
-                int(col),
+                col,
                 len(at),
                 by_one,
                 int(table[0, col]),
                 int(table[-1, col]),
-                tuple(int(x + 1) * LEVEL_MOVE for x in at),
+                tuple((x + 1) * LEVEL_MOVE for x in at),
                 steps,
             )
             found.append(((-value.rises, not by_one, order, value.address), value))

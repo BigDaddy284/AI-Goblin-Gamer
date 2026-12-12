@@ -239,11 +239,18 @@ class Played:
     """Every unbroken play ``reach_further`` asks for: the play, and the cheat writes and the
     frames played during it; ``fail_at``: the advance of the play to fail at."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, game: Goes, fail_at: int | None = None):
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        game: Goes,
+        fail_at: int | None = None,
+        verified: Verified | None = None,
+    ):
         self.plays: list[LevelPlay | None] = []
         self.writes: list[int] = []
         self.frames: list[int] = []
         self.hooked: list[bool] = []
+        self.verified_by_then: list[int] = []  # verify_off asked so far, at each play's end
         real = getattr(reaching, "find_level_end")  # noqa: B009 - not exported
 
         def spied(*args: Any, **kwargs: Any) -> Any:
@@ -264,6 +271,8 @@ class Played:
             finally:
                 game.fail = None
             self.plays.append(play)
+            if verified is not None:
+                self.verified_by_then.append(verified.count)
             self.writes.append(len(game.write_log) - writes)
             self.frames.append(game.frame - frame)
             return play
@@ -319,7 +328,8 @@ def at_start(game: Goes, start: StateHandle) -> None:
 
 def test_ac6_the_unbroken_play_with_the_cheat_on(monkeypatch: pytest.MonkeyPatch) -> None:
     game = Scenes(hazard=64)
-    played, never, verified = Played(monkeypatch, game), Never(monkeypatch), Verified(monkeypatch)
+    verified = Verified(monkeypatch)
+    played, never = Played(monkeypatch, game, verified=verified), Never(monkeypatch)
     start = handed(game)
     book = setback_book(game)
     engine = CheatEngine(game)
@@ -350,7 +360,8 @@ def test_ac6_the_unbroken_play_with_the_cheat_on(monkeypatch: pytest.MonkeyPatch
     # afterwards: every cheat off and verified off, no button, the game at the start
     assert not engine.any_on
     assert not game.frame_hooks
-    assert verified.count >= 1
+    # verify_off asked once after the play's last frame (the cheat's own test asks it before)
+    assert verified.count == played.verified_by_then[0] + 1
     assert game.held == frozenset()
     at_start(game, start)
     # the finding, made with cheats
@@ -378,7 +389,8 @@ def test_ac6_the_unbroken_play_with_the_cheat_on(monkeypatch: pytest.MonkeyPatch
 
 def test_ac6_none_found(monkeypatch: pytest.MonkeyPatch) -> None:
     game = Goes(hazard=64)
-    played, never, verified = Played(monkeypatch, game), Never(monkeypatch), Verified(monkeypatch)
+    verified = Verified(monkeypatch)
+    played, never = Played(monkeypatch, game, verified=verified), Never(monkeypatch)
     start = handed(game)
     book = setback_book(game)
     engine = CheatEngine(game)
@@ -405,7 +417,8 @@ def test_ac6_none_found(monkeypatch: pytest.MonkeyPatch) -> None:
     assert played.writes == [SHORT]
     assert not engine.any_on
     assert not game.frame_hooks
-    assert verified.count >= 1
+    # verify_off asked once after the play's last frame (the cheat's own test asks it before)
+    assert verified.count == played.verified_by_then[0] + 1
     assert game.held == frozenset()
     at_start(game, start)
     assert never.asked == []

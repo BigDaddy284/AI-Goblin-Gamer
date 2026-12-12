@@ -49,6 +49,12 @@ from ai_goblin_gamer.understanding.finish import (
     rejudge_end_of_level,
 )
 from ai_goblin_gamer.understanding.hits import HIT_KIND, HITS, find_hit_kinds
+from ai_goblin_gamer.understanding.level_end import (
+    LEVEL_FRAMES,
+    LevelPlay,
+    LevelValue,
+    find_level_end,
+)
 from ai_goblin_gamer.understanding.mapping import (
     MOST_EVENT_FINDINGS,
     MOST_RELATIONSHIP_FINDINGS,
@@ -223,6 +229,7 @@ __all__ = [
     "HIT_KIND",
     "IN_CONTROL_SHARE",
     "KEPT_BACK",
+    "LEVEL_FRAMES",
     "LIVES_TEST",
     "LONG_CHECK",
     "LONG_FRAMES",
@@ -276,6 +283,8 @@ __all__ = [
     "Held",
     "Judgement",
     "LabTest",
+    "LevelPlay",
+    "LevelValue",
     "MappingReport",
     "MappingSettings",
     "MomentResult",
@@ -328,6 +337,7 @@ __all__ = [
     "find_events",
     "find_game_score",
     "find_hit_kinds",
+    "find_level_end",
     "find_progress",
     "find_relationships",
     "find_setback",

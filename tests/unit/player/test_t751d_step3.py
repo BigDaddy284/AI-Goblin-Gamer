@@ -54,6 +54,7 @@ SETTINGS = DemoSettings(
     practise_frames=200,
     reach_most=60,
     setback_rounds=(6_000,),
+    level_frames=4_000,  # T-753b: step 3's unbroken play, short here
 )
 CHEAT_LINE = (
     "cheat: no setback counts: keep RAM 0x0003 (what goes down at a setback) at 3, the highest "
@@ -130,7 +131,16 @@ def unjudged_book(game: Goes) -> Notebook:
 
 
 def reached(game: Goes, book: Notebook, start: StateHandle | None, **kwargs: Any) -> Reach:
-    return reach_further(game, CheatEngine(game), book, frames=60, chunk=60, start=start, **kwargs)
+    return reach_further(
+        game,
+        CheatEngine(game),
+        book,
+        frames=60,
+        chunk=60,
+        start=start,
+        level_frames=4_000,
+        **kwargs,
+    )  # T-753b: level_frames, the unbroken play's frames where it is played
 
 
 def lives_tested(book: Notebook) -> bool:
@@ -157,7 +167,11 @@ def test_ac8_the_setback_cheat_works_and_is_played_on_with(monkeypatch: pytest.M
     assert {w.source for w in game.write_log.records} == {f"cheat:{NO_SETBACK}"}
     assert reach.setback_line == f"the cheat's test: {reach.setback.reason}"
     assert reach.outcome is ReachOutcome.NO_LEVEL_END
-    assert reach.frames == 60
+    # T-753b: was `reach.frames == 60` (the network's scouting); now one unbroken play
+    assert reach.frames == 4_000
+    assert reach.level is not None
+    assert reach.level.frames == 4_000
+    assert reach.recordings == ()
 
 
 @pytest.mark.parametrize("kind", ["failed", "untested"])
@@ -241,9 +255,11 @@ def test_ac9_the_setback_cheat_works(caplog: pytest.LogCaptureFixture) -> None:
         "without it the go ended, and no go ended in 6,000 frames (without it: 3)"
     )
     assert lines[1:] == [
-        "no level end seen in 60 frames, even with infinite lives",
+        # T-753b: was "no level end seen in 60 frames, even with infinite lives" second; the
+        # unbroken play with the cheat on says its own line last
         f"{CHEAT_LINE} (works)",
         f"the cheat's test: {reason}",
+        "no level end seen in 4,000 frames of one unbroken play, even with the cheat on",
     ]
     assert lines[0].startswith("practised ")
     assert logged == [f"Step 3's cheat: {CHEAT_LINE.removeprefix('cheat: ')} (works): {reason}"]
@@ -277,11 +293,13 @@ def test_ac9_the_setback_cheat_unjudged_then_the_lives_cheat(
     monkeypatch.setattr(reaching, "search_lives", lambda *_a, **_k: LivesSearch((tried,)))
     lines, logged = step3(Goes(hazard=64), caplog)
     assert lines[1:] == [
-        "no level end seen in 60 frames, even with infinite lives",
+        # T-753b: was "no level end seen in 60 frames, even with infinite lives" second; the
+        # unbroken play with the cheat on says its own line last
         f"{CHEAT_LINE} (untested)",
         "the cheat's test: it lost control only 1 time(s)",
         "cheat: keep it (works)",
         "lives values tried for the infinite-lives cheat: RAM 0x0004 (kept the game going)",
+        "no level end seen in 4,000 frames of one unbroken play, even with the cheat on",
     ]
     assert logged == [
         f"Step 3's cheat: {CHEAT_LINE.removeprefix('cheat: ')} (untested): it lost control "
@@ -314,10 +332,22 @@ def test_ac9_no_proven_value_is_todays_step_3(
             result = demonstrate(game, settings=settings)
         assert not [r for r in caplog.records if r.getMessage().startswith("Step 3's cheat")]
         texts.append(result.steps[2].text())
-    assert texts[0] == texts[1]
+    # T-753b: was `texts[0] == texts[1]`. With the sign and the moves the lives cheat that works
+    # is played on with in one unbroken play: today's line on the network's scouting is gone and
+    # the unbroken play's line comes last; every other line is today's, and step 3 is not done
+    # on both, as before.
     lines = [line.strip() for line in texts[0].splitlines()[1:]]
-    assert lines[2].startswith("cheat: infinite lives: keep ")
-    assert lines[3].startswith("lives values tried for the infinite-lives cheat: ")
+    before = [line.strip() for line in texts[1].splitlines()[1:]]
+    assert texts[0].splitlines()[0] == texts[1].splitlines()[0]
+    assert texts[0].splitlines()[0].endswith(": not done")
+    assert before[1] == "no level end seen in 60 frames, even with infinite lives"
+    assert lines == [
+        *before[:1],
+        *before[2:],
+        "no level end seen in 4,000 frames of one unbroken play, even with the cheat on",
+    ]
+    assert lines[1].startswith("cheat: infinite lives: keep ")  # T-753b: was lines[2]
+    assert lines[2].startswith("lives values tried for the infinite-lives cheat: ")  # was [3]
     assert not any(line.startswith("the cheat's test") for line in lines)
 
 

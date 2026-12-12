@@ -63,6 +63,12 @@ from ai_goblin_gamer.understanding import (
     find_progress,
     rejudge_end_of_level,
 )
+from ai_goblin_gamer.understanding.level_end import (
+    LEVEL_FRAMES,
+    LevelPlay,
+    check_level_frames,
+    find_level_end,
+)
 from ai_goblin_gamer.understanding.places import usable, value_places
 from ai_goblin_gamer.understanding.starting import Opposed
 
@@ -102,6 +108,7 @@ class Reach:
     lives: tuple[LivesTest, ...] = ()  # each lives value whose cheat was tested (T-736)
     setback: SetbackTest | None = None  # the no-setback cheat's test, if one was made (T-751d)
     setbacks: tuple[SetbackTest, ...] = ()  # every no-setback cheat's test, in order (T-752b)
+    level: LevelPlay | None = None  # the unbroken play with the cheat on, if one was made (T-753b)
 
     @property
     def line(self) -> str:
@@ -214,6 +221,8 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
     inputs: Sequence[Sequence[Button]] | None = None,
     opposed: Opposed | None = None,
     moves: Sequence[Sequence[Button]] | None = None,
+    unbroken: Callable[[str], object] | None = None,
+    level_frames: int = LEVEL_FRAMES,
 ) -> Reach:
     """Make, test and play with an infinite-lives cheat; the game is put back afterwards.
 
@@ -237,12 +246,25 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
     with it) is tested in turn, every cheat off between two tests; the first that works is
     played on with and no further one is tested; none works: the lives search as before.
     ``Reach.setbacks`` holds every test made, in order, ``Reach.setback`` the last.
+
+    T-753b: with no progress value named, a cheat that works, an emulator with screens and
+    ``opposed``, ``moves`` and ``start`` all given, the level's end is looked for in one unbroken
+    play with the cheat on (``find_level_end``) in place of the network's scouting: ``start``
+    loaded, no button held, the cheat switched on; afterwards, on an error too, every cheat off
+    and verified off, no button held, ``start`` loaded. A value found: its finding recorded
+    (made with cheats), ``REACHED_NEW``, ``Reach.level`` the play and ``Reach.recorded`` the
+    finding's subject; none: ``NO_LEVEL_END`` with the frames played. No network is used and no
+    recording made. ``unbroken``, when given, is told how far the play is ("frame D of F");
+    ``level_frames`` is the play's frames (checked as ``find_level_end`` checks them).
     """
     _check_reach(adapter, engine, notebook, frames, chunk, settings)
     if most is not None and _whole(most, "most") < frames:
         raise InvalidValueError(f"most must be at least frames ({frames}), got {most!r}")
     if progress is not None and not callable(progress):
         raise InvalidValueError("progress must be a function that takes a line of text")
+    if unbroken is not None and not callable(unbroken):
+        raise InvalidValueError("unbroken must be a function that takes a line of text")
+    check_level_frames(level_frames)
     if network is not None and not isinstance(network, Network):
         raise InvalidValueError(f"expected a Network, got {network!r}")
     if start is not None and not isinstance(start, StateHandle):
@@ -259,6 +281,12 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
         return Reach(
             ReachOutcome.CANT_JUDGE, tested, lives=lives, setback=setback, setbacks=setbacks
         )
+    if not places and opposed is not None and moves is not None and start is not None:
+        # T-753b: one unbroken play with the cheat on finds the level's end.
+        reach = _unbroken(
+            adapter, engine, notebook, tested, (opposed, moves, start), unbroken, level_frames
+        )
+        return replace(reach, lives=lives, setback=setback, setbacks=setbacks)
     before = {s: int(p["max"]) for s, p in places.items()}
     tell = progress if progress is not None else (lambda _: None)
     limit = frames if most is None else most
@@ -292,6 +320,45 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
     else:
         reach = _further(notebook, tested, before, places, played, recordings, practice)
     return replace(reach, lives=lives, setback=setback, setbacks=setbacks)
+
+
+def _unbroken(
+    adapter: EmulatorAdapter,
+    engine: CheatEngine,
+    notebook: Notebook,
+    cheat: Cheat,
+    given: tuple[Opposed, Sequence[Sequence[Button]], StateHandle],
+    told: Callable[[str], object] | None,
+    frames: int,
+) -> Reach:
+    """One unbroken play from ``start`` with ``cheat`` on, and the level's end found in it
+    (T-753b); the game is put back at ``start`` with every cheat off and verified off."""
+    opposed, moves, start = given
+    adapter.load_state(start)
+    adapter.set_buttons(())
+    engine.switch_on(cheat)
+    try:
+        play = find_level_end(adapter, opposed, moves, frames=frames, progress=told)
+    except BaseException:
+        with contextlib.suppress(GoblinError):
+            engine.all_off()
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons(())
+        with contextlib.suppress(GoblinError):
+            adapter.load_state(start)
+        raise
+    proof = engine.all_off()
+    adapter.set_buttons(())
+    adapter.load_state(start)
+    engine.verify_off(proof)
+    played = 0 if play is None else play.frames
+    finding = None if play is None else play.to_finding(with_cheats=True)
+    if finding is None:
+        return Reach(ReachOutcome.NO_LEVEL_END, cheat, frames=played, level=play)
+    recorded = notebook.record(finding)
+    return Reach(
+        ReachOutcome.REACHED_NEW, cheat, frames=played, recorded=(recorded.subject,), level=play
+    )
 
 
 def _cheat(

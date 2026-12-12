@@ -62,6 +62,7 @@ SETTINGS = DemoSettings(
     tries=1,
     practise_frames=200,
     reach_most=1200,
+    level_frames=2400,  # T-753b: step 3's unbroken play, as T-731's long level has it
 )
 LEFT, RIGHT, IDLE = Button("Left"), Button("Right"), Button("Idle")
 
@@ -225,17 +226,20 @@ def scores_hidden(text: str) -> str:
 
 # Written out by hand. Step 3 of both runs. Updated on purpose by T-743: the practice line's
 # words (old: "practised 3 attempts: attempt score from S to S").
+# Updated on purpose by T-753b: step 3 plays on with the lives cheat in one unbroken play and
+# names the level's end from it (old, after the practice line: "reached a part of the game not
+# reached before", the cheat's two lines, "found with infinite lives: RAM 0x0003 goes up with a
+# scene change (2 times)", "what that showed, checked again with a long play and no cheats:",
+# "progress: a level ends when RAM 0x0003 goes up with a scene change (seen 2 times) [high, 2
+# pieces of evidence] (seen only with cheats on)").
 STEP_3 = """3. Make an infinite-lives cheat, test it, and reach somewhere new with it: done
    practised 3 attempts: the network's game part went from S to S on average (first and last \
 10 of 3 attempts), best S; with the bonus for new places, which shrinks as fewer places are new, \
 its attempt score went from S to S
-   reached a part of the game not reached before
    cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)
    lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)
-   found with infinite lives: RAM 0x0003 goes up with a scene change (2 times)
-   what that showed, checked again with a long play and no cheats:
-   progress: a level ends when RAM 0x0003 goes up with a scene change (seen 2 times) [high, 2 \
-pieces of evidence] (seen only with cheats on)"""
+   found with the cheat on: a level ends when RAM 0x0003 goes up with a burst of screen change \
+(seen 4 times in one unbroken play of 2,400 frames)"""
 LIVES_CLAIM = (
     "holding RAM 0x0002 at 3 kept the game going: with RAM 0x0001 (health) at 0, without it the "
     "game ended at frame 300, and with it the game was in play at all 6 checks over 1800 frames"

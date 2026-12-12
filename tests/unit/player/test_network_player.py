@@ -7,6 +7,7 @@ import functools
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import numpy as np
 import pytest
@@ -25,6 +26,7 @@ from ai_goblin_gamer.player import player as player_module
 from ai_goblin_gamer.player.demonstration import (
     NOW_PRACTISING,
     NOW_SCOUTING,
+    NOW_UNBROKEN,
     TITLES,
     DemoSettings,
     DemoStep,
@@ -41,6 +43,7 @@ from ai_goblin_gamer.player.network import Network
 from ai_goblin_gamer.player.player import AttemptSettings, PlayerAI, PlayerSettings, attempt
 from ai_goblin_gamer.player.reaching import ReachOutcome, reach_further
 from ai_goblin_gamer.understanding import (
+    END_OF_LEVEL,
     Confidence,
     Evidence,
     EvidenceKind,
@@ -58,6 +61,7 @@ E1_SETTINGS = DemoSettings(
     tries=1,
     practise_frames=100_000,
     reach_most=12_000,
+    level_frames=12_000,  # T-753b: step 3's unbroken play, as long as the scouting was at most
 )
 LEVEL_VALUE = f"RAM 0x{LEVEL:04X}"
 NO_LIVES_LOST = Challenge("no lives lost", Finish.LEVEL, (Rule(RuleKind.NO_LIVES_LOST),))
@@ -93,13 +97,30 @@ def seeded(request: pytest.FixtureRequest) -> Iterator[int]:
         yield seed
 
 
-def step_3(game: Charger, settings: DemoSettings) -> tuple[DemoStep, list[str], Notebook]:
+def step_3(
+    game: Charger, settings: DemoSettings, *, sign: bool = True
+) -> tuple[DemoStep, list[str], Notebook]:
     """The demonstration's step 3 on ``game``, from what the lab knows of it (lives, health,
     the game score and its own control tests; no level end), from the clean start.
 
     Updated on purpose by T-736: step 2's first exploring play is kept as step 2 keeps it
     (the lives cheat's test plays it); the game's health costs lives (``E1_GAME``), so the
-    test can see the game end without the cheat."""
+    test can see the game end without the cheat.
+
+    T-753b: ``sign`` False: step 3's ``reach_further`` is not handed the sign and the moves, so
+    it plays the network's scouting with the cheat as before (with them, a cheat that works is
+    played on with in one unbroken play instead)."""
+    if not sign:
+        handed = getattr(demonstration, "reach_further")  # noqa: B009 - not exported
+
+        def without(*args: Any, **kwargs: Any) -> Any:
+            kwargs.pop("opposed")
+            kwargs.pop("moves")
+            return handed(*args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(demonstration, "reach_further", without)
+            return step_3(game, settings)
     book = lab_notebook(game)
     texts: list[str] = []
     state = demonstration._Run(
@@ -118,7 +139,9 @@ def test_e1_step_3_practises_plays_on_with_the_cheat_and_finds_the_level_end(
     seeded: int,
 ) -> None:
     game = charger(**E1_GAME)  # T-736 (see ``step_3``)
-    step, texts, book = step_3(game, E1_SETTINGS)
+    # T-753b: was `step_3(game, E1_SETTINGS)`; the network's scouting is played only where
+    # reach_further is not handed the sign and the moves (see ``step_3``; with them, E2 below)
+    step, texts, book = step_3(game, E1_SETTINGS, sign=False)
     lines = step.lines
     assert step.outcome is StepOutcome.DONE, step.text()
     assert lines[0].startswith("practised ")
@@ -192,26 +215,27 @@ def test_e2_where_no_level_ever_ends_no_level_end_after_reach_most_frames() -> N
         tries=1,
         practise_frames=4_000,
         reach_most=12_000,
+        level_frames=12_000,  # T-753b: step 3's unbroken play
     )
     step, texts, book = step_3(game, settings)
     assert step.outcome is StepOutcome.NOT_DONE
+    # T-753b: step 3 plays on with the lives cheat in one unbroken play of `level_frames`
+    # (12,000) in place of the network's scouting up to `reach_most` (12,000). Old lines: "no
+    # level end seen in 12000 frames, even with infinite lives" first; "frame 3000 of up to
+    # 12000, no level end seen yet" to "frame 12000 of up to 12000, ..." said while scouting;
+    # the scouting's practice finding (PRACTICE_WITH_CHEATS) kept with 12,000 frames.
     assert step.lines[1:] == (
-        "no level end seen in 12000 frames, even with infinite lives",
         "cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)",
-        # Updated on purpose by T-736: the lives values tried (old: the lines ended above).
         "lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)",
+        "no level end seen in 12,000 frames of one unbroken play, even with the cheat on",
     )
-    scouting = [t.removeprefix(f"{NOW_SCOUTING}: ") for t in texts if t.startswith(NOW_SCOUTING)]
-    assert [t for t in scouting if t.startswith("frame ")] == [
-        "frame 3000 of up to 12000, no level end seen yet",
-        "frame 6000 of up to 12000, no level end seen yet",
-        "frame 9000 of up to 12000, no level end seen yet",
-        "frame 12000 of up to 12000, no level end seen yet",
-    ]
-    scouted = book.get(PRACTICE_WITH_CHEATS)
-    assert scouted is not None
-    assert scouted.evidence[0].details["frames"] == 12_000
+    playing = [t.removeprefix(f"{NOW_UNBROKEN}: ") for t in texts if t.startswith(NOW_UNBROKEN)]
+    assert playing == ["frame 5,000 of 12,000", "frame 10,000 of 12,000"]
+    assert NOW_SCOUTING in texts
+    assert book.get(PRACTICE_WITH_CHEATS) is None  # the network did not play with the cheat
     assert not [f for f in book if f.subject.startswith("progress: ")]
+    level = book.get(END_OF_LEVEL)
+    assert level is None or not level.claim.startswith("a level")
 
 
 def test_e2_reach_most_less_than_the_stretch_is_refused() -> None:
@@ -530,7 +554,7 @@ def step_3_counted(
         )
         patch.setattr(demonstration, "reach_further", functools.partial(reach_further, seed=seed))
         patch.setattr(reaching, "_learn", counted("play", reaching._learn))
-        step, _, book = step_3(game, E1_SETTINGS)
+        step, _, book = step_3(game, E1_SETTINGS, sign=False)  # T-753b: the network's play
     assert step.outcome is StepOutcome.DONE, step.text()  # E1's outcome, as in its own test
     practice, play = book.get(PRACTICE), book.get(PRACTICE_WITH_CHEATS)
     assert practice is not None

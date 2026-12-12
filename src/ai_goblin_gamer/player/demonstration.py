@@ -46,6 +46,7 @@ from ai_goblin_gamer.understanding import (
     SETBACK,
     Confidence,
     ControlEffect,
+    LevelPlay,
     MappingSettings,
     Notebook,
     Role,
@@ -65,6 +66,7 @@ from ai_goblin_gamer.understanding import (
     usable_sign,
     views_finding,
 )
+from ai_goblin_gamer.understanding.level_end import LEVEL_FRAMES, check_level_frames
 from ai_goblin_gamer.understanding.starting import NEAR_STEP, Opposed
 
 LOG = logging.getLogger(__name__)
@@ -104,6 +106,7 @@ class DemoSettings:
     practise_frames: int = 72_000  # the network's practice without cheats before scouting
     reach_most: int = 54_000  # the most frames played with infinite lives (T-733)
     setback_rounds: tuple[int, ...] = FIND_ROUNDS  # the setback finder's long plays (T-748d5)
+    level_frames: int = LEVEL_FRAMES  # step 3's unbroken play with the cheat on (T-753b)
 
     def __post_init__(self) -> None:
         for name in (
@@ -118,6 +121,7 @@ class DemoSettings:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise InvalidValueError(f"{name} must be a whole number of at least 1")
+        check_level_frames(self.level_frames, "level_frames")
         if self.reach_most < self.reach_frames:
             raise InvalidValueError("reach_most must be at least reach_frames")
         rounds = self.setback_rounds
@@ -181,6 +185,7 @@ NOW_ESCAPES = _doing(2, "measuring what gets out of a hit")
 NOW_PRACTISING = _doing(3, "practising with the network")
 NOW_SCOUTING = _doing(3, "scouting further with a cheat")
 NOW_RECHECKING = _doing(3, "checking again without cheats")
+NOW_UNBROKEN = _doing(3, "one unbroken play with the cheat on")  # T-753b
 NOW_CHEATS_OFF = _doing(4, "turning every cheat off and checking")
 NOW_CHALLENGE = _doing(5, "playing the challenge")
 NOW_CHEATED_REPLAY = _doing(6, "replaying the run with the cheat on")
@@ -628,11 +633,14 @@ def _reach(state: _Run) -> bool:
         inputs=state.plays[0] if state.plays else None,  # T-736: the lives cheat's test plays it
         opposed=sign,
         moves=chosen,
+        unbroken=lambda text: state.now(f"{NOW_UNBROKEN}: {text}"),
+        level_frames=plan.level_frames,
     )
     if reach.practice is not None:
         state.network = reach.practice.network
     state.cheat = reach.cheat  # made and tested, whether or not it reached anywhere new
-    lines.append(reach.line)
+    level = reach.level  # the unbroken play with the cheat on, if one was made (T-753b)
+    lines.extend([reach.line] if level is None else [])  # T-753b: its own line comes last
     setback = reach.setback
     for tried in reach.setbacks or ((setback,) if setback is not None else ()):  # T-751d, T-752b
         LOG.info(
@@ -654,6 +662,12 @@ def _reach(state: _Run) -> bool:
         lines.append(reach.setback_line)
     if reach.lives_line is not None:  # each lives value whose cheat was tested (T-736)
         lines.append(reach.lives_line)
+    if level is not None:
+        # T-753b: the level's end from one unbroken play; no recheck without cheats here (step 5
+        # sees the level's end without cheats, T-753d)
+        lines.append(unbroken_line(level))
+        found = level.claim() is not None
+        return state.add(StepOutcome.DONE if found else StepOutcome.NOT_DONE, *lines)
     for value, (was, now) in sorted(reach.new.items()):
         lines.append(f"{value} reached {now}; before, the highest seen was {was}")
     if not reach.before:  # no progress value was named: any recorded was found in this play
@@ -666,6 +680,17 @@ def _reach(state: _Run) -> bool:
     lines.append("what that showed, checked again with a long play and no cheats:")
     lines.append(_role_line(book, END_OF_LEVEL, "progress"))
     return state.add(StepOutcome.DONE, *lines)
+
+
+def unbroken_line(level: LevelPlay) -> str:
+    """Step 3's line on the unbroken play with the cheat on (T-753b)."""
+    claim = level.claim()
+    if claim is None:
+        return (
+            f"no level end seen in {level.frames:,} frames of one unbroken play, "
+            "even with the cheat on"
+        )
+    return f"found with the cheat on: {claim}"
 
 
 def practised_line(practice: Practice) -> str:

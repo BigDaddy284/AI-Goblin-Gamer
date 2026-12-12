@@ -37,6 +37,7 @@ SETTINGS = DemoSettings(
     practise_frames=200,
     reach_most=60,
     setback_rounds=(6_000,),
+    level_frames=4_000,  # T-753b: step 3's unbroken play, short here
 )
 OTHER = 7
 FIRST = (
@@ -110,11 +111,13 @@ def test_ac7_ac10_the_copy_then_the_count(caplog: pytest.LogCaptureFixture) -> N
     lines, logged, result = step3(Both(copy_first=True, hazard=64), caplog)
     assert lines[0].startswith("practised ")
     assert lines[1:] == [
-        "no level end seen in 60 frames, even with infinite lives",
+        # T-753b: was "no level end seen in 60 frames, even with infinite lives" second; the
+        # unbroken play with the cheat on says its own line last
         f"cheat: {FIRST} (failed)",
         f"the cheat's test: {FIRST_FAILED}",
         f"cheat: {SECOND} (works)",
         f"the cheat's test: {SECOND_WORKS}",
+        "no level end seen in 4,000 frames of one unbroken play, even with the cheat on",
     ]
     assert logged == [
         f"Step 3's cheat: {FIRST} (failed): {FIRST_FAILED}",
@@ -131,9 +134,11 @@ def test_ac7_ac10_the_copy_then_the_count(caplog: pytest.LogCaptureFixture) -> N
 def test_ac7_with_the_count_first_step_3_as_today(caplog: pytest.LogCaptureFixture) -> None:
     lines, logged, _ = step3(Both(copy_first=False, hazard=64), caplog)
     assert lines[1:] == [
-        "no level end seen in 60 frames, even with infinite lives",
+        # T-753b: was "no level end seen in 60 frames, even with infinite lives" second; the
+        # unbroken play with the cheat on says its own line last
         f"cheat: {FIRST} (works)",
         f"the cheat's test: {FIRST_WORKS}",
+        "no level end seen in 4,000 frames of one unbroken play, even with the cheat on",
     ]
     assert logged == [f"Step 3's cheat: {FIRST} (works): {FIRST_WORKS}"]
 
@@ -194,13 +199,15 @@ def test_ac8_ac10_unjudged_and_failed_then_a_lives_cheat_that_works(
     monkeypatch.setattr(reaching, "search_lives", lambda *_a, **_k: LivesSearch((tried,)))
     lines, logged, _ = step3(Copies(hazard=64), caplog)
     assert lines[1:] == [
-        "no level end seen in 60 frames, even with infinite lives",
+        # T-753b: was "no level end seen in 60 frames, even with infinite lives" second; the
+        # unbroken play with the cheat on says its own line last
         f"cheat: {FIRST} (untested)",
         "the cheat's test: it lost control only 1 time(s)",
         f"cheat: {SECOND} (failed)",
         "the cheat's test: a go still ended",
         "cheat: keep it (works)",
         "lives values tried for the infinite-lives cheat: RAM 0x0004 (kept the game going)",
+        "no level end seen in 4,000 frames of one unbroken play, even with the cheat on",
     ]
     assert logged == [
         f"Step 3's cheat: {FIRST} (untested): it lost control only 1 time(s)",

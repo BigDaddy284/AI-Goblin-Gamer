@@ -99,6 +99,7 @@ SMALL = DemoSettings(
     practise_frames=200,  # T-734: the network's practice, kept short here
     reach_most=60,  # T-734 (T-733): one stretch with infinite lives, as before
     setback_rounds=(1_000,),  # T-748d5: the setback finder's one long play, kept short here
+    level_frames=64,  # T-753b: step 3's unbroken play, kept short here
 )
 
 
@@ -1357,6 +1358,26 @@ T752A_REQUESTS = {
     "save_state": 94,
     "set_buttons": 568,
 }
+# T-753b: with SMALL, the practice game names no progress value in step 2 and its lives cheat
+# works, so step 3 plays on in one unbroken play of SMALL's `level_frames` (64 frames: 8 moves,
+# each followed by a look at the screen and RAM) in place of the network's scouting (60 frames,
+# recorded, with the progress search). Measured on T-753b's branch, against the sums before it,
+# on the practice game with seeds 13 and 99 (the same on both): the frames and requests below;
+# every step text (as T8 reads it, ``before_t753b``), every finding but the scouting's practice
+# finding (no longer made, ``T734_SMALL``) and every other ``now`` text is as before.
+T753B_SMALL_PLAYED = -56
+T753B_SMALL_REQUESTS = {
+    "advance_frames": -56,
+    "current_frame": -58,
+    "game_id": -3,
+    "load_state": -4,
+    "read_memory": -131,
+    "release_state": -2,
+    "save_state": -2,
+    "screen": -8,
+    "set_buttons": -11,
+    "write_memory": 4,
+}
 T751B_WAY_LINE = "   started where the user handed the game over (frame 100)"
 T751B_CLAIM = "handed over by the user at frame 100"
 T751B_ON_MAIN = {  # the pad's buttons that steer -> main's step 2 line and play start claim
@@ -1489,7 +1510,7 @@ def without_views(
     )
     texts[2] = "\n".join(
         NO_END_IN.sub(NO_END_ON_MAIN, line)
-        for line in texts[2].split("\n")
+        for line in before_t753b(texts[2]).split("\n")  # T-753b: its line read as before
         if not line.startswith((PRACTISED_LINE, LIVES_LINE))  # T-736: and the lives line
     )
     left_out = (  # T-743; T-748d4: + AWAY_BUTTONS; T-748d5: + SETBACK
@@ -1525,6 +1546,33 @@ SCORE_LINE = "   game score: "
 PRACTISED_LINE = "   practised "
 NO_END_IN = re.compile(r"^   no level end seen in \d+ frames, even with infinite lives$")
 NO_END_ON_MAIN = "   no level end seen, even with infinite lives"
+# T-753b: with no progress value named and a cheat that works, step 3 plays on in one unbroken
+# play with the cheat on and says its own line last, in place of the scouting's line second.
+T753B_NO_END = re.compile(
+    r"^   no level end seen in [\d,]+ frames of one unbroken play, even with the cheat on$"
+)
+
+
+def before_t753b(text: str) -> str:
+    """Step 3's text as before T-753b where the unbroken play found no level end: its line
+    (last) taken out, and the scouting's line before (the network's, at most ``reach_most``
+    frames: ``SMALL``'s 60) put back second; other texts as they are. ``t753b_line`` gives the
+    line taken out, and the tests that use this check it."""
+    lines = text.split("\n")
+    if not T753B_NO_END.match(lines[-1]):
+        return text
+    return "\n".join(
+        [*lines[:2], "   no level end seen in 60 frames, even with infinite lives", *lines[2:-1]]
+    )
+
+
+def t753b_line(demo: Demonstration) -> str | None:
+    """T-753b's line in step 3 where its unbroken play found no level end (None otherwise)."""
+    last = demo.steps[2].text().split("\n")[-1]
+    return last if T753B_NO_END.match(last) else None
+
+
+T753B_SMALL = "   no level end seen in 64 frames of one unbroken play, even with the cheat on"
 # Tests that train pin outcomes, never exact scores (T-734's plan): a practice text's scores are
 # compared as their form only.
 SCORE = re.compile(r"-?\d+\.\d\d")
@@ -1541,7 +1589,7 @@ def t734_lines(demo: Demonstration) -> tuple[str, str | None, str, list[str]]:
     subjects of its findings."""
     assert demo.notebook is not None
     (score,) = [x for x in demo.steps[1].text().split("\n") if x.startswith(SCORE_LINE)]
-    step_3 = demo.steps[2].text().split("\n")
+    step_3 = before_t753b(demo.steps[2].text()).split("\n")  # T-753b: read as before it
     practised = [x for x in step_3 if x.startswith(PRACTISED_LINE)]
     if demo.steps[2].outcome is StepOutcome.SKIPPED:
         assert practised == []
@@ -1567,7 +1615,8 @@ T734_SMALL = (  # the practice game, seeds 99 and 13, with SMALL
     T734_NONE_FOUND,
     practised(1),  # T-743: the new words
     "   no level end seen in 60 frames, even with infinite lives",
-    T734_ALL,
+    # T-753b: the network does not play with the cheat, so no PRACTICE_WITH_CHEATS (was T734_ALL)
+    [GAME_SCORE, PRACTICE],
 )
 T734_ADDED = {
     "practice game, seed 99": T734_SMALL,
@@ -1816,6 +1865,7 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
     assert t736_lines(demo) == T736_SMALL_13  # T-736: what it adds, said and recorded
     assert t743_lines(demo) == T743_SMALL_13  # T-743: what it adds, recorded
     assert t748d5_line(demo) == SETBACK_SMALL_LINE  # T-748d5: its line
+    assert t753b_line(demo) == T753B_SMALL  # T-753b: its line, read as before it above
     assert [s.number for s in demo.steps] == list(range(1, 8))
     assert digest(texts) == MAIN_STEPS
     assert len(findings) == MAIN_FINDING_COUNT
@@ -1832,25 +1882,29 @@ def test_t5_steps_findings_frames_and_requests_as_on_main() -> None:
         + SETBACK_SMALL_PLAYED  # T-748d5: + SETBACK_SMALL_PLAYED
         + T751B_PLAYED  # T-751b: + T751B_PLAYED
         + T752A_PLAYED  # T-752a: + T752A_PLAYED
+        + T753B_SMALL_PLAYED  # T-753b: + T753B_SMALL_PLAYED
     )
-    assert dict(game.requests) == with_t741(  # T-752a: + T752A_REQUESTS
-        with_t741(  # T-751b: + T751B_REQUESTS
-            with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
-                with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
-                    with_t741(  # T-741: was with_t736(...) alone
-                        with_t741(  # T-743: + T743_SMALL_REQUESTS
-                            with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                            T741_SMALL_REQUESTS,
+    assert dict(game.requests) == with_t741(  # T-753b: + T753B_SMALL_REQUESTS
+        with_t741(  # T-752a: + T752A_REQUESTS
+            with_t741(  # T-751b: + T751B_REQUESTS
+                with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
+                    with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+                        with_t741(  # T-741: was with_t736(...) alone
+                            with_t741(  # T-743: + T743_SMALL_REQUESTS
+                                with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
+                                T741_SMALL_REQUESTS,
+                            ),
+                            T743_SMALL_REQUESTS,
                         ),
-                        T743_SMALL_REQUESTS,
+                        T748B2_SMALL_REQUESTS,
                     ),
-                    T748B2_SMALL_REQUESTS,
+                    SETBACK_SMALL_REQUESTS,
                 ),
-                SETBACK_SMALL_REQUESTS,
+                T751B_REQUESTS,
             ),
-            T751B_REQUESTS,
+            T752A_REQUESTS,
         ),
-        T752A_REQUESTS,
+        T753B_SMALL_REQUESTS,
     )
 
 
@@ -2018,11 +2072,20 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
     assert t724_sign(demo) == RIGHT_UP_LEFT_DOWN  # T-724: the sign of play, said
     # T-734, T-736 and T-743: what each adds, said and recorded (T-743 added the third; T-748d5
     # the fourth, its line)
-    assert (t734_lines(demo), t736_lines(demo), t743_lines(demo), t748d5_line(demo)) == (
+    # T-753b: and its line where step 3 met the unbroken play (the practice game with SMALL),
+    # read as before it by ``without_views``; elsewhere none (was the first four alone)
+    assert (
+        t734_lines(demo),
+        t736_lines(demo),
+        t743_lines(demo),
+        t748d5_line(demo),
+        t753b_line(demo),
+    ) == (
         T734_ADDED[which],
         T736_ADDED[which],
         T743_ADDED[which],
         SETBACK_SMALL_LINE if settings is SMALL else SETBACK_WHOLE_LINE,
+        T753B_SMALL if which == "practice game, seed 99" else None,
     )
 
     # T-736 Part F: with WHOLE, the save state's counter read as before it (``before_part_f``)
@@ -2044,25 +2107,31 @@ def test_t8_nothing_is_left_out_and_every_result_is_as_on_main(which: str) -> No
                 + SETBACK_SMALL_PLAYED  # T-748d5: + SETBACK_SMALL_PLAYED
                 + T751B_PLAYED  # T-751b: + T751B_PLAYED
                 + T752A_PLAYED  # T-752a: + T752A_PLAYED
+                + T753B_SMALL_PLAYED  # T-753b: + T753B_SMALL_PLAYED
             )
-            assert dict(game.requests) == with_t741(  # T-752a: + T752A_REQUESTS
-                with_t741(  # T-751b: + T751B_REQUESTS
-                    with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
-                        with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
-                            with_t741(  # T-741: was with_t736(...) alone
-                                with_t741(  # T-743: + T743_SMALL_REQUESTS
-                                    with_t736(with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)),
-                                    T741_SMALL_REQUESTS,
+            assert dict(game.requests) == with_t741(  # T-753b: + T753B_SMALL_REQUESTS
+                with_t741(  # T-752a: + T752A_REQUESTS
+                    with_t741(  # T-751b: + T751B_REQUESTS
+                        with_t741(  # T-748d5: + SETBACK_SMALL_REQUESTS
+                            with_t741(  # T-748b2: + T748B2_SMALL_REQUESTS
+                                with_t741(  # T-741: was with_t736(...) alone
+                                    with_t741(  # T-743: + T743_SMALL_REQUESTS
+                                        with_t736(
+                                            with_t734(Counter(MAIN_REQUESTS) + ADDED_REQUESTS)
+                                        ),
+                                        T741_SMALL_REQUESTS,
+                                    ),
+                                    T743_SMALL_REQUESTS,
                                 ),
-                                T743_SMALL_REQUESTS,
+                                T748B2_SMALL_REQUESTS,
                             ),
-                            T748B2_SMALL_REQUESTS,
+                            SETBACK_SMALL_REQUESTS,
                         ),
-                        SETBACK_SMALL_REQUESTS,
+                        T751B_REQUESTS,
                     ),
-                    T751B_REQUESTS,
+                    T752A_REQUESTS,
                 ),
-                T752A_REQUESTS,
+                T753B_SMALL_REQUESTS,
             )
         else:  # the side-scroller: step 3 skipped, as on main
             # T-731 Part B: was + VIEWS_PLAYED; T-736 Part F: + PART_F_PLAYED; T-741: + its own
@@ -2641,6 +2710,7 @@ T731_SETTINGS = DemoSettings(
     tries=1,
     practise_frames=200,  # T-734: the network's practice, kept short here
     reach_most=1200,  # T-734 (T-733): one stretch with infinite lives, as before
+    level_frames=2400,  # T-753b: step 3's unbroken play
 )
 T731_LEFT, T731_RIGHT, T731_IDLE = Button("Left"), Button("Right"), Button("Idle")
 T731_PLAY = [[T731_RIGHT]] * 30 + [[T731_LEFT]] * 30  # T-736: inputs for the lives cheat's test
@@ -2861,17 +2931,26 @@ def test_t731_ac1_with_no_progress_value_step_3s_play_finds_the_level_end() -> N
 # Updated on purpose by T-736: the lives values tried are said after the cheat.
 # Updated on purpose by T-743: the practice line's words (old: "practised 3 attempts: attempt
 # score from 10.36 to 10.36"); its scores are compared hidden, as before.
+# Updated on purpose by T-753b: step 3 plays on with the lives cheat in one unbroken play (the
+# `level_frames` of T731_SETTINGS) and names the level's end from it; no recheck without cheats.
+# Old, after the practice line: "reached a part of the game not reached before", the cheat's
+# two lines, "found with infinite lives: RAM 0x0003 goes up with a scene change (2 times)",
+# "what that showed, checked again with a long play and no cheats:", "progress: a level ends
+# when RAM 0x0003 goes up with a scene change (seen 2 times) [high, 2 pieces of evidence] (seen
+# only with cheats on)".
 T731_STEP_3 = """3. Make an infinite-lives cheat, test it, and reach somewhere new with it: done
    practised 3 attempts: the network's game part went from S to S on average (first and last \
 10 of 3 attempts), best S; with the bonus for new places, which shrinks as fewer places are new, \
 its attempt score went from S to S
-   reached a part of the game not reached before
    cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)
    lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)
-   found with infinite lives: RAM 0x0003 goes up with a scene change (2 times)
-   what that showed, checked again with a long play and no cheats:
-   progress: a level ends when RAM 0x0003 goes up with a scene change (seen 2 times) [high, 2 \
-pieces of evidence] (seen only with cheats on)"""
+   found with the cheat on: a level ends when RAM 0x0003 goes up with a burst of screen change \
+(seen 4 times in one unbroken play of 2,400 frames)"""
+T731_LEVEL_CLAIM = (  # T-753b (old: "a level ends when RAM 0x0003 goes up with a scene change
+    # (seen 2 times)")
+    "a level ends when RAM 0x0003 goes up with a burst of screen change (seen 4 times in one "
+    "unbroken play of 2,400 frames)"
+)
 
 
 def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes_on() -> None:
@@ -2896,18 +2975,17 @@ def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes
     assert demo.steps[2].outcome is StepOutcome.DONE
     level = demo.notebook.get(END_OF_LEVEL)
     assert level is not None
-    assert level.claim == (
-        "a level ends when RAM 0x0003 goes up with a scene change (seen 2 times)"
-    )
+    assert level.claim == T731_LEVEL_CLAIM  # T-753b: the unbroken play's claim
     assert level.confidence is Confidence.HIGH
     assert level.found_with_cheats
     assert {e.details["value_subject"] for e in level.evidence} == {T731_LEVEL_VALUE}
-    found = demo.notebook.get(T731_PROGRESS)
-    assert found is not None
-    assert found.claim == T731_FOUND_CLAIM
-    assert found.found_with_cheats
-    assert len(found.evidence) == 2  # each rise once: judged again on the same play, not twice
-    assert not found.contradicted  # the play without cheats showed no level end against it
+    # Updated on purpose by T-753b: the level's end is named from the unbroken play itself, each
+    # rise once (was: a "progress: RAM 0x0003" finding with the claim T731_FOUND_CLAIM, its 2
+    # rises once each, found with cheats and not contradicted by a recheck without cheats; that
+    # finding and the recheck are not made on this path).
+    assert len(level.evidence) == 4
+    assert all(e.with_cheats for e in level.evidence)
+    assert demo.notebook.get(T731_PROGRESS) is None
     # step 4 reached and done; step 5 can't judge a level end seen only with cheats
     assert demo.steps[3].text() == (
         "4. Turn all cheats off and verify they are off: done\n"
@@ -2915,9 +2993,8 @@ def test_t731_ac2_the_whole_demonstration_chooses_the_level_end_from_it_and_goes
     )
     assert demo.steps[4].text().splitlines()[1] == (
         "   attempt 1 (looking 2 moves ahead, keeping 3): can't be judged: finish a level: the "
-        "lab has seen a level end only with cheats on, not yet without (a level ends when RAM "
-        "0x0003 goes up with a scene change (seen 2 times))"
-    )
+        f"lab has seen a level end only with cheats on, not yet without ({T731_LEVEL_CLAIM})"
+    )  # T-753b: the same verdict and words, with the new claim
 
 
 # Updated on purpose by T-734: the practice line first, and the frames played are said (old:
@@ -2927,9 +3004,11 @@ T731_NO_END = """3. Make an infinite-lives cheat, test it, and reach somewhere n
    practised 3 attempts: the network's game part went from S to S on average (first and last \
 10 of 3 attempts), best S; with the bonus for new places, which shrinks as fewer places are new, \
 its attempt score went from S to S
-   no level end seen in 1200 frames, even with infinite lives
    cheat: infinite lives: keep RAM 0x0002 (lives) at 3, its highest seen value (works)
-   lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)"""
+   lives values tried for the infinite-lives cheat: RAM 0x0002 (kept the game going)
+   no level end seen in 2,400 frames of one unbroken play, even with the cheat on"""
+# Updated on purpose by T-753b: the unbroken play's line last (old: "no level end seen in 1200
+# frames, even with infinite lives" after the practice line).
 
 
 def test_t731_ac3_where_no_level_ever_ends_it_plays_and_says_so() -> None:
@@ -2973,7 +3052,9 @@ def test_t731_ac3_where_no_level_ever_ends_it_plays_and_says_so() -> None:
     # Updated on purpose by T-736: and the lives cheat's test (was: the two practices).
     # Updated on purpose by T-743: and what its play without the cheat spent (was: the two
     # practices and the lives test).
+    # Updated on purpose by T-753b: the network does not play with the cheat (was: and
+    # PRACTICE_WITH_CHEATS).
     assert (added, changed) == (
-        {PRACTICE, PRACTICE_WITH_CHEATS, f"{LIVES_TEST}RAM 0x0002", SPENT},
+        {PRACTICE, f"{LIVES_TEST}RAM 0x0002", SPENT},
         set(),
     )

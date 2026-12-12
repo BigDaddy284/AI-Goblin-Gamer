@@ -9,11 +9,14 @@ writes nothing (the cheat, switched on by the caller, writes through the cheat e
 
 What was read gives the rule. ``usual`` is the 90th percentile of the shares; a burst of screen
 change is a look whose share is at least ``mark = max(BURST_LEAST, BURST_TIMES * usual)``. A
-byte is a level value when no look shows it lower than the look before, it is higher than the
-look before at ``RISES_LEAST`` to ``RISES_MOST`` looks, and each of those looks is within
-``LEVEL_NEAR`` looks of a burst. Best first: the most rises; then every rise by exactly one
-before not; then the areas in the sign's order; then the address. Nothing about levels is
-assumed: a game with no such byte gives none, and the lab says so.
+byte is a level value when it is higher than the look before at ``RISES_LEAST`` looks or
+more; it rose at more looks than it fell at; it changed (up or down) at ``RISES_MOST`` looks at
+most; its first change is a rise; and every look at which it changed, up or down, is within
+``LEVEL_NEAR`` looks of a burst (T-753e: a fall no longer rules a byte out, since a game whose
+rooms branch can take a level's count down once). Best first: the fewest falls; then the most
+rises; then every rise by exactly one before not; then the areas in the sign's order; then the
+address. Nothing about levels is assumed: a game with no such byte gives none, and the lab says
+so.
 """
 
 from __future__ import annotations
@@ -47,13 +50,15 @@ LEVEL_TOLD = 5_000  # ``progress`` is told how far the play is every this many f
 @dataclass(frozen=True, slots=True)
 class LevelValue:
     """A byte that behaves like a level's count in the play: its area and address, how many
-    times it rose, whether every rise was by exactly one, its value at the first and last look,
+    times it rose, how many times it fell (``falls``: the looks it was lower at than the look
+    before), whether every rise was by exactly one, its value at the first and last look,
     the play frame of each rise's look (``frames``) and each rise's value before and after
     (``steps``)."""
 
     region: str
     address: int
     rises: int
+    falls: int
     by_one: bool
     first: int
     last: int
@@ -201,29 +206,34 @@ def level_rule(
     usual = float(np.percentile(share, 90))
     mark = max(BURST_LEAST, BURST_TIMES * usual)
     bursts = np.flatnonzero(share >= mark)
-    found: list[tuple[tuple[int, bool, int, int], LevelValue]] = []
+    found: list[tuple[tuple[int, int, bool, int, int], LevelValue]] = []
     for order, (name, data) in enumerate(reads):
         table = np.stack([np.frombuffer(b, dtype=np.uint8) for b in data]).astype(np.int16)
         d = np.diff(table, axis=0)
         ups, downs = (d > 0).sum(axis=0), (d < 0).sum(axis=0)
-        for where in np.flatnonzero((downs == 0) & (ups >= RISES_LEAST) & (ups <= RISES_MOST)):
+        kept = (ups >= RISES_LEAST) & (ups > downs) & (ups + downs <= RISES_MOST)
+        for where in np.flatnonzero(kept):
             col = int(where)
-            at = [int(x) + 1 for x in np.flatnonzero(d[:, col] > 0)]  # the looks it is higher at
-            if not all(len(bursts) and np.abs(bursts - x).min() <= LEVEL_NEAR for x in at):
+            changed = [int(x) + 1 for x in np.flatnonzero(d[:, col] != 0)]  # looks it changed at
+            if d[changed[0] - 1, col] <= 0:  # its first change is a fall
                 continue
+            if not all(len(bursts) and np.abs(bursts - x).min() <= LEVEL_NEAR for x in changed):
+                continue
+            at = [int(x) + 1 for x in np.flatnonzero(d[:, col] > 0)]  # the looks it is higher at
             steps = tuple((int(table[x - 1, col]), int(table[x, col])) for x in at)
             by_one = all(after - before == 1 for before, after in steps)
             value = LevelValue(
                 name,
                 col,
                 len(at),
+                int(downs[col]),
                 by_one,
                 int(table[0, col]),
                 int(table[-1, col]),
                 tuple((x + 1) * LEVEL_MOVE for x in at),
                 steps,
             )
-            found.append(((-value.rises, not by_one, order, value.address), value))
+            found.append(((value.falls, -value.rises, not by_one, order, value.address), value))
     found.sort(key=lambda pair: pair[0])
     return LevelPlay(
         frames, len(share), usual, mark, len(bursts), tuple(value for _, value in found)

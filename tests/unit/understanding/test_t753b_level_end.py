@@ -206,9 +206,13 @@ def test_the_constants() -> None:
 
 # --- AC 1: the count alone is found --------------------------------------------------------------
 
+# T-753e: the new field ``falls`` (0) after ``rises``; was:
+# LevelValue("RAM", COUNT, 4, True, 1, 5, (400, 1200, 2000, 2800), ((1, 2), (2, 3), (3, 4), (4, 5)))
 COUNT_VALUE = LevelValue(
-    "RAM", COUNT, 4, True, 1, 5, (400, 1200, 2000, 2800), ((1, 2), (2, 3), (3, 4), (4, 5))
+    "RAM", COUNT, 4, 0, True, 1, 5, (400, 1200, 2000, 2800), ((1, 2), (2, 3), (3, 4), (4, 5))
 )
+# T-753e: the dip (three rises, then one fall) is a level value now, after the count (one fall).
+DIP_VALUE = LevelValue("RAM", DIP, 3, 1, True, 0, 2, (400, 1200, 2000), ((0, 1), (1, 2), (2, 3)))
 CLAIM = (
     "a level ends when RAM 0x0001 goes up with a burst of screen change (seen 4 times in one "
     "unbroken play of 4,000 frames)"
@@ -218,8 +222,9 @@ CLAIM = (
 def test_ac1_the_count_alone_is_found() -> None:
     _, play = played()
     assert (play.frames, play.looks, play.mark, play.bursts) == (4_000, 500, 0.2, 5)
-    assert play.values == (COUNT_VALUE,)
-    (value,) = play.values
+    # T-753e: was ``assert play.values == (COUNT_VALUE,)`` and ``(value,) = play.values``
+    assert play.values == (COUNT_VALUE, DIP_VALUE)
+    value = play.values[0]
     assert value == COUNT_VALUE
     assert (value.region, value.address, value.rises, value.by_one) == ("RAM", 1, 4, True)
     assert (value.first, value.last) == (1, 5)
@@ -232,13 +237,14 @@ def test_ac1_the_count_alone_is_found() -> None:
 
 
 def test_ac1_the_others_are_not_found_and_each_for_its_reason() -> None:
-    """The timer rises too often, the quiet one far from any burst, the dip comes down, the
-    twice one rises too seldom, the place falls: each left out (shown by the rule on its
-    bytes alone with the count's area)."""
+    """The timer rises too often, the quiet one far from any burst, the twice one rises too
+    seldom, the place falls: each left out (shown by the rule on its bytes alone with the
+    count's area). T-753e: the dip, which comes down once after three rises, is found now."""
     _, play = played()
     found = {v.address for v in play.values}
-    assert found == {COUNT}
-    assert not found & {PLACE, TIMER, QUIET, DIP, TWICE}
+    # T-753e: was ``assert found == {COUNT}`` and DIP among the left out
+    assert found == {COUNT, DIP}
+    assert not found & {PLACE, TIMER, QUIET, TWICE}
     game = connected(Levels())
     shares, reads = [], []
     last = game.screen()
@@ -452,7 +458,11 @@ def test_ac3_the_signs_areas_order_through_the_play(wram_first: bool) -> None:
     assert play is not None
     order = ["WRAM", "RAM"] if wram_first else ["RAM", "WRAM"]
     expected = {"RAM": ("RAM", COUNT), "WRAM": ("WRAM", 0)}
-    assert [(v.region, v.address) for v in play.values] == [expected[o] for o in order]
+    # T-753e: was ``== [expected[o] for o in order]``; the dip, one fall, comes after both
+    assert [(v.region, v.address) for v in play.values] == [
+        *(expected[o] for o in order),
+        ("RAM", DIP),
+    ]
     sizes = {"RAM": SIZE, "WRAM": 4}
     assert game.reads == [(o, 0, sizes[o]) for _ in range(PLAY // LEVEL_MOVE) for o in order]
 
@@ -463,7 +473,8 @@ def test_ac3_an_area_the_emulator_does_not_offer_is_left_out() -> None:
     play = find_level_end(game, sign, MOVES, frames=PLAY)
     assert play is not None
     assert {r[0] for r in game.reads} == {"RAM"}
-    assert [v.address for v in play.values] == [COUNT]
+    # T-753e: was ``== [COUNT]``; the dip, one fall, after it
+    assert [v.address for v in play.values] == [COUNT, DIP]
 
 
 # --- AC 4: the play ------------------------------------------------------------------------------

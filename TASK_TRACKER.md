@@ -3744,6 +3744,7 @@ T-748d6's runs showed that on 71bab66d no practice attempt of 21 ended at the pr
 - By CLAUDE.md §3 (user decision, 13 December). The four ROMs the user gave are all in stable-retro's list (matched by the fingerprint of the file without its 16-byte header; nothing else of the files read).
 - What goes down at a setback, the lab's proven value against the key's "lives": dcd64d1b RAM 0x01CA, the same; 33d23c2f RAM 0x075A, the same; b36ece8f RAM 0x005C, the same. 71bab66d: the lab proved none; the key has no lives there, only four health values and a game-over value.
 - The level's end: the key names no level value on dcd64d1b or b36ece8f (nothing to grade RAM 0x0292 and RAM 0x0502 against); on 33d23c2f it names two level values, and the lab's rule named none in 200,000 frames.
+- **The user's second set (13 December):** 272 distinct NES files, kept only in `/mnt/project-files/roms/set2/` (named by fingerprint; never committed, never in CI); 87 of them are in the answer key (`set2/answer-key-index.json`, by the fingerprint without the header), 185 are not.
 - What the key holds in general: a few named values a game (lives, score, sometimes health, level, position) and when a go is over; nothing about how to play. To plan with the user: a grading script outside the repository over every game whose ROM the user gives, with games held back.
 
 ## Session log

@@ -3740,6 +3740,12 @@ T-748d6's runs showed that on 71bab66d no practice attempt of 21 ended at the pr
   - **AC 6, the practice game** (seeds 1 to 7, 13 and 99; T-753d's digest script unchanged; `runs/T-753e/build/digests/`): `main` 1892ad4 and the branch give equal rows, whole (`compare.txt`: every outcome, step text, finding and practice line the same).
   - **AC 7.** `--version`: "ai-goblin-gamer 0.1.0rc27". The whole suite on the branch (Linux, Python 3.13, the headless extras): 5,035 passed, 2 failed, 5 skipped in 38 min 22 s (`runs/T-753e/build/suite.txt`); the two failures were the installed-metadata checks (`test_package.py::test_version_matches_metadata`, `test_t729_version.py::test_g1_the_installed_metadata_says_so_too`) reading 0.1.0rc26 because the editable install here was made before the version changed; after `pip install -e .` again both pass (the two files: 5 passed). No file changed between: **5,037 passed, 5 skipped** (5,020 on `main` + 17 new). `ruff check .`, `ruff format --check .` and `mypy` clean. CI: see the commit's runs.
 
+### The answer key: a first grading of the four games (13 December 2026; readings only)
+- By CLAUDE.md §3 (user decision, 13 December). The four ROMs the user gave are all in stable-retro's list (matched by the fingerprint of the file without its 16-byte header; nothing else of the files read).
+- What goes down at a setback, the lab's proven value against the key's "lives": dcd64d1b RAM 0x01CA, the same; 33d23c2f RAM 0x075A, the same; b36ece8f RAM 0x005C, the same. 71bab66d: the lab proved none; the key has no lives there, only four health values and a game-over value.
+- The level's end: the key names no level value on dcd64d1b or b36ece8f (nothing to grade RAM 0x0292 and RAM 0x0502 against); on 33d23c2f it names two level values, and the lab's rule named none in 200,000 frames.
+- What the key holds in general: a few named values a game (lives, score, sometimes health, level, position) and when a go is over; nothing about how to play. To plan with the user: a grading script outside the repository over every game whose ROM the user gives, with games held back.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

@@ -3747,6 +3747,12 @@ T-748d6's runs showed that on 71bab66d no practice attempt of 21 ended at the pr
 - **The user's second set (13 December):** 272 distinct NES files, kept only in `/mnt/project-files/roms/set2/` (named by fingerprint; never committed, never in CI); 87 of them are in the answer key (`set2/answer-key-index.json`, by the fingerprint without the header), 185 are not.
 - What the key holds in general: a few named values a game (lives, score, sometimes health, level, position) and when a go is over; nothing about how to play. To plan with the user: a grading script outside the repository over every game whose ROM the user gives, with games held back.
 
+### The answer key: step 2 graded on 87 games (14 December 2026; readings only)
+- `/mnt/project-files/runs/answer-key/` (`batch.py`, `step2.py`, `grade.py`, `out/<h8>.out`, `grade-step2-rc27.txt`): 0.1.0rc27's own headless run on stable-retro, stopped after step 2, on each of the 87 ROMs of the user's second set that the key covers. The hand-over is the key's own save state at the start of play (the runner's way-in search did not bring many games into play: "the lab can't see that it steers anything" at frame 0 or 300).
+- **The proven setback value against the key's lives:** the same on 32; different on 3; found on 1 where the key has no lives or health; none found on 50; 1 not finished in 20 minutes.
+- **The 50, by the finder's own words:** 39 "no value fell at two or more of the N times the lab lost control" (29 with gos ended, 10 without); 6 where one or more values fell but "avoiding the setback did not show which one counts them"; 4 "the lab can't see that it steers anything where the game was handed over"; 1 "the lab never lost control".
+- **Of the 29 (`lives_trace.py`, `lives-trace-none.txt`):** in a plain random play of 60,000 frames from the same state the key's lives value does fall on 26 of them (on most: by one, twice or three times, then the go ends), yet the finder named no value. To find next: why the finder's long play and its candidates miss a plain count of lives on these games.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

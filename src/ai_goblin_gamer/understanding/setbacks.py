@@ -506,7 +506,9 @@ class Candidate:
     holds only the falls across stretches control came back from (the only ones the proof
     tries). ``fell_from`` (T-751d): the highest value it had at the check before a small fall
     across a stretch control came back from by itself (neither pressed nor ended); 0 when it
-    had none."""
+    had none. ``fell_in_control`` (T-754a): the steps in control across which it fell by 1 to
+    ``SMALL_FALL`` (a setback that came without the lab seeing control lost); they are counted in
+    ``in_control`` too."""
 
     region: str
     address: int
@@ -519,6 +521,7 @@ class Candidate:
     highest: int
     ended_falls: int = 0
     fell_from: int = 0
+    fell_in_control: int = 0
 
 
 def _areas(record: PlayRecord) -> tuple[tuple[str, int], ...]:
@@ -606,6 +609,13 @@ def candidates(record: PlayRecord, first: Sequence[str] = ()) -> tuple[Candidate
     together; and it shows a staircase (``_staircase``, given the small falls so defined, so a
     small change across a pressed stretch breaks one).
 
+    T-754a: ``fell_in_control`` counts the steps in control across which a byte fell by 1 to
+    ``SMALL_FALL`` (a setback that came without the lab seeing control lost). When there are no
+    more of them than its small falls across stretches (``falls``), they are not held against it:
+    the changes held against it are its other changes in control, with its rises and big falls
+    across stretches as above; when there are more, every change in control is held against it
+    as before. ``in_control`` still counts every change in control, and so does the order.
+
     A stretch that ended a go (``ended``, T-751b: control stayed away, nothing was pressed, the
     game was put back at the start after it) counts its small falls (``ended_falls`` those
     alone; ``fell_at`` never holds them); a rise or big fall across it is the game clearing its
@@ -646,7 +656,10 @@ def candidates(record: PlayRecord, first: Sequence[str] = ()) -> tuple[Candidate
         values = np.stack(
             [np.frombuffer(c.memory[name], dtype=np.uint8)[addresses] for c in record.checks]
         ).astype(np.int16)
-        in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        step_change = (values[1:] - values[:-1])[steps]
+        in_control = (step_change != 0).sum(axis=0)
+        # the small falls in control (T-754a): a setback the lab did not see control lost at
+        small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
         change = afters - befores
         small = (change < 0) & (change >= -SMALL_FALL) & by_itself
@@ -659,7 +672,9 @@ def candidates(record: PlayRecord, first: Sequence[str] = ()) -> tuple[Candidate
         big_falls = (change < -SMALL_FALL).sum(axis=0)
         other = (((change > 0) | (change < -SMALL_FALL)) & came_back).sum(axis=0)
         new_go = ((change != 0) & ~by_itself).sum(axis=0)
-        kept = (falls >= 2) & ((in_control + other) * whole <= (falls + new_go) * share)
+        # no more small falls in control than small falls across stretches: not held against
+        against = np.where(small_in <= falls, in_control - small_in, in_control) + other
+        kept = (falls >= 2) & (against * whole <= (falls + new_go) * share)
         kept &= _staircase(befores, afters, small, ended_list)
         lowest, highest = values.min(axis=0), values.max(axis=0)
         for column in np.flatnonzero(kept).tolist():
@@ -679,6 +694,7 @@ def candidates(record: PlayRecord, first: Sequence[str] = ()) -> tuple[Candidate
                         highest=int(highest[column]),
                         ended_falls=int(ended_falls[column]),
                         fell_from=int(fell_from[column]),
+                        fell_in_control=int(small_in[column]),
                     ),
                 )
             )

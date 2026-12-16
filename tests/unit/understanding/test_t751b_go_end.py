@@ -460,6 +460,9 @@ def main_rule(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
         if values.shape[1] == 0:
             continue
         in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        # Updated on purpose by T-754a (plan change 2): the small falls in control
+        step_change = (values[1:] - values[:-1])[steps]
+        small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
         change = afters - befores
         small = (change < 0) & (change >= -SMALL_FALL) & by_itself
@@ -468,7 +471,10 @@ def main_rule(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
         big_falls = (change < -SMALL_FALL).sum(axis=0)
         other = (((change > 0) | (change < -SMALL_FALL)) & by_itself).sum(axis=0)
         new_go = ((change != 0) & ~by_itself).sum(axis=0)
-        kept = (falls >= 2) & ((in_control + other) * whole <= (falls + new_go) * share)
+        # Updated on purpose by T-754a (plan change 2); the line was:
+        # kept = (falls >= 2) & ((in_control + other) * whole <= (falls + new_go) * share)
+        against = np.where(small_in <= falls, in_control - small_in, in_control) + other
+        kept = (falls >= 2) & (against * whole <= (falls + new_go) * share)
         # the staircase as on main
         last_small = np.zeros(values.shape[1], dtype=bool)
         last_after = np.zeros(values.shape[1], dtype=np.int16)
@@ -494,6 +500,8 @@ def main_rule(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
                         tuple(np.flatnonzero(small[:, address]).tolist()),
                         int(lowest[address]),
                         int(highest[address]),
+                        # Updated on purpose by T-754a (plan change 2): the new field
+                        fell_in_control=int(small_in[address]),
                     ),
                 )
             )
@@ -692,7 +700,9 @@ def test_t751d_ac1_fell_from_is_the_highest_value_before_a_fall_control_came_bac
 
 
 def test_t751d_ac1_fell_from_is_the_last_field_and_0_by_default() -> None:
-    assert list(SetbackCandidate.__dataclass_fields__)[-1] == "fell_from"
+    # Updated on purpose by T-754a (plan change 2): fell_in_control is now the last field; was:
+    # assert list(SetbackCandidate.__dataclass_fields__)[-1] == "fell_from"
+    assert list(SetbackCandidate.__dataclass_fields__)[-2:] == ["fell_from", "fell_in_control"]
     assert SetbackCandidate("RAM", 0, 2, 0, 0, 0, (0, 1), 0, 3).fell_from == 0
 
 

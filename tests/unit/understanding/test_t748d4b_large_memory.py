@@ -333,6 +333,9 @@ def on_main(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
             [np.frombuffer(c.memory[name], dtype=np.uint8) for c in record.checks]
         ).astype(np.int16)
         in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        # Updated on purpose by T-754a (plan change 3): the small falls in control
+        step_change = (values[1:] - values[:-1])[steps]
+        small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
         change = afters - befores
         # T-748d2's rule lines:
@@ -347,7 +350,10 @@ def on_main(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
         falls = small.sum(axis=0)
         rises = (change > 0).sum(axis=0)
         big_falls = (change < -SMALL_FALL).sum(axis=0)
-        against = in_control + (changed & ~small & ~pressed).sum(axis=0)
+        # Updated on purpose by T-754a (plan change 3); the line was:
+        # against = in_control + (changed & ~small & ~pressed).sum(axis=0)
+        held_in = np.where(small_in <= falls, in_control - small_in, in_control)
+        against = held_in + (changed & ~small & ~pressed).sum(axis=0)
         kept = (falls >= 2) & (against * whole <= (falls + (changed & pressed).sum(axis=0)) * share)
         kept &= _main_staircase(befores, afters, small)
         lowest, highest = values.min(axis=0), values.max(axis=0)
@@ -365,6 +371,8 @@ def on_main(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
                         fell_at=tuple(np.flatnonzero(small[:, address]).tolist()),
                         lowest=int(lowest[address]),
                         highest=int(highest[address]),
+                        # Updated on purpose by T-754a (plan change 3): the new field
+                        fell_in_control=int(small_in[address]),
                     ),
                 )
             )

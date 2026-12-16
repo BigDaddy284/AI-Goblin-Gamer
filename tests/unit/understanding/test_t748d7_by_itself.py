@@ -232,18 +232,21 @@ def pressed_changes(count: int) -> list[int | str]:
 
 
 def test_ac3_one_change_in_control_two_falls_and_eight_pressed_changes_kept_seven_not() -> None:
-    eight = story(5, ITSELF, 4, ITSELF, 3, 2, *pressed_changes(8))
+    # Updated on purpose by T-754a (plan change 2): the change in control is a rise (3 to 4), as
+    # a small fall in control (3 to 2) is no longer held against a value with 2 falls across
+    # stretches; "3, 2" below was the old change, and lowest was 2
+    eight = story(5, ITSELF, 4, ITSELF, 3, 4, *pressed_changes(8))
     assert only(eight) == candidate(
         falls=2,
         rises=4,
         big_falls=4,
         in_control=1,
         fell_at=(0, 1),
-        lowest=2,
+        lowest=3,
         highest=30,
         fell_from=5,  # Updated on purpose by T-751d (new field)
     )
-    assert setback_candidates(story(5, ITSELF, 4, ITSELF, 3, 2, *pressed_changes(7))) == ()
+    assert setback_candidates(story(5, ITSELF, 4, ITSELF, 3, 4, *pressed_changes(7))) == ()
 
 
 # --- AC 4 ---------------------------------------------------------------------------------------
@@ -323,13 +326,19 @@ def main_rule(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
         if values.shape[1] == 0:
             continue
         in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        # Updated on purpose by T-754a (plan change 2): the small falls in control
+        step_change = (values[1:] - values[:-1])[steps]
+        small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
         change = afters - befores
         # T-748d2's three lines:
         small = (change < 0) & (change >= -SMALL_FALL)
         falls, rises = small.sum(axis=0), (change > 0).sum(axis=0)
         big_falls = (change < -SMALL_FALL).sum(axis=0)
-        kept = (falls >= 2) & (in_control * whole <= (falls + rises + big_falls) * share)
+        # Updated on purpose by T-754a (plan change 2); the line was:
+        # kept = (falls >= 2) & (in_control * whole <= (falls + rises + big_falls) * share)
+        against = np.where(small_in <= falls, in_control - small_in, in_control)
+        kept = (falls >= 2) & (against * whole <= (falls + rises + big_falls) * share)
         kept &= setbacks._staircase(befores, afters, small)
         lowest, highest = values.min(axis=0), values.max(axis=0)
         for address in np.flatnonzero(kept).tolist():
@@ -346,6 +355,8 @@ def main_rule(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
                         tuple(np.flatnonzero(small[:, address]).tolist()),
                         int(lowest[address]),
                         int(highest[address]),
+                        # Updated on purpose by T-754a (plan change 2): the new field
+                        fell_in_control=int(small_in[address]),
                     ),
                 )
             )
@@ -388,7 +399,8 @@ def no_rise_nor_big_fall(record: PlayRecord) -> bool:
     return not any(s.pressed for s in record.stretches)
 
 
-@pytest.mark.parametrize("seed", range(40))
+# Updated on purpose by T-754a (plan change 3): seeds range(60), was range(40)
+@pytest.mark.parametrize("seed", range(60))
 def test_ac4_as_main_on_records_with_no_press_rise_or_big_fall(seed: int) -> None:
     record = falls_only_record(seed)
     assert no_rise_nor_big_fall(record)
@@ -397,7 +409,8 @@ def test_ac4_as_main_on_records_with_no_press_rise_or_big_fall(seed: int) -> Non
 
 
 def test_ac4_the_random_records_give_candidates_and_none() -> None:
-    found = [main_rule(falls_only_record(seed)) for seed in range(40)]
+    # Updated on purpose by T-754a (plan change 3): seeds range(60), was range(40)
+    found = [main_rule(falls_only_record(seed)) for seed in range(60)]
     assert sum(1 for f in found if f) >= 5
     assert sum(1 for f in found if not f) >= 5
 

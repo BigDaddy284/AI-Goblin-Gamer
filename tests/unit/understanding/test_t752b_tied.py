@@ -89,6 +89,9 @@ def on_main(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
             [np.frombuffer(c.memory[name], dtype=np.uint8)[addresses] for c in record.checks]
         ).astype(np.int16)
         in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        # Updated on purpose by T-754a (plan change 2): the small falls in control
+        step_change = (values[1:] - values[:-1])[steps]
+        small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
         change = afters - befores
         small = (change < 0) & (change >= -SMALL_FALL) & by_itself
@@ -100,7 +103,10 @@ def on_main(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
         big_falls = (change < -SMALL_FALL).sum(axis=0)
         other = (((change > 0) | (change < -SMALL_FALL)) & came_back).sum(axis=0)
         new_go = ((change != 0) & ~by_itself).sum(axis=0)
-        kept = (falls >= 2) & ((in_control + other) * whole <= (falls + new_go) * share)
+        # Updated on purpose by T-754a (plan change 2); the line was:
+        # kept = (falls >= 2) & ((in_control + other) * whole <= (falls + new_go) * share)
+        against = np.where(small_in <= falls, in_control - small_in, in_control) + other
+        kept = (falls >= 2) & (against * whole <= (falls + new_go) * share)
         kept &= _staircase(befores, afters, small, ended_list)
         lowest, highest = values.min(axis=0), values.max(axis=0)
         for column in np.flatnonzero(kept).tolist():
@@ -120,6 +126,8 @@ def on_main(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
                         highest=int(highest[column]),
                         ended_falls=int(ended_falls[column]),
                         fell_from=int(fell_from[column]),
+                        # Updated on purpose by T-754a (plan change 2): the new field
+                        fell_in_control=int(small_in[column]),
                     ),
                 )
             )
@@ -779,6 +787,10 @@ def test_ac5_no_tie_everything_as_on_main(monkeypatch: pytest.MonkeyPatch) -> No
     # the round, but for its new empty field
     text = repr(played)
     assert text.endswith(", also=())")
+    # Updated on purpose by T-754a (plan change 2): every candidate's new field taken out too;
+    # the old line: assert _sha(text.replace(", also=()", "")) == MAIN_ROUND_SHA
+    assert all(c.fell_in_control == 0 for c in played.candidates)
+    text = text.replace(", fell_in_control=0)", ")")
     assert _sha(text.replace(", also=()", "")) == MAIN_ROUND_SHA
     # the finding, its details but for an empty "also"
     finding = search.to_finding()

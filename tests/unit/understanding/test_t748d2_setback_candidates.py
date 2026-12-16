@@ -218,15 +218,19 @@ def test_ac2_the_tenth_counts_rises_and_big_falls_too() -> None:
             tokens += [PRESS, 40 if k % 2 == 0 else 20]
         return tokens
 
+    # Updated on purpose by T-754a (plan change 2): the change in control is a rise (3 to 4), as
+    # a small fall in control (3 to 1) is no longer held against a value with 2 falls across
+    # stretches; in the lines below "3, 1" was the old change. The old line here:
+    #     found = only(story(5, AWAY, 4, AWAY, 3, 1, *pressed_changes(8)))
     # 2 small falls, 1 change in control; 8 changes across pressed stretches: exactly a tenth
-    found = only(story(5, AWAY, 4, AWAY, 3, 1, *pressed_changes(8)))
+    found = only(story(5, AWAY, 4, AWAY, 3, 4, *pressed_changes(8)))
     assert (found.falls, found.rises, found.big_falls, found.in_control) == (2, 4, 4, 1)
     # with 7: out; without them: out
-    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 1, *pressed_changes(7))) == ()
-    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 1)) == ()
+    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 4, *pressed_changes(7))) == ()
+    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 4)) == ()
     # the same 8 changes across stretches that ended by themselves count on the other side
     by_itself = [AWAY if isinstance(t, Away) else t for t in pressed_changes(8)]
-    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 1, *by_itself)) == ()
+    assert setback_candidates(story(5, AWAY, 4, AWAY, 3, 4, *by_itself)) == ()
     # a rise across a stretch that ended by itself in place of the change in control: the same
     found = only(story(5, AWAY, 4, AWAY, 3, AWAY, 30, *pressed_changes(8)))
     assert (found.falls, found.rises, found.big_falls, found.in_control) == (2, 5, 4, 0)
@@ -238,9 +242,13 @@ def test_ac2_the_tenth_counts_rises_and_big_falls_too() -> None:
     # ten small falls against one change by itself or in control: kept; nine: out
     ten = [v for value in range(14, 3, -1) for v in (value, AWAY)][:-1]
     assert only(story(*ten, AWAY, 30)).falls == 10
-    assert only(story(*ten, 2)).falls == 10
+    # Updated on purpose by T-754a (plan change 2): the change in control is a rise (4 to 6), as
+    # a small fall in control (4 to 2) is no longer held against; the old lines:
+    #     assert only(story(*ten, 2)).falls == 10
+    #     assert setback_candidates(story(*ten[2:], 2)) == ()
+    assert only(story(*ten, 6)).falls == 10
     assert setback_candidates(story(*ten[2:], AWAY, 30)) == ()
-    assert setback_candidates(story(*ten[2:], 2)) == ()
+    assert setback_candidates(story(*ten[2:], 6)) == ()
 
 
 def test_ac2_a_value_that_flips_has_no_staircase() -> None:
@@ -544,6 +552,12 @@ def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
                 for i in range(len(values) - 1)
                 if held[i] and held[i + 1] and values[i] != values[i + 1]
             )
+            # Updated on purpose by T-754a (plan change 2): the small falls in control
+            small_in = sum(
+                1
+                for i in range(len(values) - 1)
+                if held[i] and held[i + 1] and -SMALL_FALL <= values[i + 1] - values[i] < 0
+            )
             falls = rises = big = other = new_go = 0
             fell_at = []
             staircase = False
@@ -578,7 +592,10 @@ def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
             #         big += change < 0
             #         after_fall = None
             # if falls >= 2 and in_control * 10 <= falls + rises + big and staircase:
-            if falls >= 2 and (in_control + other) * 10 <= falls + new_go and staircase:
+            # Updated on purpose by T-754a (plan change 2); T-748d7's line was:
+            # if falls >= 2 and (in_control + other) * 10 <= falls + new_go and staircase:
+            against = (in_control - small_in if small_in <= falls else in_control) + other
+            if falls >= 2 and against * 10 <= falls + new_go and staircase:
                 found.append(
                     (
                         order,
@@ -591,6 +608,7 @@ def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
                         tuple(fell_at),
                         min(values),
                         max(values),
+                        small_in,  # Updated on purpose by T-754a (plan change 2): the new field
                     )
                 )
     found.sort(key=lambda f: (-f[3], f[6], f[0], f[2]))
@@ -671,6 +689,7 @@ def test_the_rule_is_the_plain_reading_on_random_records(seed: int) -> None:
             c.fell_at,
             c.lowest,
             c.highest,
+            c.fell_in_control,  # Updated on purpose by T-754a (plan change 2): the new field
         )
         for c in setback_candidates(record)
     ]

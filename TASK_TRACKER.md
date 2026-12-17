@@ -3835,6 +3835,14 @@ Main at 65b2b26 on stable-retro, the hand-over the key's own starting state, 3,0
 - 3b6978ca (the game that got worse with T-754c): in the first long play 0x036A goes 2, 1, 0 across stretches and is set again to 2, the key's 0x032B goes 2, 1, 0 beside it (one fall a check after the stretch) and stays 0; both fall at the same setbacks, so the proof by avoiding passes for either, and the set-again rule now lets 0x036A in first. A twin; what tells twins apart is the cheat's test, which here had no go end to test on.
 - What this says: of 87 games about one in nine goes right through. The largest stop by far is the play in step 3: pressing at random with the cheat on does not get to a level's end. Next to try outside the repository: a search with save states and the cheat on that keeps going back to the furthest new places (general, from the screen alone), then the found line played once unbroken for the level-end rule.
 
+### Answer-key readings: three kinds of play in step 3, and what the level rule names (17 December 2026)
+
+`runs/answer-key/explore_trial.py`, `explore/trial1.txt`: on the games with a working cheat (32 of the 52), 200,000 frames each with the cheat held from the key's starting state. R: the lab's play (a random move every 8 frames). S: a move kept 19 times in 20. G: an archive of moments keyed by the shrunk screen, gone back to with save states; its longest line played again unbroken. The lab's own `level_rule` asked on each.
+
+- A level value named: R 15 games, S 17, G 7. No kind of play is clearly better, and the count of different screens seen does not tell progress.
+- **The value named is a different one from R to S on nearly every game** (dcd64d1b: 0x0292 with R, 0x064F with S). On the two games where the key names a level value and the lab named one: b220cb06 the lab's run named 0x0494, the key's level is 0x0401 (S named 0x0401); 4b9fad65 the lab named 0x0064, which the key calls the scroll, not the level (0x0030). On three of the ten games that went through all seven steps the "level" ended within 300 frames.
+- What this says: the rule "goes up three or more times, each near a burst of screen change" names things that are not a level's end, so "all seven steps done" over-counts. The key names a level on too few games to tune on. To settle with the user: what a level's end is taken from.
+
 ### T-754c – A lives count that wraps and is set again is not ruled out
 - **Objective:** step 2's candidates keep a count that goes from 0 to 255 when the last one goes (a fall by one) and is set back to its first value for a new go (on neither side). Everything else of the finder is unchanged. No version change.
 - **Build plan (follow to the letter):**

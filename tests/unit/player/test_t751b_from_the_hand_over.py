@@ -44,6 +44,7 @@ from ai_goblin_gamer.understanding.starting import NEAR_STEP
 from practice_adapter import PracticeAdapter
 
 SMALL = DemoSettings(
+    far=False,  # T-755b: today's steps, as this test pins them
     explore_frames=60,
     limit_frames=20,
     reach_frames=60,
@@ -424,7 +425,8 @@ def test_ac9a_every_step_done_ends_at_the_start(caplog: pytest.LogCaptureFixture
     caplog.set_level(logging.INFO, logger="ai_goblin_gamer")
     game, _ = brought()
     frame, memory = game.current_frame().number, game.memory()
-    result = demonstrate(game)
+    # T-755b: today's steps, as this test pins them
+    result = demonstrate(game, settings=DemoSettings(far=False))
     assert result.complete, result.report()
     assert wrote(game)
     at_start_after(game, frame, memory, caplog)

@@ -23,6 +23,7 @@ from ai_goblin_gamer.challenges import (
     Outcome,
     Rule,
     RuleKind,
+    lives_place,
     play_counted_run,
     prove_counted_run,
 )
@@ -37,7 +38,7 @@ from ai_goblin_gamer.cheats import (
 )
 from ai_goblin_gamer.core import Button, Capability, Frame, GoblinError, InvalidValueError
 from ai_goblin_gamer.observation.views import find_views
-from ai_goblin_gamer.player.clean_run import CleanLine, find_clean_line
+from ai_goblin_gamer.player.clean_run import CLEAN_STEP, CleanLine, find_clean_line
 from ai_goblin_gamer.player.exploring import explore_inputs
 from ai_goblin_gamer.player.learning import Practice, practice_claim, practise
 from ai_goblin_gamer.player.network import Network
@@ -92,6 +93,13 @@ CHALLENGE = Challenge(
     Finish.LEVEL,
     (Rule(RuleKind.NO_LIVES_LOST), Rule(RuleKind.NO_CHEATS)),
 )
+# T-755b: with ``DemoSettings.far`` the run needs no level's end: it gets as far as it can.
+CHALLENGE_FAR = Challenge(
+    "get as far as you can without losing a life, no cheats",
+    Finish.FAR,
+    (Rule(RuleKind.NO_LIVES_LOST), Rule(RuleKind.NO_CHEATS)),
+)
+FAR_FRAMES = 600_000  # step 5's look-ahead budget with ``far`` (T-755b)
 
 
 class StepOutcome(Enum):
@@ -123,6 +131,11 @@ class DemoSettings:
     reach_most: int = 54_000  # the most frames played with infinite lives (T-733)
     setback_rounds: tuple[int, ...] = FIND_ROUNDS  # the setback finder's long plays (T-748d5)
     level_frames: int = LEVEL_FRAMES  # step 3's unbroken play with the cheat on (T-753b)
+    # T-755b: no level's end needed. Step 3 makes and tests the cheat and plays nothing more;
+    # step 5 looks ahead for the longest line with no setback in ``far_frames`` frames and plays
+    # it as the counted run of CHALLENGE_FAR. With ``far`` False every step is as before.
+    far: bool = True
+    far_frames: int = FAR_FRAMES
 
     def __post_init__(self) -> None:
         for name in (
@@ -138,6 +151,11 @@ class DemoSettings:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise InvalidValueError(f"{name} must be a whole number of at least 1")
         check_level_frames(self.level_frames, "level_frames")
+        if not isinstance(self.far, bool):
+            raise InvalidValueError(f"far must be True or False, got {self.far!r}")
+        far = self.far_frames
+        if isinstance(far, bool) or not isinstance(far, int) or far < CLEAN_STEP:
+            raise InvalidValueError(f"far_frames must be a whole number of at least {CLEAN_STEP}")
         if self.reach_most < self.reach_frames:
             raise InvalidValueError("reach_most must be at least reach_frames")
         rounds = self.setback_rounds
@@ -180,6 +198,29 @@ TITLES = (
     "Show the verdict, and the same challenge failing with a cheat on",
     "Replay the passing run from the clean start and get the same verdict",
 )
+# T-755b: the titles with ``far``; steps 3 and 5 differ, the others are TITLES'.
+FAR_TITLES = (
+    *TITLES[:2],
+    "Make an infinite-lives cheat and test it",
+    TITLES[3],
+    f'Run the challenge "{CHALLENGE_FAR.name}" from a clean start',
+    *TITLES[5:],
+)
+
+
+def run_plan(settings: DemoSettings | None = None) -> tuple[tuple[str, ...], Challenge]:
+    """The seven steps' titles and the challenge step 5 plays with ``settings`` (the defaults
+    when None): FAR_TITLES and CHALLENGE_FAR with ``far``, else TITLES and CHALLENGE. The one
+    place the runner and the Lab tab read them from (T-755b, plan change 3)."""
+    plan = DemoSettings() if settings is None else settings
+    if not isinstance(plan, DemoSettings):
+        raise InvalidValueError(f"expected DemoSettings or None, got {plan!r}")
+    return (FAR_TITLES, CHALLENGE_FAR) if plan.far else (TITLES, CHALLENGE)
+
+
+def titles(settings: DemoSettings | None = None) -> tuple[str, ...]:
+    """The seven steps' titles with ``settings`` (``run_plan``'s)."""
+    return run_plan(settings)[0]
 
 
 def _doing(step: int, what: str) -> str:
@@ -279,7 +320,9 @@ class _Run:
         self.network: Network | None = None  # the network trained in step 3 (T-734)
 
     def add(self, outcome: StepOutcome, *lines: str) -> bool:
-        step = DemoStep(len(self.steps) + 1, TITLES[len(self.steps)], outcome, tuple(lines))
+        step = DemoStep(
+            len(self.steps) + 1, titles(self.settings)[len(self.steps)], outcome, tuple(lines)
+        )
         self.steps.append(step)
         self.say(step.text())
         if self.notebook is not None:
@@ -343,7 +386,7 @@ def demonstrate(
                 if len(state.steps) == done:
                     state.add(StepOutcome.NOT_DONE, f"stopped: {exc}")
                 ok = False
-            if not ok:
+            if not ok and not _far_goes_on(state, step):
                 state.skip_rest(f"step {len(state.steps)} wasn't done")
                 break
     finally:  # however it ends, stopped from outside too: no cheat on, no button held
@@ -357,6 +400,25 @@ def demonstrate(
     return Demonstration(
         tuple(state.steps), state.notebook, state.run, state.cheated, state.cheat, state.start
     )
+
+
+def _far_goes_on(state: _Run, step: Callable[[_Run], bool]) -> bool:
+    """T-755b: with ``far``, a step not done that does not skip the rest. Step 3, when the
+    notebook holds the value the referee reads for "no lives lost" (``lives_place``: the
+    proven setback value, else the lives naming) and there is a starting point: steps 4 to 7
+    run. Step 6, when step 5's run was proved (plan change 2): step 7 shows the replay's
+    proof."""
+    if not state.settings.far:
+        return False
+    if step is _reach:
+        return (
+            state.notebook is not None
+            and lives_place(state.notebook) is not None
+            and state.start is not None
+        )
+    if step is _verdicts:
+        return state.run is not None and state.run.proven
+    return False
 
 
 def _connect(state: _Run) -> bool:
@@ -622,6 +684,8 @@ def _reach(state: _Run) -> bool:
     assert book is not None
     assert engine is not None
     assert state.start is not None
+    if plan.far:
+        return _reach_far(state)
     state.now(NOW_PRACTISING)
     practice = practise(
         adapter,
@@ -699,6 +763,56 @@ def _reach(state: _Run) -> bool:
     return state.add(StepOutcome.DONE, *lines)
 
 
+def _reach_far(state: _Run) -> bool:
+    """Step 3 with ``far`` (T-755b): the cheats are made and tested and nothing more is played
+    (no practice, no unbroken play, no scouting). Its lines are the cheat lines; done when a
+    cheat it made works."""
+    adapter, book, engine = state.adapter, state.notebook, state.engine
+    assert book is not None
+    assert engine is not None
+    state.decide(SCOUT_WITH_CHEATS)
+    state.now(NOW_SCOUTING)
+    sign, chosen = _sign_and_moves(state)
+    reach = reach_further(
+        adapter,
+        engine,
+        book,
+        frames=state.settings.reach_frames,
+        most=state.settings.reach_most,
+        progress=lambda text: state.now(f"{NOW_SCOUTING}: {text}"),
+        start=state.start,
+        store=state.store,
+        inputs=state.plays[0] if state.plays else None,
+        opposed=sign,
+        moves=chosen,
+        scout=False,
+    )
+    state.cheat = reach.cheat
+    tested = reach.outcome is ReachOutcome.TESTED
+    lines = [] if tested else [reach.line]  # why no cheat works, as today's line says it
+    setback = reach.setback
+    for tried in reach.setbacks or ((setback,) if setback is not None else ()):
+        LOG.info(
+            "Step 3's cheat: %s (%s): %s",
+            tried.cheat.description,
+            tried.cheat.status.value,
+            tried.reason,
+        )
+    for tried in reach.setbacks[:-1]:
+        lines.append(f"cheat: {tried.cheat.description} ({tried.cheat.status.value})")
+        lines.append(f"the cheat's test: {tried.reason}")
+    if setback is not None and setback.status is not CheatStatus.WORKS:
+        lines.append(f"cheat: {setback.cheat.description} ({setback.cheat.status.value})")
+        lines.append(f"the cheat's test: {setback.reason}")
+    if reach.cheat is not None:
+        lines.append(f"cheat: {reach.cheat.description} ({reach.cheat.status.value})")
+    if setback is not None and setback.status is CheatStatus.WORKS and reach.setback_line:
+        lines.append(reach.setback_line)
+    if reach.lives_line is not None:
+        lines.append(reach.lives_line)
+    return state.add(StepOutcome.DONE if tested else StepOutcome.NOT_DONE, *lines)
+
+
 def unbroken_line(level: LevelPlay) -> str:
     """Step 3's line on the unbroken play with the cheat on (T-753b)."""
     claim = level.claim()
@@ -756,6 +870,8 @@ def _challenge(state: _Run) -> bool:
     assert book is not None
     assert engine is not None
     state.decide(PLAY_CLEAN)
+    if plan.far:
+        return _far_run(state)
     level = _level_finding(book)
     if setback_place(book) is not None and level is not None and state.start is not None:
         return _clean_run(state, level)  # T-753d: the run built before it is played
@@ -838,6 +954,75 @@ def _clean_run(state: _Run, level: tuple[Finding, Mapping[str, Any]]) -> bool:
     return state.add(StepOutcome.DONE if run.proven else StepOutcome.NOT_DONE, *lines)
 
 
+NO_FAR_VALUE = (
+    "no value is known to go down when a life is lost, so a run with no life lost can't be "
+    "built or judged"
+)
+
+
+def _far_run(state: _Run) -> bool:
+    """Step 5 with ``far`` (T-755b): look ahead with save states for the longest line of play
+    with no setback in ``far_frames`` frames (``find_clean_line`` with no level value), then
+    play its inputs as the counted run of CHALLENGE_FAR from the starting point with no state
+    loaded, judged by the referee, and replay it for proof when it passed. The old attempts are
+    never played. The line is built on the value the referee reads for "no lives lost"
+    (``lives_place``: the proven setback value, else the lives naming; plan change 1)."""
+    adapter, book, engine = state.adapter, state.notebook, state.engine
+    assert book is not None
+    assert engine is not None
+    setback = lives_place(book)
+    if setback is None or state.start is None:
+        return state.add(StepOutcome.NOT_DONE, NO_FAR_VALUE)
+    _, chosen = _sign_and_moves(state)
+    state.now(NOW_CLEAN_LINE)
+    line = find_clean_line(
+        adapter,
+        chosen,
+        setback[1],
+        None,
+        start=state.start,
+        budget=state.settings.far_frames,
+        progress=lambda text: state.now(f"{NOW_CLEAN_LINE}: {text}"),
+    )
+    if not line.found:
+        return state.add(StepOutcome.NOT_DONE, no_far_line(line))
+    state.now(NOW_CHALLENGE)
+    run = play_counted_run(
+        adapter,
+        engine,
+        book,
+        CHALLENGE_FAR,
+        line_player(adapter, line),
+        start=state.start,
+        max_frames=len(line.inputs),
+    )
+    if run.passed:
+        run = prove_counted_run(adapter, engine, book, run)
+    state.run = run
+    lines = [far_line(line), run_line(run)]
+    if run.passed and run.proof is not None:
+        lines.append(f"replay: {run.proof.reason}")
+    return state.add(StepOutcome.DONE if run.proven else StepOutcome.NOT_DONE, *lines)
+
+
+def far_line(line: CleanLine) -> str:
+    """Step 5's first line with ``far`` when a line was found (T-755b): its length, in frames
+    and in play at 60 frames a second (whole seconds, rounded down), and what it took."""
+    frames = len(line.inputs)
+    minutes, seconds = divmod(frames // 60, 60)
+    backs = f"{line.backs} step{'s' * (line.backs != 1)} taken back"
+    return (
+        "looked ahead with save states for a line of play with no setback: the longest is "
+        f"{frames:,} frames ({minutes} min {seconds} s of play) after trying {line.played:,} "
+        f"frames ({backs})"
+    )
+
+
+def no_far_line(line: CleanLine) -> str:
+    """Step 5's line with ``far`` when no line was found (T-755b)."""
+    return f"no line of play with no setback was found in {line.played:,} frames tried"
+
+
 def line_player(adapter: EmulatorAdapter, line: CleanLine) -> Player:
     """A player that gives the line's inputs in order, one a frame, and stops after the last."""
     named = {b.name: b for b in adapter.capabilities.buttons}
@@ -910,7 +1095,8 @@ def _verdicts(state: _Run) -> bool:
     assert book is not None
     assert engine is not None
     assert run is not None
-    assert cheat is not None
+    if cheat is None:  # T-755b: with ``far`` step 3 may have made none
+        return state.add(StepOutcome.NOT_DONE, "no cheat was made to show the refusal with")
     state.decide(SHOW_REFUSAL)
     state.now(NOW_CHEATED_REPLAY)
     state.cheated = replay_with_cheat(adapter, engine, book, run, cheat)

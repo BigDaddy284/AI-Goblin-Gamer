@@ -89,6 +89,7 @@ class ReachOutcome(Enum):
     CHEAT_UNJUDGED = "the infinite-lives cheat can't be judged, so it isn't trusted"
     CANT_JUDGE = "can't judge how far it got: no progress value is named"
     NO_LEVEL_END = "no level end seen, even with infinite lives"
+    TESTED = "made and tested the cheat; nothing more was asked"  # T-755b: scout=False
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +205,7 @@ def _finding(subject: str, before: int, after: int, cheat: Cheat, frames: int) -
     )
 
 
-def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the first three
+def reach_further(  # noqa: PLR0912, PLR0913 - the play's parts, each a keyword after the first three
     adapter: EmulatorAdapter,
     engine: CheatEngine,
     notebook: Notebook,
@@ -223,6 +224,7 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
     moves: Sequence[Sequence[Button]] | None = None,
     unbroken: Callable[[str], object] | None = None,
     level_frames: int = LEVEL_FRAMES,
+    scout: bool = True,
 ) -> Reach:
     """Make, test and play with an infinite-lives cheat; the game is put back afterwards.
 
@@ -256,6 +258,11 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
     finding's subject; none: ``NO_LEVEL_END`` with the frames played. No network is used and no
     recording made. ``unbroken``, when given, is told how far the play is ("frame D of F");
     ``level_frames`` is the play's frames (checked as ``find_level_end`` checks them).
+
+    T-755b: with ``scout`` False it returns as soon as the cheats are made and tested, playing
+    nothing more (no unbroken play, no practice, no scouting): ``TESTED``, with ``cheat``,
+    ``lives``, ``setback`` and ``setbacks`` filled as above; a ``Reach`` the cheats' making
+    itself gives (no cheat that works) is returned as before.
     """
     _check_reach(adapter, engine, notebook, frames, chunk, settings)
     if most is not None and _whole(most, "most") < frames:
@@ -269,11 +276,15 @@ def reach_further(  # noqa: PLR0913 - the play's parts, each a keyword after the
         raise InvalidValueError(f"expected a Network, got {network!r}")
     if start is not None and not isinstance(start, StateHandle):
         raise InvalidValueError(f"start must be a save state, got {start!r}")
+    if not isinstance(scout, bool):
+        raise InvalidValueError(f"scout must be True or False, got {scout!r}")
     made = _cheat(adapter, engine, notebook, inputs, start, opposed, moves)
     if isinstance(made, Reach):
         return made
     tested, lives, setbacks = made
     setback = setbacks[-1] if setbacks else None
+    if not scout:  # T-755b: the cheat is made and tested; nothing more is played
+        return Reach(ReachOutcome.TESTED, tested, lives=lives, setback=setback, setbacks=setbacks)
     places = _progress_places(notebook)
     if not places and not adapter.capabilities.supports(Capability.SCREEN):
         # "Further" is judged only by progress values, and without screens one can't be

@@ -23,11 +23,23 @@ def _done(done: object) -> int:
     return done
 
 
-def step_label(done: int) -> str:
-    """The step in progress once ``done`` steps are done: "Step 2 of 7: Map lives, ..."."""
+def _titles(titles: tuple[str, ...]) -> tuple[str, ...]:
+    if (
+        not isinstance(titles, tuple)
+        or len(titles) != len(TITLES)
+        or not all(isinstance(t, str) for t in titles)
+    ):
+        raise InvalidValueError(f"titles must be {len(TITLES)} lines of text, got {titles!r}")
+    return titles
+
+
+def step_label(done: int, titles: tuple[str, ...] = TITLES) -> str:
+    """The step in progress once ``done`` steps are done: "Step 2 of 7: Map lives, ...".
+    ``titles``: the steps' titles the runner uses (``run_plan``, T-755b)."""
+    named = _titles(titles)
     if _done(done) == len(TITLES):
         raise InvalidValueError("every step is done: none is in progress")
-    return f"Step {done + 1} of {len(TITLES)}: {TITLES[done]}"
+    return f"Step {done + 1} of {len(TITLES)}: {named[done]}"
 
 
 def summary(result: Demonstration) -> str:
@@ -42,12 +54,14 @@ def summary(result: Demonstration) -> str:
     return f"Finished: step {stuck.number} ({stuck.title}) wasn't done."
 
 
-def stopped_label(done: int, *, error: bool = False) -> str:
-    """Where the lab was when it was stopped (or when an error stopped it)."""
+def stopped_label(done: int, *, error: bool = False, titles: tuple[str, ...] = TITLES) -> str:
+    """Where the lab was when it was stopped (or when an error stopped it). ``titles``: as
+    ``step_label``'s."""
+    named = _titles(titles)
     why = "An error stopped the lab" if error else "Stopped"
     if _done(done) == len(TITLES):
         return f"{why} after the last step."
-    return f"{why} in step {done + 1} of {len(TITLES)}: {TITLES[done]}."
+    return f"{why} in step {done + 1} of {len(TITLES)}: {named[done]}."
 
 
 def clock_text(seconds: float) -> str:

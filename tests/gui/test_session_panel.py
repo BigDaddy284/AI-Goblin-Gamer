@@ -17,6 +17,7 @@ from ai_goblin_gamer.player.demonstration import (
     CHALLENGE,
     TITLES,
     Demonstration,
+    DemoSettings,
     DemoStep,
     StepOutcome,
 )
@@ -31,7 +32,8 @@ pytestmark = pytest.mark.gui
 @pytest.fixture
 def lab(qapp: QApplication) -> tuple[LabView, ByHand, Clock]:
     clock, worker = Clock(), ByHand()
-    view = LabView(worker, clock=clock)
+    # T-755b: today's steps, as this test pins them
+    view = LabView(worker, clock=clock, settings=DemoSettings(far=False))
     game = PracticeAdapter(3)
     game.connect()
     view.set_ready(game)

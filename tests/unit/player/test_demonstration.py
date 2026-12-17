@@ -91,6 +91,7 @@ from practice_adapter import PracticeAdapter
 
 GAME = GameId("TEST", "crc32", "512e0000")
 SMALL = DemoSettings(
+    far=False,  # T-755b: today's steps, as this test pins them
     explore_frames=60,
     limit_frames=20,
     reach_frames=60,
@@ -174,7 +175,9 @@ def test_every_step_on_the_practice_game(seed: int) -> None:
         decided.append((len(said), text, {w.source for w in game.write_log.records}))
 
     bring_to_play(game)  # T-751b: the test stands in for the user
-    result = demonstrate(game, say=said.append, look=look, decide=decide)
+    result = demonstrate(
+        game, settings=DemoSettings(far=False), say=said.append, look=look, decide=decide
+    )  # T-755b: today's steps, as this test pins them
     report = result.report()
     # T-751b (step 10), was: assert "button(s) to reach play (frame " in result.steps[1].text()
     assert "started where the user handed the game over (frame " in result.steps[1].text()
@@ -546,6 +549,7 @@ def test_step_2_imagines_at_most_a_quarter_of_the_frames_it_did(seed: int) -> No
 # Small enough to be quick, big enough for every step to be done on the practice game (seed 13).
 # 605 frames of exploring: told at every 30th frame and at the last, which is not a 30th.
 WHOLE = DemoSettings(
+    far=False,  # T-755b: today's steps, as this test pins them
     explore_frames=605,
     limit_frames=20,
     reach_frames=1500,
@@ -2703,6 +2707,7 @@ T731_OVER, T731_GAME_OVER = 7, 60
 T731_MIDDLE = 100
 T731_GAME = GameId("TEST", "crc32", "00000731")
 T731_SETTINGS = DemoSettings(
+    far=False,  # T-755b: today's steps, as this test pins them
     explore_frames=300,
     limit_frames=20,
     reach_frames=1200,

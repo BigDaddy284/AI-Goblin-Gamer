@@ -13,7 +13,7 @@ from cartridge import let_go_of_retro, needs_headless, needs_retro, write_cartri
 from ai_goblin_gamer import headless_run
 from ai_goblin_gamer.adapters.retro import MISSING
 from ai_goblin_gamer.core import GameId
-from ai_goblin_gamer.player.demonstration import TITLES
+from ai_goblin_gamer.player.demonstration import titles
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import PLAY_START, Notebook
 
@@ -53,7 +53,7 @@ def test_the_seven_steps_on_our_cartridge_with_stable_retro(
     out = capsys.readouterr()
     assert code == 0, out.err
     assert ", with stable-retro" in out.out.splitlines()[0]
-    for number, title in enumerate(TITLES, start=1):
+    for number, title in enumerate(titles(), start=1):  # T-755b plan change 4: was TITLES
         assert f"{number}. {title}: " in out.out  # every step said, whatever its outcome
     assert "Done: " in out.out
     text = log.read_text(encoding="utf-8")

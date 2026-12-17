@@ -40,6 +40,7 @@ from ai_goblin_gamer.understanding import (
 )
 
 SETTINGS = DemoSettings(
+    far=False,  # T-755b: today's steps, as this test pins them
     explore_frames=60,
     limit_frames=20,
     reach_frames=60,

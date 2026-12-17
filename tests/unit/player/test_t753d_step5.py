@@ -153,7 +153,7 @@ def state_at_step_5(
     start = course.save_state()
     state = demonstration._Run(
         course,
-        DemoSettings(),
+        DemoSettings(far=False),  # T-755b: today's steps, as this test pins them
         told.said.append,
         lambda _book: None,
         told.decided.append,

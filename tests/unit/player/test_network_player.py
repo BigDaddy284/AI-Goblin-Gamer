@@ -54,6 +54,7 @@ from practice_adapter import PracticeAdapter
 
 # E1: practice long enough to learn the charging; up to four stretches with infinite lives.
 E1_SETTINGS = DemoSettings(
+    far=False,  # T-755b: today's steps, as this test pins them
     explore_frames=60,
     limit_frames=20,
     reach_frames=3_000,
@@ -208,6 +209,7 @@ def test_e1_without_practice_and_the_network_the_novelty_explorer_does_not() -> 
 def test_e2_where_no_level_ever_ends_no_level_end_after_reach_most_frames() -> None:
     game = charger(rises_per_level=1000, **E1_GAME)  # never: no level ever ends (T-736: E1_GAME)
     settings = DemoSettings(
+        far=False,  # T-755b: today's steps, as this test pins them
         explore_frames=60,
         limit_frames=20,
         reach_frames=3_000,
@@ -646,7 +648,8 @@ def test_e6_the_practice_game_does_all_seven_steps_at_the_default_settings(seed:
     game = PracticeAdapter(seed)
     game.connect()
     bring_to_play(game)  # T-751b: the test stands in for the user
-    demo = demonstrate(game, settings=DemoSettings())
+    # T-755b: today's steps, as this test pins them
+    demo = demonstrate(game, settings=DemoSettings(far=False))
     assert demo.complete, demo.report()
     assert [s.outcome for s in demo.steps] == [StepOutcome.DONE] * 7
     assert demo.steps[2].lines[0].startswith("practised ")

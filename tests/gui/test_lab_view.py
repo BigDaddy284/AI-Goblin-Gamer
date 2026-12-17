@@ -94,6 +94,7 @@ pytestmark = pytest.mark.gui
 
 LONG = 240.0  # a whole demonstration on the practice game takes some seconds
 SHORT = DemoSettings(
+    far=False,  # T-755b: today's steps, as this test pins them
     explore_frames=60,
     limit_frames=20,
     reach_frames=60,
@@ -205,6 +206,7 @@ def test_the_lab_works_in_the_window_and_hands_over_what_it_learned(
     first = Lab(tmp_path)
     labs.append(first)
     window, game, view = first.window, first.game, first.window.lab_view
+    view.settings = DemoSettings(far=False)  # T-755b: today's steps, as this test pins them
     pictured = watch_pictures(monkeypatch, window)
     assert view.ready_label.text() == NOT_YET + NEED_CONNECTION
     window.game_view.connect_emulator()

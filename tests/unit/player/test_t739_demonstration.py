@@ -55,6 +55,7 @@ RAM_SIZE, BUS_SIZE = 2048, 65536
 MIRRORS = (0x0000, 0x0800, 0x1000, 0x1800)  # where Bus shows RAM
 GAME = GameId("TEST", "crc32", "00000739")
 SETTINGS = DemoSettings(
+    far=False,  # T-755b: today's steps, as this test pins them
     explore_frames=300,
     limit_frames=20,
     reach_frames=1200,

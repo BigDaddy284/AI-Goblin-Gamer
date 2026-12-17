@@ -36,16 +36,16 @@ from PySide6.QtWidgets import (
 )
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.challenges import watching_runs
+from ai_goblin_gamer.challenges import Challenge, watching_runs
 from ai_goblin_gamer.core import Capability, GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.player import watching_thoughts
 from ai_goblin_gamer.player.demonstration import (
-    CHALLENGE,
     TITLES,
     Demonstration,
     DemoSettings,
     StepOutcome,
     demonstrate,
+    run_plan,
 )
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.ui.attempt_view import NOT_YET, STOP
@@ -220,6 +220,16 @@ class LabView(QWidget):
         self.worker.busy_changed.connect(self._worker_busy)
         self._update_start()
 
+    @property
+    def titles(self) -> tuple[str, ...]:
+        """The steps' titles the runner uses with the view's settings (T-755b)."""
+        return run_plan(self.settings)[0]
+
+    @property
+    def challenge(self) -> Challenge:
+        """The challenge step 5 plays with the view's settings (T-755b)."""
+        return run_plan(self.settings)[1]
+
     def _build(self, screen: QLabel | None, lay_out_sections: bool) -> None:
         self.start_button = QPushButton(START_LAB)
         self.start_button.setObjectName("startLab")
@@ -346,7 +356,7 @@ class LabView(QWidget):
         self.clock_label = QLabel()
         self.clock_label.setObjectName("labClock")
         self.clock_label.setFont(bigger)
-        self.rules_title = QLabel(f"The rules: {CHALLENGE.name}")
+        self.rules_title = QLabel(f"The rules: {self.challenge.name}")
         self.rules_title.setObjectName("labRulesTitle")
         self.rules_title.setWordWrap(True)
         self.rules_phase = QLabel(rules_phase(0))
@@ -354,7 +364,7 @@ class LabView(QWidget):
         self.rules_phase.setWordWrap(True)
         self.rules = QListWidget()
         self.rules.setObjectName("labRules")
-        self._show_rules(rule_lines(CHALLENGE, None))
+        self._show_rules(rule_lines(self.challenge, None))
         self.rules_key = QLabel(RULES_KEY)
         self.rules_key.setObjectName("labRulesKey")
         self.rules_panel = QWidget()  # the rules under their title: one section
@@ -514,9 +524,9 @@ class LabView(QWidget):
         self.run_strip.clear()
         self.end_card.clear()
         self.started_at, self.ended_at = self.clock(), None
-        self.step_label.setText(step_label(0))
+        self.step_label.setText(step_label(0, self.titles))
         self.rules_phase.setText(rules_phase(0))
-        self._show_rules(rule_lines(CHALLENGE, None))
+        self._show_rules(rule_lines(self.challenge, None))
         self.tick()
         self.timer.start()
         if adapter.capabilities.supports(Capability.READ_MEMORY):
@@ -535,7 +545,7 @@ class LabView(QWidget):
         def work(watch: Watch, say: Say, now: Say) -> Demonstration:
             def look(notebook: Notebook) -> None:  # after each step, on the worker thread
                 watch.look(notebook)
-                running.rules.emit(rule_lines(CHALLENGE, notebook))
+                running.rules.emit(rule_lines(self.challenge, notebook))
                 running.charts.emit(charts(notebook))
 
             adapter.watch_frames(watch.frames)  # every frame the lab plays, whatever plays it
@@ -668,7 +678,7 @@ class LabView(QWidget):
             self.skipped = True
         self.rules_phase.setText(rules_phase(done, skipped=self.skipped))
         if done < len(TITLES):
-            self.step_label.setText(step_label(done))
+            self.step_label.setText(step_label(done, self.titles))
 
     @Slot(str)
     def _on_now(self, text: str) -> None:
@@ -724,12 +734,12 @@ class LabView(QWidget):
 
     @Slot()
     def _on_stopped(self) -> None:
-        self.step_label.setText(stopped_label(self.steps.count()))
+        self.step_label.setText(stopped_label(self.steps.count(), titles=self.titles))
         self._done(STOPPED_TEXT, rules_phase(self.steps.count(), ended=True, skipped=self.skipped))
 
     @Slot(str)
     def _on_failed(self, error: str) -> None:
-        self.step_label.setText(stopped_label(self.steps.count(), error=True))
+        self.step_label.setText(stopped_label(self.steps.count(), error=True, titles=self.titles))
         phase = rules_phase(self.steps.count(), ended=True, skipped=self.skipped)
         self._done(f"The lab couldn't go on: {error}", phase)
 

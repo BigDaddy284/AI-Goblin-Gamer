@@ -11,7 +11,7 @@ from cartridge import needs_headless, write_cartridge
 from ai_goblin_gamer import headless_run
 from ai_goblin_gamer.adapters.headless import MISSING
 from ai_goblin_gamer.core import GameId
-from ai_goblin_gamer.player.demonstration import TITLES
+from ai_goblin_gamer.player.demonstration import titles
 from ai_goblin_gamer.storage import GameStore
 from ai_goblin_gamer.understanding import PLAY_START, Notebook
 
@@ -41,7 +41,7 @@ def test_the_seven_steps_on_our_cartridge_to_the_end(
     )
     out = capsys.readouterr()
     assert code == 0
-    for number, title in enumerate(TITLES, start=1):
+    for number, title in enumerate(titles(), start=1):  # T-755b plan change 4: was TITLES
         assert f"{number}. {title}: " in out.out  # every step said, whatever its outcome
     assert "Done: " in out.out
     # The log: as the window's worker writes it, in the app's own format.

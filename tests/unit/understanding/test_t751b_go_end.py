@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 from hand_over import (
     COUNT,
@@ -459,12 +460,25 @@ def main_rule(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
         ).astype(np.int16)
         if values.shape[1] == 0:
             continue
-        in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+
+        # Updated on purpose by T-754c: 0 then 255 is -1, and a change that is not then a small
+        # fall onto the first check's value is none; the lines were:
+        #     in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        #     step_change = (values[1:] - values[:-1])[steps]
+        #     change = afters - befores
+        def wrapped_and_reset(
+            b: npt.NDArray[np.int16], a: npt.NDArray[np.int16], start: npt.NDArray[np.int16]
+        ) -> npt.NDArray[np.int16]:
+            c = np.where((b == 0) & (a == 255), -1, a - b)
+            again = (c != 0) & ~((c < 0) & (c >= -SMALL_FALL)) & (a == start)
+            return np.where(again, 0, c).astype(np.int16)
+
+        step_change = wrapped_and_reset(values[:-1][steps], values[1:][steps], values[0])
+        in_control = (step_change != 0).sum(axis=0)
         # Updated on purpose by T-754a (plan change 2): the small falls in control
-        step_change = (values[1:] - values[:-1])[steps]
         small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
-        change = afters - befores
+        change = wrapped_and_reset(befores, afters, values[0])
         small = (change < 0) & (change >= -SMALL_FALL) & by_itself
         falls = small.sum(axis=0)
         rises = (change > 0).sum(axis=0)

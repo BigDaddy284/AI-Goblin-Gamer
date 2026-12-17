@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
@@ -325,12 +326,25 @@ def main_rule(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
         ).astype(np.int16)
         if values.shape[1] == 0:
             continue
-        in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+
+        # Updated on purpose by T-754c: 0 then 255 is -1, and a change that is not then a small
+        # fall onto the first check's value is none; the lines were:
+        #     in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        #     step_change = (values[1:] - values[:-1])[steps]
+        #     change = afters - befores
+        def wrapped_and_reset(
+            b: npt.NDArray[np.int16], a: npt.NDArray[np.int16], start: npt.NDArray[np.int16]
+        ) -> npt.NDArray[np.int16]:
+            c = np.where((b == 0) & (a == 255), -1, a - b)
+            again = (c != 0) & ~((c < 0) & (c >= -SMALL_FALL)) & (a == start)
+            return np.where(again, 0, c).astype(np.int16)
+
+        step_change = wrapped_and_reset(values[:-1][steps], values[1:][steps], values[0])
+        in_control = (step_change != 0).sum(axis=0)
         # Updated on purpose by T-754a (plan change 2): the small falls in control
-        step_change = (values[1:] - values[:-1])[steps]
         small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
-        change = afters - befores
+        change = wrapped_and_reset(befores, afters, values[0])
         # T-748d2's three lines:
         small = (change < 0) & (change >= -SMALL_FALL)
         falls, rises = small.sum(axis=0), (change > 0).sum(axis=0)
@@ -754,7 +768,9 @@ def test_ac6_a_value_that_falls_by_itself_and_is_put_back_at_a_press_is_found(
     best, proof = found.found
     assert (best.region, best.address) == ("RAM", COUNT)
     assert proof.verdict is ProofVerdict.PROVED
-    assert best.rises >= 1  # put back up at the presses
+    # Updated on purpose by T-754c (plan change 2c); the line was:
+    # assert best.rises >= 1  # put back up at the presses
+    assert best.rises == 0  # put back to its first value at the presses: set again (T-754c)
     finding = found.to_finding()
     assert finding.confidence is Confidence.CONFIRMED
     assert f"the {played.stretches - played.by_press:,} times the game gave control back by " in (

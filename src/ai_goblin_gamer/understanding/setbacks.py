@@ -565,6 +565,21 @@ def _staircase(
     return found
 
 
+def _wrapped_and_reset(
+    befores: npt.NDArray[np.int16],
+    afters: npt.NDArray[np.int16],
+    start: npt.NDArray[np.int16],
+) -> npt.NDArray[np.int16]:
+    """Each byte's change from ``befores`` to ``afters`` (T-754c): ``afters`` minus ``befores``,
+    except that 0 then 255 is a change of -1 (the count wrapped as its last one went), and a
+    change that is not then a fall of 1 to ``SMALL_FALL`` and lands on the byte's value at the
+    record's first check (``start``) is no change (the game set it again for a new go)."""
+    change = np.where((befores == 0) & (afters == 255), np.int16(-1), afters - befores)
+    small = (change < 0) & (change >= -SMALL_FALL)
+    reset = (change != 0) & ~small & (afters == start[None, :])
+    return np.where(reset, np.int16(0), change).astype(np.int16)
+
+
 def _changing(record: PlayRecord, name: str, size: int) -> npt.NDArray[np.intp]:
     """The addresses of an area whose byte at some check differs from the first check's, in
     order, found check by check without a table of the whole area (T-748d4b): a check holding
@@ -595,19 +610,19 @@ def _first_areas(first: object) -> frozenset[str]:
 def candidates(record: PlayRecord, first: Sequence[str] = ()) -> tuple[Candidate, ...]:
     """The values in a long play's record that behave like a count of setbacks (T-748d2).
 
-    For every byte of every area in the checks' memory: ``in_control``, the steps in control
-    (two checks next to each other in the record, both in control) across which it differs;
-    across each stretch, its value at the ``after`` check minus its value at the ``before``
-    check (a plain difference, no wrap): above 0 a rise, below -``SMALL_FALL`` a big fall
-    (``rises`` and ``big_falls`` count every stretch); from -1 down to -``SMALL_FALL`` across a
-    stretch that ended by itself (its ``pressed`` False: the game gave control back with no
-    press) a small fall (T-748d7). A stretch the lab had to press its way back at is the end of
-    a go, and what changes across it may be the presses' doing: a change of any size there is
-    never a small fall. A candidate fell a little across 2 or more stretches; its changes in
-    control and its rises and big falls across stretches that ended by itself, together, are
-    at most ``IN_CONTROL_SHARE`` of its small falls and its changes across pressed stretches
-    together; and it shows a staircase (``_staircase``, given the small falls so defined, so a
-    small change across a pressed stretch breaks one).
+    For every byte of every area in the checks' memory: ``in_control``, the steps in control (two
+    checks next to each other in the record, both in control) across which it differs; across each
+    stretch, its value at the ``after`` check minus its value at the ``before`` check (a plain
+    difference, but for T-754c's wrap and setting-again below): above 0 a rise, below
+    -``SMALL_FALL`` a big fall (``rises`` and ``big_falls`` count every stretch); from -1 down to
+    -``SMALL_FALL`` across a stretch that ended by itself (its ``pressed`` False: the game gave
+    control back with no press) a small fall (T-748d7). A stretch the lab had to press its way back
+    at is the end of a go, and what changes across it may be the presses' doing: a change of any
+    size there is never a small fall. A candidate fell a little across 2 or more stretches; its
+    changes in control and its rises and big falls across stretches that ended by itself, together,
+    are at most ``IN_CONTROL_SHARE`` of its small falls and its changes across pressed stretches
+    together; and it shows a staircase (``_staircase``, given the small falls so defined, so a small
+    change across a pressed stretch breaks one).
 
     T-754a: ``fell_in_control`` counts the steps in control across which a byte fell by 1 to
     ``SMALL_FALL`` (a setback that came without the lab seeing control lost). When there are no
@@ -615,6 +630,17 @@ def candidates(record: PlayRecord, first: Sequence[str] = ()) -> tuple[Candidate
     the changes held against it are its other changes in control, with its rises and big falls
     across stretches as above; when there are more, every change in control is held against it
     as before. ``in_control`` still counts every change in control, and so does the order.
+
+    T-754c: a count that wraps as its last one goes and is set again for a new go. Across a
+    stretch, and between two checks both in control, a byte that is 0 at the earlier check and
+    255 at the later changed by -1 (a small fall, and between two checks in control one of
+    ``fell_in_control`` and of ``in_control``); and a change that is not, after that, a small
+    fall and whose later value is the byte's value at the record's first check is no change at
+    all: not a rise, not a big fall, not a change in control, not a change across a pressed
+    stretch. ``rises``, ``big_falls``, ``in_control``, ``fell_in_control``, ``falls``,
+    ``ended_falls``, ``fell_at`` and ``fell_from`` are counted after both rules, and the
+    staircase is given the small falls so defined; ``lowest``, ``highest``, ``fell_from``'s value
+    and the staircase's values are the plain values (a setting-again still ends a run of falls).
 
     A stretch that ended a go (``ended``, T-751b: control stayed away, nothing was pressed, the
     game was put back at the start after it) counts its small falls (``ended_falls`` those
@@ -656,12 +682,13 @@ def candidates(record: PlayRecord, first: Sequence[str] = ()) -> tuple[Candidate
         values = np.stack(
             [np.frombuffer(c.memory[name], dtype=np.uint8)[addresses] for c in record.checks]
         ).astype(np.int16)
-        step_change = (values[1:] - values[:-1])[steps]
+        start = values[0]  # each byte's value at the record's first check (T-754c)
+        step_change = _wrapped_and_reset(values[:-1][steps], values[1:][steps], start)
         in_control = (step_change != 0).sum(axis=0)
         # the small falls in control (T-754a): a setback the lab did not see control lost at
         small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
-        change = afters - befores
+        change = _wrapped_and_reset(befores, afters, start)
         small = (change < 0) & (change >= -SMALL_FALL) & by_itself
         falls = small.sum(axis=0)
         ended_falls = (small & ended).sum(axis=0)

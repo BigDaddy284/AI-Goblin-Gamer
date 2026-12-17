@@ -332,12 +332,25 @@ def on_main(record: PlayRecord) -> tuple[SetbackCandidate, ...]:
         values = np.stack(
             [np.frombuffer(c.memory[name], dtype=np.uint8) for c in record.checks]
         ).astype(np.int16)
-        in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+
+        # Updated on purpose by T-754c: 0 then 255 is -1, and a change that is not then a small
+        # fall onto the first check's value is none; the lines were:
+        #     in_control = (values[1:] != values[:-1])[steps].sum(axis=0)
+        #     step_change = (values[1:] - values[:-1])[steps]
+        #     change = afters - befores
+        def wrapped_and_reset(
+            b: npt.NDArray[np.int16], a: npt.NDArray[np.int16], start: npt.NDArray[np.int16]
+        ) -> npt.NDArray[np.int16]:
+            c = np.where((b == 0) & (a == 255), -1, a - b)
+            again = (c != 0) & ~((c < 0) & (c >= -SMALL_FALL)) & (a == start)
+            return np.where(again, 0, c).astype(np.int16)
+
+        step_change = wrapped_and_reset(values[:-1][steps], values[1:][steps], values[0])
+        in_control = (step_change != 0).sum(axis=0)
         # Updated on purpose by T-754a (plan change 3): the small falls in control
-        step_change = (values[1:] - values[:-1])[steps]
         small_in = ((step_change < 0) & (step_change >= -SMALL_FALL)).sum(axis=0)
         befores, afters = values[before_at], values[after_at]
-        change = afters - befores
+        change = wrapped_and_reset(befores, afters, values[0])
         # T-748d2's rule lines:
         #     small = (change < 0) & (change >= -SMALL_FALL)
         #     falls = small.sum(axis=0)
@@ -654,7 +667,10 @@ def large_record() -> tuple[PlayRecord, int]:
             small[stair] -= 1  # a small fall across this stretch: 5, 4, 3, 2, 1
             objects["SMALL"] = bytes(small)
         elif k % 50 == 11:
-            small[stair] = 5  # back up across every fifth stretch (pressed: T-748d7)
+            # Updated on purpose by T-754c (plan change 2b): back up to 6, as back to 5, the
+            # first value, is now a setting-again (no rise); the line was:
+            # small[stair] = 5  # back up across every fifth stretch (pressed: T-748d7)
+            small[stair] = 6  # back up across every fifth stretch (pressed: T-748d7)
             objects["SMALL"] = bytes(small)
         checks.append(Check(k * 100, held[k], dict(objects)))
     record = PlayRecord(
@@ -702,7 +718,8 @@ def test_ac4_candidates_on_large_memory_fast_and_small() -> None:
         0,
     )
     assert candidate.fell_at == tuple(s for s in range(60) if s % 5 != 4)
-    assert (candidate.lowest, candidate.highest) == (1, 5)
+    # Updated on purpose by T-754c (plan change 2b): highest 5 -> 6 (the value put back to)
+    assert (candidate.lowest, candidate.highest) == (1, 6)
     assert took < 5.0
     assert peak < 100 * 1024 * 1024
 

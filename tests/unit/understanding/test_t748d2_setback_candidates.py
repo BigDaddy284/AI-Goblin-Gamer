@@ -147,10 +147,14 @@ def test_ac1_three_falls_then_back_up() -> None:
 def test_ac1_the_cycle_three_two_one_back_to_three() -> None:
     # Updated on purpose by T-748d7 (plan change 1): back up across a pressed stretch
     # record = story(3, AWAY, 2, AWAY, 1, AWAY, 3)
-    record = story(3, AWAY, 2, AWAY, 1, PRESS, 3)
+    # Updated on purpose by T-754c (plan change 2a): back up to 4, as back to 3, the first
+    # value, is now a setting-again (no rise); the lines were:
+    # record = story(3, AWAY, 2, AWAY, 1, PRESS, 3)
+    # assert (found.fell_at, found.lowest, found.highest) == ((0, 1), 1, 3)
+    record = story(3, AWAY, 2, AWAY, 1, PRESS, 4)
     found = only(record)
     assert (found.falls, found.rises, found.big_falls, found.in_control) == (2, 1, 0, 0)
-    assert (found.fell_at, found.lowest, found.highest) == ((0, 1), 1, 3)
+    assert (found.fell_at, found.lowest, found.highest) == ((0, 1), 1, 4)
 
 
 def test_ac1_lowest_and_highest_are_over_every_check_away_ones_too() -> None:
@@ -297,10 +301,15 @@ def test_ac2_the_difference_is_plain_with_no_wrap() -> None:
     # Updated on purpose by T-748d7 (plan change 1): the rise and the big fall across pressed
     # stretches
     # found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 0, AWAY, 255))
-    found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 0, PRESS, 255))
+    # Updated on purpose by T-754c (0 to 255 is now a fall by one): 255 moved to 254, and
+    # 255, 254 to 254, 253; the lines were:
+    # found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 0, PRESS, 255))
+    # assert (found.lowest, found.highest) == (0, 255)
+    # assert setback_candidates(story(1, AWAY, 0, AWAY, 255, AWAY, 254)) == ()
+    found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 0, PRESS, 254))
     assert (found.falls, found.rises, found.big_falls) == (3, 1, 0)
-    assert (found.lowest, found.highest) == (0, 255)
-    assert setback_candidates(story(1, AWAY, 0, AWAY, 255, AWAY, 254)) == ()
+    assert (found.lowest, found.highest) == (0, 254)
+    assert setback_candidates(story(1, AWAY, 0, AWAY, 254, AWAY, 253)) == ()
     # found = only(story(3, AWAY, 2, AWAY, 1, AWAY, 255, AWAY, 0))
     found = only(story(3, AWAY, 2, AWAY, 1, PRESS, 255, PRESS, 0))
     assert (found.falls, found.rises, found.big_falls) == (2, 1, 1)
@@ -536,6 +545,15 @@ def test_ac5_the_record_is_left_as_it_was() -> None:
 # --- the rule against a plain reading of it, on many small records ----------------------------
 
 
+def wrapped_and_reset(before: int, after: int, start: int) -> int:
+    """T-754c's change, in plain Python: 0 then 255 is -1; then a change that is not a small
+    fall and lands on ``start`` (the value at the first check) is 0."""
+    change = -1 if (before, after) == (0, 255) else after - before
+    if change != 0 and not -SMALL_FALL <= change < 0 and after == start:
+        return 0
+    return change
+
+
 def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
     """The rule read byte by byte in plain Python (as the planner's reference script); T-748d7's
     rule (plan change 1): a small fall only across a stretch that ended by itself; a rise or big
@@ -547,24 +565,39 @@ def plain(record: PlayRecord) -> list[tuple[Any, ...]]:
         for address in range(len(record.checks[0].memory[name])):
             values = [c.memory[name][address] for c in record.checks]
             held = [c.held for c in record.checks]
+            # Updated on purpose by T-754c: a change is counted after the wrap and the
+            # setting-again (``wrapped_and_reset``); the lines were:
+            #     if held[i] and held[i + 1] and values[i] != values[i + 1]
+            #     if held[i] and held[i + 1] and -SMALL_FALL <= values[i + 1] - values[i] < 0
             in_control = sum(
                 1
                 for i in range(len(values) - 1)
-                if held[i] and held[i + 1] and values[i] != values[i + 1]
+                if held[i]
+                and held[i + 1]
+                and wrapped_and_reset(values[i], values[i + 1], values[0])
             )
             # Updated on purpose by T-754a (plan change 2): the small falls in control
             small_in = sum(
                 1
                 for i in range(len(values) - 1)
-                if held[i] and held[i + 1] and -SMALL_FALL <= values[i + 1] - values[i] < 0
+                if held[i]
+                and held[i + 1]
+                and -SMALL_FALL <= wrapped_and_reset(values[i], values[i + 1], values[0]) < 0
             )
             falls = rises = big = other = new_go = 0
             fell_at = []
             staircase = False
             after_fall = None
             for j, s in enumerate(record.stretches):
-                change = values[s.after] - values[s.before]
-                if change == 0:
+                # Updated on purpose by T-754c; the lines were:
+                #     change = values[s.after] - values[s.before]
+                #     if change == 0:
+                #         continue
+                change = wrapped_and_reset(values[s.before], values[s.after], values[0])
+                if values[s.after] == values[s.before]:
+                    continue
+                if change == 0:  # set again: on neither side, and it ends a run of falls
+                    after_fall = None
                     continue
                 rises += change > 0
                 big += change < -SMALL_FALL

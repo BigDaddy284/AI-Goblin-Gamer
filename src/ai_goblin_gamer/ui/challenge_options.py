@@ -41,7 +41,11 @@ RULE_TEXT = {
     RuleKind.WAY: "Do it a particular way: a value measured and reported as a score",
     RuleKind.FOR_REAL: "Bonus stages played for real: no idling or skipping through them",
 }
-FINISH_TEXT = {Finish.LEVEL: "Finish a level", Finish.GAME: "Finish the game"}
+FINISH_TEXT = {
+    Finish.LEVEL: "Finish a level",
+    Finish.GAME: "Finish the game",
+    Finish.FAR: "Get as far as you can",
+}
 
 # Reasons when a rule with its own choices has nothing to choose from.
 _NOTHING_TO_CHOOSE = {

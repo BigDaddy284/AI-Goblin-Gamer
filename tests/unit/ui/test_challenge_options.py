@@ -88,7 +88,8 @@ def book(*findings: Finding) -> Notebook:
 def test_with_nothing_known_only_what_the_emulator_checks_is_offered() -> None:
     options = ChallengeOptions(book())
     finishes = options.finishes()
-    assert [f.offered for f in finishes.values()] == [False, False]
+    # T-755a: Finish.FAR added to the list of every finish (not offered in the tab yet).
+    assert [f.offered for f in finishes.values()] == [False, False, False]
     assert finishes[Finish.LEVEL].reason == (
         "the lab hasn't seen a level end yet, so it can't tell when it happens"
     )

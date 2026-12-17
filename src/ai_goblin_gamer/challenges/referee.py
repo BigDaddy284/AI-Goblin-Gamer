@@ -192,6 +192,9 @@ def _finish(
 ) -> tuple[int | None, str | None]:
     """The record index where the finish was reached, or why it can't be seen."""
     recording = run.recording
+    if challenge.finish is Finish.FAR:
+        # Reached at the run's last record: the run goes on for as long as it is played.
+        return len(recording.records) - 1, None
     if challenge.finish is Finish.GAME:
         if run.ending_frame is None:
             return None, None
@@ -439,6 +442,10 @@ def _judge(challenge: Challenge, notebook: Notebook, run: RunRecord) -> Verdict:
     recording = run.recording
     records = recording.records
     last = len(records) - 1
+    if challenge.finish is Finish.FAR and last == 0:
+        return Verdict(
+            Outcome.FAILED, "nothing was played", records[0].frame, challenge.finish.value
+        )
     scored = {r.describe() for r in challenge.rules if r.kind is RuleKind.WAY}
     # A score is only reported: what it can't measure never stops a run being judged.
     missing = [n for n in needs(challenge, notebook) if not n.met and n.part not in scored]
@@ -477,8 +484,9 @@ def _judge(challenge: Challenge, notebook: Notebook, run: RunRecord) -> Verdict:
         return Verdict(Outcome.CANT_BE_JUDGED, "; ".join(unmet), unmet=tuple(unmet))
     assert finished is not None
     frame = records[finished].frame
-    return Verdict(
-        Outcome.PASSED,
-        f"{challenge.finish.value} at frame {frame.number}; every rule held on every frame",
-        frame,
+    reached = (
+        f"got as far as frame {frame.number}"
+        if challenge.finish is Finish.FAR
+        else f"{challenge.finish.value} at frame {frame.number}"
     )
+    return Verdict(Outcome.PASSED, f"{reached}; every rule held on every frame", frame)

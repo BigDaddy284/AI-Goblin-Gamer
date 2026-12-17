@@ -33,6 +33,7 @@ from ai_goblin_gamer.understanding.places import first_details, usable, value_pl
 class Finish(Enum):
     LEVEL = "finish a level"
     GAME = "finish the game"
+    FAR = "get as far as you can"  # reached at a counted run's last frame (T-755a)
 
 
 class RuleKind(Enum):
@@ -272,6 +273,10 @@ def _own(finding: Finding | None) -> Finding | None:
 
 
 def _finish_need(finish: Finish, notebook: Notebook) -> Need:
+    if finish is Finish.FAR:
+        return Need(
+            finish.value, True, "nothing to find: the run goes on for as long as it is played"
+        )
     subject, what = (
         (END_OF_LEVEL, "a level end") if finish is Finish.LEVEL else (END_OF_GAME, "the ending")
     )
@@ -596,7 +601,8 @@ def offer_settings(notebook: Notebook) -> tuple[tuple[str, tuple[int, ...]], ...
 def offer_finishes(notebook: Notebook) -> tuple[Finish, ...]:
     if not isinstance(notebook, Notebook):
         raise InvalidValueError(f"expected a Notebook, got {notebook!r}")
-    return tuple(f for f in Finish if _finish_need(f, notebook).met)
+    # "get as far as you can" is not offered in the Challenges tab yet (T-755a).
+    return tuple(f for f in Finish if f is not Finish.FAR and _finish_need(f, notebook).met)
 
 
 # --- records ------------------------------------------------------------------------------

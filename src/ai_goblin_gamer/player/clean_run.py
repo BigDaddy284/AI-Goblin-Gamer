@@ -15,6 +15,13 @@ times so far is kept (the first such). When a moment's tries are used up and no 
 the line goes back one step (at the starting point the count starts again). It stops when the
 frames played in all (tried steps and looks) reach the budget.
 
+With no level value (``level`` None, T-755a) no level value is read and no step ever counts as
+risen: the search goes on until the frames played reach the budget, and gives the longest line
+it held (the first to reach that length). Then at most ``held_most`` steps behind the line's
+end keep their states: after a step is kept, while more are held, the oldest is let go (never
+``start``) and the line never goes back past the oldest held step (when its tries are used up
+they start again, as at the starting point).
+
 Every draw comes from one ``random.Random(seed)``, in that order. The line is only a list of
 inputs: the counted run plays them from the starting point with no state loaded, and the
 referee judges that run (DESIGN.md §3.5, CLAUDE.md §6); nothing seen here counts by itself.
@@ -43,6 +50,7 @@ CLEAN_PICK = 4  # the steps tried at a time
 CLEAN_TRIES = 12  # the steps tried from one moment, at most
 CLEAN_KEEP = 0.75  # the chance a step's move is the move before
 CLEAN_BUDGET = 1_500_000  # the frames played in all, at most
+CLEAN_HELD = 600  # with no level value, the steps behind the line's end whose states are held
 CLEAN_TOLD = 50  # ``progress`` is told how far the search is every this many kept steps
 SIGHT_ROWS, SIGHT_COLUMNS, SIGHT_LEVELS = 8, 11, 32  # the sight of a screen
 
@@ -52,7 +60,10 @@ class CleanLine:
     """What the search found: whether a line reached the level value's rise, its inputs (one
     tuple of button names, sorted, for each frame; empty when none was found), the frames
     played in all, the steps taken back, the furthest frame a line got to, and the level value
-    at the start and at the line's end (the start's again when none was found)."""
+    at the start and at the line's end (the start's again when none was found).
+
+    With no level value: whether the longest line has at least one step, its inputs, and the
+    level values 0."""
 
     found: bool
     inputs: tuple[tuple[str, ...], ...]
@@ -123,27 +134,30 @@ class _Best:
     level: int
 
 
-def find_clean_line(  # noqa: PLR0912, PLR0915 - the reference's search, step for step
+def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step for step
     adapter: EmulatorAdapter,
     moves: Sequence[Sequence[Button]],
     setback: Mapping[str, Any],
-    level: Mapping[str, Any],
+    level: Mapping[str, Any] | None,
     *,
     start: StateHandle,
     budget: int = CLEAN_BUDGET,
     seed: int = 0,
+    held_most: int = CLEAN_HELD,
     progress: Callable[[str], object] | None = None,
 ) -> CleanLine:
     """Look ahead with save states for a line of play from ``start`` to the level value's rise
-    with the setback value never lower at a step's end (see the module's docstring).
+    with the setback value never lower at a step's end (see the module's docstring); with
+    ``level`` None, the longest such line it can find in the budget.
 
     ``moves``: checked as ``long_play`` checks them; ``setback`` and ``level``: places (region,
-    address, size, order) read as the referee reads them; ``start``: a save state with nothing
-    written on the way to it; ``budget``: a whole number of at least 1; ``seed``: a whole
-    number; ``progress``: a function or None, told "a line of F frames so far, P frames tried"
-    every ``CLEAN_TOLD`` kept steps. All checked before anything is played; a cheat on (a frame
-    hook in place) is refused. It writes nothing. At the end, on an error too: every state it
-    made let go, ``start`` loaded, no button held; an error is raised.
+    address, size, order) read as the referee reads them, ``level`` or None; ``start``: a save
+    state with nothing written on the way to it; ``budget``: a whole number of at least 1;
+    ``seed``: a whole number; ``held_most``: a whole number of at least 1, used only with
+    ``level`` None; ``progress``: a function or None, told "a line of F frames so far, P frames
+    tried" every ``CLEAN_TOLD`` kept steps. All checked before anything is played; a cheat on
+    (a frame hook in place) is refused. It writes nothing. At the end, on an error too: every
+    state it made let go, ``start`` loaded, no button held; an error is raised.
     """
     chosen = _moves(adapter, moves)
     caps = adapter.capabilities
@@ -156,9 +170,10 @@ def find_clean_line(  # noqa: PLR0912, PLR0915 - the reference's search, step fo
     ):
         caps.require(needed)
     value_at = _place(adapter, setback, "setback")
-    level_at = _place(adapter, level, "level")
+    level_at = _place(adapter, level, "level") if level is not None else None
     _whole(budget, "budget", 1)
     _whole(seed, "seed", None)
+    _whole(held_most, "held_most", 1)
     if progress is not None and not callable(progress):
         raise InvalidValueError(f"progress must be a function or None, got {progress!r}")
     if not isinstance(start, StateHandle):
@@ -176,8 +191,10 @@ def find_clean_line(  # noqa: PLR0912, PLR0915 - the reference's search, step fo
         adapter.set_buttons(())
         states, values, tries = [start], [_value(adapter, value_at)], [0]
         line: list[list[tuple[Button, ...]]] = [[]]
-        level0 = _value(adapter, level_at)
+        level0 = _value(adapter, level_at) if level_at is not None else 0
         level_after = level0
+        longest: list[list[tuple[Button, ...]]] = [[]]  # with no level value, the longest line
+        low = 0  # the oldest step whose state is still held (0 with a level value)
         sights: dict[bytes, int] = {}
         move = chosen[0]
         played = backs = furthest = kept = 0
@@ -185,8 +202,8 @@ def find_clean_line(  # noqa: PLR0912, PLR0915 - the reference's search, step fo
         while not done and played < budget:
             k = len(states) - 1
             if tries[k] >= CLEAN_TRIES:
-                if k == 0:
-                    tries[0] = 0
+                if k == low:
+                    tries[k] = 0
                     continue
                 gone = states.pop()
                 held.remove(gone)
@@ -213,8 +230,8 @@ def find_clean_line(  # noqa: PLR0912, PLR0915 - the reference's search, step fo
                 now = _value(adapter, value_at)
                 if now < values[k]:
                     continue  # the setback value fell across the step
-                risen_to = _value(adapter, level_at)
-                risen = risen_to > level0
+                risen_to = _value(adapter, level_at) if level_at is not None else 0
+                risen = level_at is not None and risen_to > level0
                 adapter.set_buttons(())
                 here = adapter.save_state()
                 held.append(here)
@@ -257,6 +274,14 @@ def find_clean_line(  # noqa: PLR0912, PLR0915 - the reference's search, step fo
             done = best.risen
             if done:
                 level_after = best.level
+            if level_at is None:
+                if len(line) > len(longest):
+                    longest = [list(s) for s in line]
+                while len(states) - 1 - low > held_most:
+                    if states[low] is not start:
+                        held.remove(states[low])
+                        adapter.release_state(states[low])
+                    low += 1
             furthest = max(furthest, len(states) - 1)
             kept += 1
             if progress is not None and kept % CLEAN_TOLD == 0:
@@ -264,6 +289,8 @@ def find_clean_line(  # noqa: PLR0912, PLR0915 - the reference's search, step fo
                     f"a line of {(len(states) - 1) * CLEAN_STEP:,} frames so far, "
                     f"{played:,} frames tried"
                 )
+        if level_at is None:
+            line, done = longest, len(longest) > 1
         inputs = (
             tuple(
                 tuple(sorted(b.name for b in held_move))

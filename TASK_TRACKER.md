@@ -3825,6 +3825,16 @@ The batch again on the 87 key games with main at 65b2b26 (`runs/answer-key/out/`
 - Changed, fix-on: 1b71349b and f68d4031 from different to the same; 3706dc07, 6bb496fe, 831d1d33, 89f5206b from none to the same; **3b6978ca from the same to different (0x032B before, 0x036A now: the one game that got worse)**; b57b1c6e from none to different (0x03A6, the key's lives is 0x03A5, the byte before it); f01328b8 from none to different (the key names only a health). Held back: 8f96a947 and d64f112d from none to the same.
 - To look at before the next plan: why 3b6978ca now proves another value (a new candidate tried first and proved, where plan change 3 expected it refuted).
 
+### Answer-key readings: all seven steps on the 52 games where step 2 finds a value (17 December 2026)
+
+Main at 65b2b26 on stable-retro, the hand-over the key's own starting state, 3,000 s a game (`runs/answer-key/batch7.py`, `out7/`). Readings only.
+
+- **All seven steps done: 10 of 52** (282c846d, 36b9dfa6, 4b9fad65, 51a9fe7b, 90b34471, b220cb06, c0067eb0, dcd64d1b, e1bed1f9, e702ecbd). On three of them the "level" ends within 300 frames of the starting point (179, 178, 297), so what the lab calls a level's end there is doubtful.
+- Step 3 done, step 5 not: 4 (4315f8c3, 5bdab575, b36ece8f: no line with no setback in 1,500,000 frames tried; ae46deaf: reached further but no level end named).
+- Stopped at step 3: 38. About 19 "no level end seen in 200,000 frames of one unbroken play, even with the cheat on" (the cheat works); about 12 "no go ended in step 2's long play, so there is nothing to see the cheat prevent" (the cheat stays untested and step 3 goes no further); about 6 "a go still ended" with the value held (the cheat failed; some of these are the "different" games); 4 "nothing further than before".
+- 3b6978ca (the game that got worse with T-754c): in the first long play 0x036A goes 2, 1, 0 across stretches and is set again to 2, the key's 0x032B goes 2, 1, 0 beside it (one fall a check after the stretch) and stays 0; both fall at the same setbacks, so the proof by avoiding passes for either, and the set-again rule now lets 0x036A in first. A twin; what tells twins apart is the cheat's test, which here had no go end to test on.
+- What this says: of 87 games about one in nine goes right through. The largest stop by far is the play in step 3: pressing at random with the cheat on does not get to a level's end. Next to try outside the repository: a search with save states and the cheat on that keeps going back to the furthest new places (general, from the screen alone), then the found line played once unbroken for the level-end rule.
+
 ### T-754c – A lives count that wraps and is set again is not ruled out
 - **Objective:** step 2's candidates keep a count that goes from 0 to 255 when the last one goes (a fall by one) and is set back to its first value for a new go (on neither side). Everything else of the finder is unchanged. No version change.
 - **Build plan (follow to the letter):**

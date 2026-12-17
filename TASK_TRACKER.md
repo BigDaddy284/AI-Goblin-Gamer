@@ -3803,6 +3803,13 @@ T-748d6's runs showed that on 71bab66d no practice attempt of 21 ended at the pr
   - **Mutations** (`runs/T-754a/build/mutations/`, each alone on a copy, the new file and the four candidates test files run): 6 of 6 caught (`small_in` never taken off; taken off without the limit; the limit `<`; rises in control taken off too; big falls in control taken off too; `falls` counting the falls in control).
   - **Gates.** The whole suite (`pytest`, Linux, Python 3.13): **5,075 passed, 5 skipped** (four Windows-only tests and one that needs a user without root, as on `main`), 0 failed (`runs/T-754a/build/suite.txt`). `ruff check .`, `ruff format --check .`: clean; `mypy` (strict, 345 files): no issues (here with the CI's mypy 2.4.1 and numpy 2.5.5; the container's mypy 2.3.1 with numpy 2.5.3 stops on numpy's own stub). The five CI jobs: see the push (to be read by the check thread).
 
+### The answer key: step 2 graded again with T-754a in (16 and 17 December 2026; readings only)
+- `runs/answer-key/grade-step2-t754a.txt` (main c3ed77a; `out/`; rc27's outputs moved to `out-rc27/`), the same batch on the 87.
+- **All 87:** the same as the key's lives on 37 and as the key's health on 1 (rc27: 32); different on 5 (3); found where the key has neither on 1; none on 43 (50). No game that was the same as the key before is anything else now.
+- **Fix-on 62:** the same on 27 (23), different 4 (3), none 30 (35). **Held back 25:** the same on 11 (9; one of them the key's health: 71bab66d, the user's second game, where rc27 proved nothing), different 1 (0), none 13 (15; one of them did not finish before).
+- Newly the same: 032708cc, 8b37754e, 98da066e, b220cb06 (fix-on); 738d712e, 71bab66d (held back). Newly different: 76c681a8 (the key has no lives there), b415746d (held back).
+- Next, to plan with the user: the values that fall only where a go ends (variant B), the games whose play never loses a life, the 5 "different", T-754b (the end card's numbers), the lab keeping going past the first level.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

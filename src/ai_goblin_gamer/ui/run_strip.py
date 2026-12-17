@@ -4,6 +4,10 @@ The route of the counted run the lab is playing: every value of its progress val
 whose rise ends a level) that the lab knows of, each done, current or still to come, plus the
 counters: health lost, lives lost and the run's time in game time. It is built only from the
 run's real frames (``watching_runs``), never from a future the lab imagined.
+
+Only what the run is judged on is counted (T-755c): lives lost are read where the referee reads
+"no lives lost" (``lives_place``: the proven setback value, else the lives naming), and health
+lost only for a challenge with a no-damage rule; for any other challenge it isn't shown.
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from ai_goblin_gamer.challenges import RunMoment
+from ai_goblin_gamer.challenges import RuleKind, RunMoment, lives_place
 from ai_goblin_gamer.cheats.scouting import ROUTE
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
@@ -62,6 +66,7 @@ class Strip:
     lives_lost: int | None
     frames: int
     replay: bool = False
+    shows_health: bool = True  # False: the challenge has no no-damage rule (T-755c)
 
     @property
     def seconds(self) -> float:
@@ -124,6 +129,17 @@ def known_stages(notebook: Notebook, progress: Watched) -> set[int]:
     return values
 
 
+def _lives_watched(notebook: Notebook) -> Watched | None:
+    """Where the referee reads "no lives lost" (``lives_place``), as a watched value."""
+    place = lives_place(notebook)
+    if place is None:
+        return None
+    try:
+        return watched_at(place[0], place[1])
+    except InvalidValueError:
+        return None
+
+
 class StripTracker:
     """Turns the moments of counted runs into run strips, starting again with each run."""
 
@@ -136,6 +152,7 @@ class StripTracker:
         self._stages: set[int] = set()
         self._current: int | None = None
         self._falls: dict[Role, tuple[Watched, int | None, int] | None] = {}
+        self._shows_health = True
 
     def see(self, moment: RunMoment, notebook: Notebook | None) -> Strip:
         """The strip after ``moment``. A run's first moment (number 0) starts a new strip from
@@ -162,9 +179,15 @@ class StripTracker:
             self._name = Wording(notebook).name(progress.subject).removeprefix("the ")
             self._stages = known_stages(notebook, progress)
         self._current = None
-        for role in (Role.HEALTH, Role.LIVES):
-            watched = watch_role(notebook, role) if notebook is not None else None
-            self._falls[role] = None if watched is None else (watched, None, 0)
+        self._shows_health = moment.challenge.rule(RuleKind.NO_DAMAGE) is not None
+        health = (
+            watch_role(notebook, Role.HEALTH)
+            if notebook is not None and self._shows_health
+            else None
+        )
+        lives = _lives_watched(notebook) if notebook is not None else None
+        self._falls[Role.HEALTH] = None if health is None else (health, None, 0)
+        self._falls[Role.LIVES] = None if lives is None else (lives, None, 0)
 
     def _follow(self, record: FrameRecord) -> None:
         if self._progress is not None:
@@ -211,6 +234,7 @@ class StripTracker:
             self._lost(Role.LIVES),
             self._number,
             self._replay,
+            self._shows_health,
         )
 
 
@@ -231,7 +255,7 @@ def strip_text(strip: Strip) -> str:
     parts = (
         head,
         route,
-        lost("health", strip.health_lost),
+        *((lost("health", strip.health_lost),) if strip.shows_health else ()),
         lost("lives", strip.lives_lost),
         f"{strip.seconds:.1f} s",
     )

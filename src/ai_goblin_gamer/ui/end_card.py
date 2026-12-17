@@ -2,16 +2,20 @@
 
 "You have mastered …" with the time and the hits taken, only for a counted run whose pass was
 proven by replaying it from the same clean start. Both numbers come from the run's own frames.
+
+Only what the run is judged on is counted (T-755c): for a challenge with a no-damage rule, the
+hits taken; for any other, the lives lost, read where the referee reads "no lives lost"
+(``lives_place``: the proven setback value, else the lives naming).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ai_goblin_gamer.challenges import CountedRun
+from ai_goblin_gamer.challenges import CountedRun, RuleKind, lives_place
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.observation.recording import FrameRecord
-from ai_goblin_gamer.understanding import Notebook, Role, Watched, hit_value
+from ai_goblin_gamer.understanding import Notebook, Role, Watched, hit_value, watched_at
 
 FRAMES_PER_SECOND = 60
 MASTERED = "You have mastered "
@@ -26,6 +30,7 @@ class EndCard:
     hits: int | None  # None: the hits can't be counted (``why`` says why)
     hit_value: str | None = None  # "health" or "lives": the value whose falls were counted
     why: str | None = None
+    lives_lost: bool = False  # True: the count is of lives lost, not hits taken (T-755c)
 
     def __post_init__(self) -> None:
         if not isinstance(self.challenge, str) or not self.challenge.strip():
@@ -43,6 +48,12 @@ class EndCard:
 
     @property
     def hits_text(self) -> str:
+        if self.lives_lost:
+            return (
+                f"lives lost {self.hits}"
+                if self.hits is not None
+                else f"lives can't be counted ({self.why})"
+            )
         return (
             f"hits taken {self.hits}"
             if self.hits is not None
@@ -86,6 +97,8 @@ def end_card(run: CountedRun, notebook: Notebook) -> EndCard | None:
     if not run.proven:
         return None
     name, frames = run.challenge.name, len(run.inputs)
+    if run.challenge.rule(RuleKind.NO_DAMAGE) is None:
+        return _lives_card(run, notebook)
     hit = hit_value(notebook)
     if hit is None:
         return EndCard(name, frames, None, why=NOT_NAMED)
@@ -94,6 +107,24 @@ def end_card(run: CountedRun, notebook: Notebook) -> EndCard | None:
     if run.record is None:
         return EndCard(name, frames, None, what, NOT_KEPT)
     return EndCard(name, frames, count_hits(run.record.recording.records, watched), what)
+
+
+def _lives_card(run: CountedRun, notebook: Notebook) -> EndCard:
+    """A card counting the falls of the place the referee reads "no lives lost" at."""
+    name, frames = run.challenge.name, len(run.inputs)
+    place = lives_place(notebook)
+    watched: Watched | None = None
+    if place is not None:
+        try:
+            watched = watched_at(place[0], place[1])
+        except InvalidValueError:
+            watched = None
+    if watched is None:
+        return EndCard(name, frames, None, why=NOT_NAMED, lives_lost=True)
+    if run.record is None:
+        return EndCard(name, frames, None, "lives", NOT_KEPT, lives_lost=True)
+    lost = count_hits(run.record.recording.records, watched)
+    return EndCard(name, frames, lost, "lives", lives_lost=True)
 
 
 def end_card_text(card: EndCard) -> str:

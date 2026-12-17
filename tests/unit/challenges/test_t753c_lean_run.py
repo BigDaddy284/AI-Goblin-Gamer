@@ -41,7 +41,7 @@ from ai_goblin_gamer.core import (
     MemoryRegion,
 )
 from ai_goblin_gamer.observation.recording import FrameRecord
-from ai_goblin_gamer.ui.end_card import EndCard, end_card
+from ai_goblin_gamer.ui.end_card import NOT_NAMED, EndCard, count_hits, end_card
 from ai_goblin_gamer.ui.run_strip import StripTracker
 from ai_goblin_gamer.understanding import (
     END_OF_LEVEL,
@@ -51,6 +51,7 @@ from ai_goblin_gamer.understanding import (
     Finding,
     Notebook,
     Role,
+    watch_role,
 )
 
 GAME = GameId("TEST", "crc32", "0753c0c0")
@@ -555,12 +556,21 @@ def test_ac6_the_end_card_watch_and_run_strip_with_the_smaller_records() -> None
     assert run.proven
     assert game.mem["SMALL"][HEALTH] == 4  # one hit taken, the rest dodged
     card = end_card(run, book)
-    assert card == EndCard(FINISH_ONLY.name, len(run.inputs), 1, "health")
+    # T-755c: a challenge with no no-damage rule counts lives lost, and this notebook names no
+    # lives. Before: assert card == EndCard(FINISH_ONLY.name, len(run.inputs), 1, "health")
+    card_why = EndCard(FINISH_ONLY.name, len(run.inputs), None, why=NOT_NAMED, lives_lost=True)
+    assert card == card_why
+    health = watch_role(book, Role.HEALTH)
+    assert health is not None
+    assert run.record is not None
+    assert count_hits(run.record.recording.records, health) == 1  # the count, on smaller records
     assert len(watched) == len(run.inputs)
     assert all(tuple(r.memory) == ("SMALL",) for r in watched)
     assert [m.replay for m in moments] == [False] * (LENGTH + 1) + [True] * (LENGTH + 1)
     assert all(tuple(m.record.memory) == ("SMALL",) for m in moments)
     tracker = StripTracker()
     strips = [tracker.see(m, book) for m in moments[: LENGTH + 1]]
-    assert strips[-1].health_lost == 1
+    # T-755c: no health counter with no no-damage rule. Before: assert ... health_lost == 1
+    assert strips[-1].health_lost is None
+    assert strips[-1].shows_health is False
     assert strips[-1].frames == LENGTH

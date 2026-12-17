@@ -63,7 +63,7 @@ class RunStripView(QWidget):
         self.counters.setText(
             "   ".join(
                 (
-                    lost("Health", strip.health_lost),
+                    *((lost("Health", strip.health_lost),) if strip.shows_health else ()),
                     lost("lives", strip.lives_lost),
                     f"time {strip.seconds:.1f} s",
                 )

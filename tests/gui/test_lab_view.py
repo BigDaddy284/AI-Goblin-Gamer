@@ -372,14 +372,18 @@ def strip_shown(view: LabView, seen: Seen, result: Demonstration) -> None:
     assert below  # it finished a level: the stage it started in is done
     assert all(s.state is StageState.DONE for s in below)
     assert all(s.state is StageState.TO_COME for s in run.stages if s.value > current.value)
-    assert run.health_lost == 0  # no damage taken, as the referee found
+    # T-755c: no health counter for a challenge with no no-damage rule.
+    # Before: assert run.health_lost == 0  # no damage taken, as the referee found
+    assert run.health_lost is None
+    assert run.shows_health is False
     assert run.lives_lost == 0
     assert run.progress is not None
     shown = view.run_strip
     assert shown.strip == seen.strips[-1] == ends[-1]  # the last counted run, at its end
     assert [state for _, state in shown.chip_texts()] == [s.state for s in run.stages]
     assert shown.route.text() == f"{run.progress}:"
-    assert shown.counters.text().startswith("Health lost 0")
+    # T-755c: no health counter shown. Before: ....startswith("Health lost 0")
+    assert shown.counters.text().startswith("lives lost 0")
     column = view.layout()
     assert column is not None
     under = column.indexOf(view.run_strip)

@@ -97,9 +97,11 @@ def test_hits_taken_are_counted_from_the_runs_own_frames() -> None:
     assert 0 < hurt < 3  # hit, and never floored at 0
     card = end_card(run, book_naming(Role))
     assert card is not None
-    assert card.hits == hurt
+    # T-755c: a challenge with no no-damage rule counts the lives lost, not the hits taken.
+    # Before: assert card.hits == hurt; assert card.hits_text == f"hits taken {hurt}"
+    assert (card.hits, card.hit_value, card.lives_lost) == (0, "lives", True)  # no life lost
     assert card.frames == len(run.inputs)
-    assert card.hits_text == f"hits taken {hurt}"
+    assert card.hits_text == "lives lost 0"
 
 
 def test_only_a_proven_pass_gets_a_card() -> None:

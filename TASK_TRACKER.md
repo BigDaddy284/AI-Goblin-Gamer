@@ -249,7 +249,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-753d | The clean run: a line of play with no setback, found by looking ahead with save states; version 0.1.0rc26 | 7 | Done | 5,020 passed, 5 skipped | b667d63; CI green; check PASS ("a write since start" read as "the start's own history holds a write": accepted by the planner; a gap: no unit test pins the second look) |
 | T-753e | The level's end: a value that once came down is not thrown out; version 0.1.0rc27 | 7 | Done | 5,037 passed, 5 skipped | c1a8a86; CI green; check PASS |
 | T-754a | A fall that came without control being lost does not rule a setback value out | 7 | Done | 5,075 passed, 5 skipped | 54d634b (checked as a88b5db; rebased, tracker only); CI green; check PASS; plan changes 1 to 3 |
-| T-754c | A lives count that wraps and is set again is not ruled out | 7 | Planned (waiting for the user's yes) | | |
+| T-754c | A lives count that wraps and is set again is not ruled out | 7 | In progress | | |
 | T-749 | Step 2: remember and practise: a later run skips relearning and practises for as long as allowed, the score of each go shown | 7 | Outline | – | – |
 | T-750 | Step 3: challenges made from what the lab found in this game | 7 | Outline | – | – |
 | T-737 | The user's run of 0.1.0rc14 on the second game read: the way into play ends with a box drawn over the game, and the play sign it found is that box's cursor, not a character; "no button stops the game" was measured from there; no lives or health found | 7 | Done | – | documents only |

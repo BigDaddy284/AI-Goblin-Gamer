@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** T-756c (building): on the real EmuHawk 0.1.0rc29 got no further than rc28, because EmuHawk shows the old picture right after a state is loaded (readings under "The planner's run of 0.1.0rc29"). Then the planner runs 0.1.0rc30 on the real EmuHawk here and hands the user the Windows build. Open, each to plan with the user first: game 4's line ends after 960 frames; the games with no or a different lives value; the twin-value game; Watch the run only in the session that made the run; the Challenges tab's player; other screen reads right after a load.
+- **Current task:** none building. T-756a, T-756b and T-756c are merged (0.1.0rc30, b26d609). The planner is proving the search on the real EmuHawk here, then hands the user the Windows build. Open, each to plan with the user first: game 4's line ends after 960 frames; the games with no or a different lives value; the twin-value game; Watch the run only in the session that made the run; the Challenges tab's player; other screen reads right after a load.
 - **Last approved checkpoint:** `main` after T-512b2b
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -255,7 +255,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 | T-755c | The run bar and the end card count only what the run is judged on | 9 | Done | 239e400 | 5,193 passed, 5 skipped; check PASS; five CI jobs green |
 | T-756a | A "Watch the run" button: the proved run shown at normal speed | 9 | Done | 48b6d92 | 5,214 passed, 5 skipped; check PASS (after one FAIL: the window's least width on Windows; the button moved to its own row); five CI jobs green |
 | T-756b | The line gains ground: steps that move the picture on are kept first (0.1.0rc29) | 9 | Done | 0bbce78 | 5,308 passed, 5 skipped; check PASS (after one FAIL: a missing test, added); five CI jobs green |
-| T-756c | The search never reads the screen right after a state is loaded (0.1.0rc30) | 9 | Built, to check | | |
+| T-756c | The search never reads the screen right after a state is loaded (0.1.0rc30) | 9 | Done | b26d609 | 5,338 passed, 5 skipped; check PASS; five CI jobs green (one Windows GUI timing test re-run once) |
 | T-749 | Step 2: remember and practise: a later run skips relearning and practises for as long as allowed, the score of each go shown | 7 | Outline | – | – |
 | T-750 | Step 3: challenges made from what the lab found in this game | 7 | Outline | – | – |
 | T-737 | The user's run of 0.1.0rc14 on the second game read: the way into play ends with a box drawn over the game, and the play sign it found is that box's cursor, not a character; "no button stops the game" was measured from there; no lives or health found | 7 | Done | – | documents only |

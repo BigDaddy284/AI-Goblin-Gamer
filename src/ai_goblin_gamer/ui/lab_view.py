@@ -336,6 +336,7 @@ class LabView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(self._buttons())
+        layout.addLayout(self._watch_row())
         layout.addWidget(self.hint_label)
         layout.addWidget(self.status_label)
         layout.addWidget(self.frames_label)
@@ -357,14 +358,21 @@ class LabView(QWidget):
             layout.addWidget(seen)
 
     def _buttons(self) -> QHBoxLayout:
-        """Take over, Stop, Watch the run (T-756a), the record switch and the ready line."""
+        """Take over, Stop, the record switch and the ready line."""
         buttons = QHBoxLayout()
         buttons.addWidget(self.start_button)
         buttons.addWidget(self.stop_button)
-        buttons.addWidget(self.watch_button)
         buttons.addWidget(self.record_box)
         buttons.addWidget(self.ready_label, stretch=1)
         return buttons
+
+    def _watch_row(self) -> QHBoxLayout:
+        """Watch the run, on a short row of its own right under Take over and Stop (T-756a,
+        plan change 2): in the buttons' row it made the window's least width larger."""
+        row = QHBoxLayout()
+        row.addWidget(self.watch_button)
+        row.addStretch(1)
+        return row
 
     def _may_narrow(self, button: QPushButton) -> None:
         """The start button's text is longer than its old "Start the lab" (T-751c, plan change

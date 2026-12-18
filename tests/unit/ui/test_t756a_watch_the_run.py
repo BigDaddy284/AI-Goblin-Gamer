@@ -15,7 +15,7 @@ from dataclasses import replace
 
 import pytest
 from hand_over import bring_to_play
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 from qt_wait import WAIT_S, wait_until
 
 import ai_goblin_gamer.ui.lab_view as lab_view_module
@@ -37,6 +37,7 @@ from ai_goblin_gamer.ui.lab_view import (
     LabView,
 )
 from ai_goblin_gamer.ui.lab_worker import NORMAL_SPEED_PERCENT, LabJob, LabWorker
+from ai_goblin_gamer.ui.main_window import MainWindow
 from ai_goblin_gamer.understanding import Finding, Notebook
 from practice_adapter import PracticeAdapter
 
@@ -217,15 +218,47 @@ def test_ac1_off_before_any_result_and_when_not_connected() -> None:
         view.close()
 
 
-def test_ac1_the_button_sits_beside_stop(view: LabView) -> None:
+def rows(view: LabView) -> list[list[QWidget]]:
+    """The widgets of the view's first two rows (layouts), in order."""
     whole = view.layout()
     assert whole is not None
-    first = whole.itemAt(0)
-    assert first is not None
-    row = first.layout()  # the buttons' row
-    assert row is not None
-    widgets = [item.widget() for i in range(row.count()) if (item := row.itemAt(i))]
-    assert widgets.index(view.watch_button) == widgets.index(view.stop_button) + 1
+    found = []
+    for index in (0, 1):
+        item = whole.itemAt(index)
+        assert item is not None
+        row = item.layout()
+        assert row is not None
+        found.append(
+            [w for i in range(row.count()) if (it := row.itemAt(i)) and (w := it.widget())]
+        )
+    return found
+
+
+def test_ac1_the_button_sits_under_take_over_and_stop(view: LabView) -> None:
+    """Plan change 2: on a short row of its own, right under the buttons' row, which is as on
+    main (Take over, Stop, the record switch, the ready line)."""
+    buttons, watch = rows(view)
+    assert buttons == [view.start_button, view.stop_button, view.record_box, view.ready_label]
+    assert watch == [view.watch_button]
+
+
+def test_ac1_the_button_makes_the_window_no_wider(qapp: QApplication) -> None:
+    """Plan change 2: the window's least width with the button shown is no more than without
+    it (on 8a1127f the button in the buttons' row made it wider: 756 px on Windows, not 725)."""
+    window = MainWindow()
+    try:
+        window.show()
+        qapp.processEvents()
+        button = window.lab_view.watch_button
+        assert button.isVisible()
+        shown = window.minimumSizeHint().width()
+        lab_shown = window.lab_view.minimumSizeHint().width()
+        button.hide()
+        qapp.processEvents()
+        assert shown <= window.minimumSizeHint().width()
+        assert lab_shown <= window.lab_view.minimumSizeHint().width()
+    finally:
+        window.close()
 
 
 def test_ac1_off_with_no_result_connected(view: LabView) -> None:

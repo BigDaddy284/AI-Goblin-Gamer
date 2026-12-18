@@ -807,6 +807,33 @@ def test_ac5_the_way_goes_back_with_a_step_taken_back(monkeypatch: pytest.Monkey
         assert as_row(lab) == oracle(game, MOVES, SETBACK, start=start, seed=seed, budget=20_000)
 
 
+@pytest.mark.parametrize("seed", [0, 1, 3])  # seeds whose tried steps all differ
+def test_ac5_a_step_taken_back_takes_its_movement_with_it(
+    monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    """Scripted: from the start the step that moves 10 right is kept (the way (10, 0)); every
+    try after it falls, so the line goes back to the start; there a step moving 3 left is kept
+    (the way, its movement taken back, now (-3, 0): not settled); then of a step 2 left and one
+    1 right the one 2 left gains more. Were the way still (10, 0), the one 1 right would win."""
+    moved = (
+        [(10, 0), (0, 0), (0, 0), (0, 0)]  # from the start: the first kept
+        + [(0, 0)] * CLEAN_TRIES  # from it: every try falls, so the line goes back
+        + [(-3, 0), (0, 0), (2, 0), (0, 0)]  # from the start again: 3 left gains the most
+        + [(-2, 0), (1, 0), (0, 0), (0, 0)]  # from it: 2 left by the way (-3, 0)
+    )
+    after = [5] * 4 + [4] * CLEAN_TRIES + [5] * 8
+    Scripted(monkeypatch, moved, [bytes([n]) for n in range(12)], after)
+    game, start = COURSE.course(hazards={})
+    budget = 3 * ROUND + CLEAN_TRIES * CLEAN_STEP
+    line = find_clean_line(
+        game, MOVES, SETBACK, None, start=start, budget=budget, seed=seed, ground=True
+    )
+    assert line.backs == 1
+    assert line.played == budget
+    first = 4 + CLEAN_TRIES
+    assert kept(line, game) == [first, first + 4]
+
+
 # --- AC 6: the moves' counts and their weights -------------------------------------------------
 
 

@@ -146,6 +146,7 @@ def oracle(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step fo
     move = chosen[0]
     played = backs = furthest = 0
     way = [(0, 0)]
+    pictures: list[Any] = [None]  # T-756c: the picture kept with each state
     tried_moves = [0] * len(chosen)
     gained_moves = [0] * len(chosen)
 
@@ -168,16 +169,20 @@ def oracle(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step fo
             tries.pop()
             line.pop()
             way.pop()
+            pictures.pop()  # T-756c
             backs += 1
             continue
-        best: tuple[int, int, StateHandle, int, bytes, list[Any], tuple[int, int]] | None = None
+        best: tuple[int, int, StateHandle, int, bytes, list[Any], tuple[int, int], Any] | None = (
+            None
+        )
         for _ in range(CLEAN_PICK):
             if tries[k] >= CLEAN_TRIES:
                 break
             adapter.load_state(states[k])
             tries[k] += 1
             step: list[tuple[Button, ...]] = []
-            before = o_picture(adapter) if ground else None
+            # T-756b: before = o_picture(adapter) if ground else None
+            before = pictures[k] if ground else None  # T-756c
             across = down = 0
             for j in range(STEP_MOVES):
                 if rng.random() >= CLEAN_KEEP:
@@ -187,8 +192,9 @@ def oracle(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step fo
                 step.append(move)
                 if ground and j % 6 == 5:
                     after = o_picture(adapter)
-                    across += o_shift(before, after, 1)
-                    down += o_shift(before, after, 0)
+                    if before is not None:  # T-756c
+                        across += o_shift(before, after, 1)
+                        down += o_shift(before, after, 0)
                     before = after
             played += CLEAN_STEP
             now = clean_run._value(adapter, place)
@@ -210,6 +216,7 @@ def oracle(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step fo
                 for i in used:
                     gained_moves[i] += 1
             adapter.set_buttons(())
+            end_sight = sight(adapter)  # T-756c: read before the state is saved
             here = adapter.save_state()
             held.append(here)
             stands = False
@@ -228,13 +235,15 @@ def oracle(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step fo
                 adapter.release_state(here)
                 continue
             adapter.load_state(here)
-            seen_sight = sight(adapter)
+            # T-756b: seen_sight = sight(adapter)
+            seen_sight = end_sight  # T-756c
             seen = sights.get(seen_sight, 0)
             if best is None or (-gain, seen) < (-best[0], best[1]):
                 if best is not None:
                     held.remove(best[2])
                     adapter.release_state(best[2])
-                best = (gain, seen, here, now, seen_sight, step, (across, down))
+                # T-756b: best = (gain, seen, here, now, seen_sight, step, (across, down))
+                best = (gain, seen, here, now, seen_sight, step, (across, down), before)  # T-756c
             else:
                 held.remove(here)
                 adapter.release_state(here)
@@ -246,6 +255,7 @@ def oracle(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step fo
         tries.append(0)
         line.append(best[5])
         way.append((way[k][0] + best[6][0], way[k][1] + best[6][1]))
+        pictures.append(best[7])  # T-756c
         if len(line) > len(longest):
             longest = [list(s) for s in line]
         while len(states) - 1 - low > held_most:
@@ -634,9 +644,14 @@ def test_ac5_with_ground_the_lines_end_is_further_across(seed: int) -> None:
 
 class Scripted:
     """``shift``, ``sight`` and the setback value made the test's own: each tried step moves
-    the picture as ``moved`` says in turn (across, down, given at the step's first look and 0
-    at its second), the sight of each standing step is the next of ``sights``, and the value
-    after each tried step is the next of ``after`` (5 otherwise; 5 at a look)."""
+    the picture as ``moved`` says in turn (across, down, given at the step's last look, its
+    12th move's, and 0 at its 6th move's when that is measured), the sight of each standing
+    step is the next of ``sights``, and the value after each tried step is the next of
+    ``after`` (5 otherwise; 5 at a look).
+
+    T-756c: the step's place is told by the pictures taken (two in every tried step, at its
+    6th and 12th moves), not by the shifts measured: a step from a state with no picture
+    measures only once. T-756b counted shifts, four to a step."""
 
     def __init__(
         self,
@@ -646,21 +661,36 @@ class Scripted:
         after: list[int] | None = None,
     ) -> None:
         self.moved, self.sights, self.after = list(moved), list(sights), list(after or [])
-        self.shifts = 0
+        self.pictures = 0  # T-756c: the pictures taken (T-756b: self.shifts, the shifts)
         self.reads = 0
         self.in_step = False
+        real_picture = clean_run.picture
+
+        def counted_picture(adapter: EmulatorAdapter) -> Any:
+            self.pictures += 1
+            if self.pictures % 2 == 0:  # the step's last picture: its value is read next
+                self.in_step = True
+            return real_picture(adapter)
+
+        monkeypatch.setattr(clean_run, "picture", counted_picture)
         monkeypatch.setattr(clean_run, "shift", self.shift)
         monkeypatch.setattr(clean_run, "sight", self.sight)
         monkeypatch.setattr(clean_run, "_value", self.value)
 
+    # T-756c (plan change 1): T-756b's lines were
+    #     def shift(self, before, after, axis):
+    #         pair = self.shifts // 2 % 2  # 0: the step's first look, 1: its second
+    #         self.shifts += 1
+    #         if pair == 1:
+    #             if self.shifts % 4 == 0:  # the step's last shift: its value is read next
+    #                 self.in_step = True
+    #             return 0
+    #         across, down = self.moved[(self.shifts - 1) // 4]
+    #         return across if axis == 1 else down
     def shift(self, before: Any, after: Any, axis: int) -> int:
-        pair = self.shifts // 2 % 2  # 0: the step's first look, 1: its second
-        self.shifts += 1
-        if pair == 1:
-            if self.shifts % 4 == 0:  # the step's last shift: its value is read next
-                self.in_step = True
+        if self.pictures % 2 == 1:  # the step's first look (its 6th move's)
             return 0
-        across, down = self.moved[(self.shifts - 1) // 4]
+        across, down = self.moved[self.pictures // 2 - 1]
         return across if axis == 1 else down
 
     def sight(self, adapter: EmulatorAdapter) -> bytes:
@@ -846,7 +876,8 @@ def weights_by_step(
 
     class Marked(random.Random):
         def choices(self, population: Any, weights: Any = None, **kwargs: Any) -> Any:
-            marks.append((script.shifts // 4, tuple(weights)))
+            # T-756b: marks.append((script.shifts // 4, tuple(weights)))
+            marks.append((script.pictures // 2, tuple(weights)))  # T-756c: the step's index
             return super().choices(population, weights, **kwargs)
 
     monkeypatch.setattr(clean_run, "random", types.SimpleNamespace(Random=Marked))

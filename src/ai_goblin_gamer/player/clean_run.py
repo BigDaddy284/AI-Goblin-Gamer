@@ -23,10 +23,13 @@ end keep their states: after a step is kept, while more are held, the oldest is 
 they start again, as at the starting point).
 
 With ``ground`` (T-756b, the far run's search) the line gains ground: a tried step is measured
-by its picture (the screen's grey shrunk to blocks of ``GROUND_BLOCK`` pixels), taken when the
-step's state is loaded and after every ``GROUND_EVERY`` moves; the shifts (``shift``) across and
-down between each picture and the one before are added up: the step's movement. The line's way
-is the sum of its kept steps' movements (a step taken back takes its movement with it). A
+by its picture (the screen's grey shrunk to blocks of ``GROUND_BLOCK`` pixels), taken after
+every ``GROUND_EVERY`` moves; the shifts (``shift``) across and down between each picture and
+the one before are added up: the step's movement. The picture before a step's first is the one
+kept with the state it starts from: the last picture of the kept step that ended there (T-756c).
+The starting point has none, so a step from it measures only from its first picture to its
+next. The line's way is the sum of its kept steps' movements (a step taken back takes its
+movement and its picture with it). A
 standing step's gain is, while the way is under ``GROUND_SETTLED`` blocks (across plus down),
 how far it moved either way; after, how far it moved across (or down, when the way has gone
 more down than across) in the way's direction, negative against it. Of the steps that stand
@@ -35,6 +38,11 @@ tried in every tried step it is in, and gained in every one whose gain is over 0
 step draws a move afresh it draws by ``rng.choices`` with weights ((gained + 1) / (tried + 2))
 to the power ``GROUND_POWER`` (the looks past a step draw as without). Without ``ground`` the
 search, its draws and its line are as before.
+
+No screen is read right after a state is loaded (T-756c): an emulator may show the picture from
+before a load until a frame is advanced (the real EmuHawk does). So a tried step's sight is read
+when its frames are played and no button is held, just before its state is saved, and the
+picture a step is measured from is the one kept with its state, never one read after the load.
 
 Every draw comes from one ``random.Random(seed)``, in that order. The line is only a list of
 inputs: the counted run plays them from the starting point with no state loaded, and the
@@ -200,6 +208,7 @@ class _Best:
     level: int
     gain: int = 0  # T-756b: the ground the step gained
     moved: tuple[int, int] = (0, 0)  # T-756b: how the picture moved over the step
+    picture: Any = None  # T-756c: the picture at the step's end (None with ground off)
 
 
 def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step for step
@@ -271,6 +280,9 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
         move = chosen[0]
         played = backs = furthest = kept = 0
         # T-756b
+        # T-756c: the picture at each kept step's end, taken before its state was saved (None
+        # for the starting point: a screen read right after a state is loaded may be an old one)
+        pictures: list[Any] = [None]
         way = [(0, 0)]  # how far the picture has moved along the line, after each kept step
         tried_moves = [0] * len(chosen)
         gained_moves = [0] * len(chosen)
@@ -298,6 +310,7 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
                 tries.pop()
                 line.pop()
                 way.pop()  # T-756b
+                pictures.pop()  # T-756c
                 backs += 1
                 continue
             best: _Best | None = None
@@ -307,7 +320,7 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
                 adapter.load_state(states[k])
                 tries[k] += 1
                 step: list[tuple[Button, ...]] = []
-                before = picture(adapter) if ground else None  # T-756b
+                before = pictures[k] if ground else None  # T-756c: never read after a load
                 across = down = 0
                 for j in range(CLEAN_STEP // CLEAN_MOVE):
                     if rng.random() >= CLEAN_KEEP:
@@ -317,8 +330,9 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
                     step.append(move)
                     if ground and j % GROUND_EVERY == GROUND_EVERY - 1:  # T-756b
                         after = picture(adapter)
-                        across += shift(before, after, 1)
-                        down += shift(before, after, 0)
+                        if before is not None:  # T-756c
+                            across += shift(before, after, 1)
+                            down += shift(before, after, 0)
                         before = after
                 played += CLEAN_STEP
                 now = _value(adapter, value_at)
@@ -343,6 +357,8 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
                 risen_to = _value(adapter, level_at) if level_at is not None else 0
                 risen = level_at is not None and risen_to > level0
                 adapter.set_buttons(())
+                # T-756c: the sight read before the state is saved, not after a load
+                end_sight = sight(adapter)
                 here = adapter.save_state()
                 held.append(here)
                 stands = risen
@@ -361,14 +377,23 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
                     adapter.release_state(here)
                     continue
                 adapter.load_state(here)
-                seen_sight = None if risen else sight(adapter)
+                seen_sight = None if risen else end_sight  # T-756c
                 seen = -1 if seen_sight is None else sights.get(seen_sight, 0)
                 if best is None or (-gain, seen) < (-best.gain, best.seen):  # T-756b
                     if best is not None:
                         held.remove(best.state)
                         adapter.release_state(best.state)
                     best = _Best(
-                        seen, here, now, seen_sight, step, risen, risen_to, gain, (across, down)
+                        seen,
+                        here,
+                        now,
+                        seen_sight,
+                        step,
+                        risen,
+                        risen_to,
+                        gain,
+                        (across, down),
+                        before,  # T-756c: the step's last picture (its 12th move's)
                     )
                 else:
                     held.remove(here)
@@ -384,6 +409,7 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
             tries.append(0)
             line.append(best.step)
             way.append((way[k][0] + best.moved[0], way[k][1] + best.moved[1]))  # T-756b
+            pictures.append(best.picture)  # T-756c
             done = best.risen
             if done:
                 level_after = best.level

@@ -15,8 +15,10 @@ learned is handed to the window when it ends.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -35,8 +37,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.challenges import Challenge, watching_runs
+from ai_goblin_gamer.adapters import EmulatorAdapter, StateHandle
+from ai_goblin_gamer.challenges import Challenge, CountedRun, watching_runs
 from ai_goblin_gamer.core import Capability, GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.player import watching_thoughts
 from ai_goblin_gamer.player.demonstration import (
@@ -127,6 +129,80 @@ RECORDING_STOPPED = "The video stopped recording: "
 END_HOLD_S = 3.0  # how long a video goes on after a finish, on the end card
 CARD_SECONDS = 4.0  # how long the newest card stays drawn on the screen
 CARD_STYLE = "background: #19193c; color: white; padding: 6px; border-radius: 6px;"
+# T-756a: the proved run shown again in the emulator at normal speed, from the starting point.
+WATCH_RUN = "Watch the run"
+WATCH_READY = (
+    "Show the proved run in the emulator at normal speed, from your starting point. It counts "
+    "for nothing."
+)
+WATCH_OFF = "Can't show the run yet: {}."
+NEED_PROVED_RUN = "there is no proved run (the lab's seven steps give one when they prove it)"
+NEED_STARTING_POINT = "there is no starting point (Take over from here gives one)"
+NEED_CONNECTED = "the emulator isn't connected"
+NEED_IDLE = "a job is running"
+WATCH_CHEAT_ON = "a cheat is on: the run is shown with none"
+SHOWING_TEXT = "Showing the proved run at normal speed: frame {} of {}"
+SHOWN_TEXT = (
+    "The run ended here, at frame {} ({} min {} s of play). Press Watch the run to see it again."
+)
+SHOWN_STOPPED_TEXT = "Stopped showing the run at frame {} of {}."
+WATCH_FAILED = "The lab couldn't go on: {}"
+FRAMES_A_SECOND = 60  # as step 5's line counts its minutes and seconds of play
+
+
+@dataclass(frozen=True, slots=True)
+class Shown:
+    """What the job that shows the proved run did (T-756a): the run's frames it played, or
+    refused (a cheat on), having played none."""
+
+    frames: int
+    refused: bool = False
+
+
+def show_run(
+    adapter: EmulatorAdapter,
+    run: CountedRun,
+    start: StateHandle,
+    watch: Watch,
+    at: list[int] | None = None,
+) -> Shown:
+    """Play ``run``'s inputs on ``adapter`` from ``start``, one a frame, in order (T-756a).
+
+    Refused, with nothing played, while anything runs before frames (a cheat on). Otherwise it
+    loads ``start``, then for each input holds those buttons and advances one frame, each frame
+    told to ``watch`` (which stops it at the next frame once Stop is pressed); at the end, or
+    however it ends, no button is held and the game is left where it is. It writes nothing and
+    judges nothing. ``at[0]``, if given, is kept as the run's frames played so far.
+    """
+    if adapter.frame_hooks:
+        return Shown(0, refused=True)
+    named = {b.name: b for b in adapter.capabilities.buttons}
+    unknown = sorted({name for step in run.inputs for name in step} - set(named))
+    if unknown:
+        raise InvalidValueError(
+            f"the run holds buttons this emulator doesn't have ({', '.join(unknown)})"
+        )
+    played = at if at is not None else [0]
+    played[0] = 0
+    adapter.watch_frames(watch.frames)  # each frame to the window; Stop at the next one
+    try:
+        adapter.load_state(start)
+        for number, step in enumerate(run.inputs, start=1):
+            adapter.set_buttons(named[name] for name in step)
+            played[0] = number  # the frame is played even if Stop is heard just after it
+            adapter.advance_frames(1)
+    finally:
+        with contextlib.suppress(GoblinError):
+            adapter.set_buttons(frozenset())  # nothing left held, however it ended
+        adapter.watch_frames(None)
+    return Shown(played[0])
+
+
+def play_time(frames: int) -> tuple[int, int]:
+    """Minutes and seconds of play in ``frames`` (whole seconds, rounded down), as step 5's
+    line says them."""
+    minutes, seconds = divmod(frames // FRAMES_A_SECOND, 60)
+    return minutes, seconds
 
 
 def rules_phase(finished: int, *, ended: bool = False, skipped: bool = False) -> str:
@@ -238,6 +314,7 @@ class LabView(QWidget):
         self.stop_button.setObjectName("stopLab")
         self.stop_button.clicked.connect(self.stop)
         self.stop_button.setEnabled(False)
+        self._build_watch()
         self._build_recording()
         self.ready_label = QLabel()
         self.ready_label.setObjectName("labReady")
@@ -256,14 +333,9 @@ class LabView(QWidget):
         self.console = LabConsole()  # what the lab records, as it records it
         self._build_session()
 
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.start_button)
-        buttons.addWidget(self.stop_button)
-        buttons.addWidget(self.record_box)
-        buttons.addWidget(self.ready_label, stretch=1)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(buttons)
+        layout.addLayout(self._buttons())
         layout.addWidget(self.hint_label)
         layout.addWidget(self.status_label)
         layout.addWidget(self.frames_label)
@@ -283,6 +355,16 @@ class LabView(QWidget):
             seen.addWidget(self.screen_label)
             seen.addWidget(self.thinking)
             layout.addWidget(seen)
+
+    def _buttons(self) -> QHBoxLayout:
+        """Take over, Stop, Watch the run (T-756a), the record switch and the ready line."""
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.start_button)
+        buttons.addWidget(self.stop_button)
+        buttons.addWidget(self.watch_button)
+        buttons.addWidget(self.record_box)
+        buttons.addWidget(self.ready_label, stretch=1)
+        return buttons
 
     def _may_narrow(self, button: QPushButton) -> None:
         """The start button's text is longer than its old "Start the lab" (T-751c, plan change
@@ -333,6 +415,15 @@ class LabView(QWidget):
         side.setStretchFactor(0, 3)
         side.setStretchFactor(1, 2)
         return side
+
+    def _build_watch(self) -> None:
+        """Watch the run, beside Stop (T-756a), and what it keeps while it shows the run."""
+        self.watching = False  # the proved run is being shown
+        self._shown_at = [0]  # the run's frames shown so far, kept by the showing job
+        self.watch_button = QPushButton(WATCH_RUN)
+        self.watch_button.setObjectName("watchRun")
+        self.watch_button.clicked.connect(self.watch_run)
+        self.watch_button.setEnabled(False)
 
     def _build_recording(self) -> None:
         """The record switch and the line that says where the video is (T-620b)."""
@@ -474,6 +565,25 @@ class LabView(QWidget):
         self.start_button.setEnabled(self.adapter is not None and not self.worker.busy)
         # How to hand the game over: while a game is connected and the lab is not at work.
         self.hint_label.setHidden(self.adapter is None or self.busy or self.worker.busy)
+        missing = self.watch_missing()
+        self.watch_button.setEnabled(not missing)
+        self.watch_button.setToolTip(
+            WATCH_OFF.format("; ".join(missing)) if missing else WATCH_READY
+        )
+
+    def watch_missing(self) -> tuple[str, ...]:
+        """What Watch the run waits for (T-756a): nothing when it can be pressed."""
+        result, adapter = self.result, self.adapter
+        missing = []
+        if result is None or result.run is None or not result.run.proven:
+            missing.append(NEED_PROVED_RUN)
+        if result is None or result.start is None:
+            missing.append(NEED_STARTING_POINT)
+        if adapter is None or not adapter.is_connected:
+            missing.append(NEED_CONNECTED)
+        if self.worker.busy or self.busy or self.watching:
+            missing.append(NEED_IDLE)
+        return tuple(missing)
 
     @Slot(bool)
     def _worker_busy(self, _busy: bool) -> None:
@@ -602,6 +712,10 @@ class LabView(QWidget):
 
     def stop(self) -> None:
         """Stop at the next frame the lab plays."""
+        if self.watching:  # the proved run being shown (T-756a): stopped at its next frame
+            self.worker.stop()
+            self.stop_button.setEnabled(False)
+            return
         if not self.busy:
             return
         self.worker.stop()
@@ -766,6 +880,78 @@ class LabView(QWidget):
             self.ending.start(round(self.end_hold_s * 1000))
         else:
             self.end_video()
+
+    # --- watching the proved run (T-756a) ------------------------------------------------------
+
+    def watch_run(self) -> bool:
+        """Show the proved run in the emulator at normal speed from the starting point, on the
+        lab worker. It counts for nothing: nothing is written, judged or kept, and the steps,
+        the verdict, the end card and the rules stay as they are. False if it can't start."""
+        result, adapter = self.result, self.adapter
+        if self.watch_missing() or result is None or adapter is None:
+            return False
+        run, start = result.run, result.start
+        if run is None or start is None:
+            return False
+        frames = len(run.inputs)
+        at = self._shown_at
+        at[0] = 0
+        job = LabJob()
+        job.frame.connect(self._on_shown_frame)
+        job.finished.connect(self._on_shown)
+        job.stopped.connect(self._on_shown_stopped)
+        job.failed.connect(self._on_shown_failed)
+
+        def work(watch: Watch, _say: Say) -> Shown:
+            return show_run(adapter, run, start, watch, at)
+
+        self.watching = True
+        self.running = job
+        self.status_label.setText(SHOWING_TEXT.format(0, f"{frames:,}"))
+        if not self.worker.start(job, adapter, work, fast=False):
+            self.watching = False
+            self.running = None
+            self._update_start()
+            return False
+        self.stop_button.setEnabled(True)
+        self._update_start()
+        return True
+
+    def _shown_frames(self) -> int:
+        result = self.result
+        return len(result.run.inputs) if result is not None and result.run is not None else 0
+
+    @Slot(int, int, object)
+    def _on_shown_frame(self, watched: int, _frame: int, image: object) -> None:
+        if not self.watching:
+            return
+        self.status_label.setText(SHOWING_TEXT.format(f"{watched:,}", f"{self._shown_frames():,}"))
+        show_vision(self.screen_label, image, None)
+
+    @Slot(object)
+    def _on_shown(self, shown: object) -> None:
+        if isinstance(shown, Shown) and shown.refused:
+            self._shown_done(WATCH_CHEAT_ON)
+            return
+        frames = shown.frames if isinstance(shown, Shown) else self._shown_frames()
+        minutes, seconds = play_time(frames)
+        self._shown_done(SHOWN_TEXT.format(f"{frames:,}", minutes, seconds))
+
+    @Slot()
+    def _on_shown_stopped(self) -> None:
+        shown = f"{self._shown_at[0]:,}"
+        self._shown_done(SHOWN_STOPPED_TEXT.format(shown, f"{self._shown_frames():,}"))
+
+    @Slot(str)
+    def _on_shown_failed(self, error: str) -> None:
+        self._shown_done(WATCH_FAILED.format(error))
+
+    def _shown_done(self, status: str) -> None:
+        self.watching = False
+        self.running = None
+        self.status_label.setText(status)
+        self.stop_button.setEnabled(False)
+        self._update_start()
 
     def step_texts(self) -> tuple[str, ...]:
         return tuple(item.text() for i in range(self.steps.count()) if (item := self.steps.item(i)))

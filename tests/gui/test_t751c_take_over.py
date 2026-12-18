@@ -278,9 +278,9 @@ def test_ac4_take_over_is_asked_before_the_speed_and_the_lab(qapp: QApplication)
     started: list[list[str]] = []
     original = view.worker.start
 
-    def start(job: LabJob, adapter: EmulatorAdapter, work: Work) -> bool:
+    def start(job: LabJob, adapter: EmulatorAdapter, work: Work, *, fast: bool = True) -> bool:
         started.append(list(game.asked))  # what was asked when the worker started
-        return original(job, adapter, work)
+        return original(job, adapter, work, fast=fast)
 
     view.worker.start = start  # type: ignore[method-assign]
     assert view.start()

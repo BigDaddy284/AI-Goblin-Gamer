@@ -290,18 +290,20 @@ def _takes_now(work: Work) -> bool:
     return inspect.Parameter.VAR_POSITIONAL in kinds or sum(k in positional for k in kinds) >= 3
 
 
-def _fast(adapter: EmulatorAdapter) -> bool:
-    """Ask the emulator for its top speed, where it controls speed. True once it is set; a
-    refusal is logged and the job goes on at the emulator's own pace."""
+def _fast(adapter: EmulatorAdapter, percent: int = MAX_SPEED_PERCENT) -> bool:
+    """Ask the emulator for ``percent`` speed (its top speed unless told otherwise; T-756a's
+    job, which shows the proved run, asks for ``NORMAL_SPEED_PERCENT``), where it controls
+    speed. True once it is set; a refusal is logged and the job goes on at the emulator's own
+    pace."""
     if not adapter.capabilities.supports(Capability.SPEED):
         return False
     try:
-        adapter.set_speed(MAX_SPEED_PERCENT)
+        adapter.set_speed(percent)
     except GoblinError as error:
         LOG.warning(
             "The emulator's speed could not be set to %d%%; the lab works at the emulator's "
             "own pace: %s",
-            MAX_SPEED_PERCENT,
+            percent,
             error,
         )
         return False
@@ -394,21 +396,29 @@ class LabWorker(QObject):
     def busy(self) -> bool:
         return self.job is not None
 
-    def start(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> bool:
-        """Run ``work`` on the worker thread, telling ``job``. False if a job is running."""
+    def start(
+        self, job: LabJob, adapter: EmulatorAdapter, work: Work, *, fast: bool = True
+    ) -> bool:
+        """Run ``work`` on the worker thread, telling ``job``. False if a job is running.
+
+        ``fast``: the emulator is asked for its top speed while the job runs (the lab's work);
+        False asks for ``NORMAL_SPEED_PERCENT`` there instead (T-756a: the proved run shown as
+        it would be played). Either way it is put back to normal speed at the end."""
         if not isinstance(job, LabJob):
             raise InvalidValueError(f"expected a LabJob, got {job!r}")
         if not isinstance(adapter, EmulatorAdapter):
             raise InvalidValueError(f"expected an EmulatorAdapter, got {adapter!r}")
         if not callable(work):
             raise InvalidValueError("work must be a function that takes watch and say")
+        if not isinstance(fast, bool):
+            raise InvalidValueError(f"fast must be True or False, got {fast!r}")
         if self.busy:
             return False
         self.job = job
         self._stop.clear()
         self.busy_changed.emit(True)
         self._thread = threading.Thread(
-            target=self._work, args=(job, adapter, work), name="goblin-lab", daemon=True
+            target=self._work, args=(job, adapter, work, fast), name="goblin-lab", daemon=True
         )
         self._thread.start()
         return True
@@ -428,7 +438,7 @@ class LabWorker(QObject):
 
     # --- the worker thread --------------------------------------------------------------------
 
-    def _work(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> None:
+    def _work(self, job: LabJob, adapter: EmulatorAdapter, work: Work, quick: bool) -> None:
         watch = Watch(job, adapter, self._stop, self.update_ms, self.clock)
 
         def say(text: str) -> None:
@@ -449,7 +459,8 @@ class LabWorker(QObject):
         usual = adapter.patience
         try:
             adapter.patience = PATIENCE_S  # an emulator held up for a while is waited for
-            fast = _fast(adapter)  # not held to the game's real-time pace while it works
+            # not held to the game's real-time pace while it works; or held to it (T-756a)
+            fast = _fast(adapter, MAX_SPEED_PERCENT if quick else NORMAL_SPEED_PERCENT)
             try:
                 if _takes_now(work):
                     result = cast(Callable[[Watch, Say, Say], object], work)(watch, say, now)

@@ -18,7 +18,9 @@ class Clock:
 class ByHand(LabWorker):
     """Takes the job and starts nothing: the test sends what the job would."""
 
-    def start(self, job: LabJob, adapter: EmulatorAdapter, work: Work) -> bool:
+    def start(
+        self, job: LabJob, adapter: EmulatorAdapter, work: Work, *, fast: bool = True
+    ) -> bool:
         if self.busy:
             return False
         self.job = job

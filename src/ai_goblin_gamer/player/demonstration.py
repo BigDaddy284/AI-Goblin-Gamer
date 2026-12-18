@@ -982,6 +982,7 @@ def _far_run(state: _Run) -> bool:
         None,
         start=state.start,
         budget=state.settings.far_frames,
+        ground=True,  # T-756b: the far line gains ground
         progress=lambda text: state.now(f"{NOW_CLEAN_LINE}: {text}"),
     )
     if not line.found:

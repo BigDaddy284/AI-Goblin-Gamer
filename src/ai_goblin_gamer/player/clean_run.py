@@ -22,6 +22,20 @@ end keep their states: after a step is kept, while more are held, the oldest is 
 ``start``) and the line never goes back past the oldest held step (when its tries are used up
 they start again, as at the starting point).
 
+With ``ground`` (T-756b, the far run's search) the line gains ground: a tried step is measured
+by its picture (the screen's grey shrunk to blocks of ``GROUND_BLOCK`` pixels), taken when the
+step's state is loaded and after every ``GROUND_EVERY`` moves; the shifts (``shift``) across and
+down between each picture and the one before are added up: the step's movement. The line's way
+is the sum of its kept steps' movements (a step taken back takes its movement with it). A
+standing step's gain is, while the way is under ``GROUND_SETTLED`` blocks (across plus down),
+how far it moved either way; after, how far it moved across (or down, when the way has gone
+more down than across) in the way's direction, negative against it. Of the steps that stand
+the one of greatest gain is kept, then the fewest seen, then the first. Each move is counted
+tried in every tried step it is in, and gained in every one whose gain is over 0; where a tried
+step draws a move afresh it draws by ``rng.choices`` with weights ((gained + 1) / (tried + 2))
+to the power ``GROUND_POWER`` (the looks past a step draw as without). Without ``ground`` the
+search, its draws and its line are as before.
+
 Every draw comes from one ``random.Random(seed)``, in that order. The line is only a list of
 inputs: the counted run plays them from the starting point with no state loaded, and the
 referee judges that run (DESIGN.md §3.5, CLAUDE.md §6); nothing seen here counts by itself.
@@ -53,6 +67,58 @@ CLEAN_BUDGET = 1_500_000  # the frames played in all, at most
 CLEAN_HELD = 600  # with no level value, the steps behind the line's end whose states are held
 CLEAN_TOLD = 50  # ``progress`` is told how far the search is every this many kept steps
 SIGHT_ROWS, SIGHT_COLUMNS, SIGHT_LEVELS = 8, 11, 32  # the sight of a screen
+# T-756b: the ground a step gains, measured by how far the picture moves
+GROUND_BLOCK = 4  # the picture is shrunk to blocks of this many pixels a side
+GROUND_EVERY = 6  # the picture is looked at after every this many moves of a tried step
+GROUND_REACH = 30  # the furthest the picture is taken to have moved between two looks, in blocks
+GROUND_EDGE = 8  # a shift leaves at least this many blocks of the two pictures to compare
+GROUND_CLEAR = 0.6  # a shift counts when its difference is under this share of no shift's
+GROUND_SETTLED = 8  # the line's way is settled once it has moved this many blocks
+GROUND_POWER = 2  # how strongly the moves that gained ground are drawn more often
+
+
+def picture(adapter: EmulatorAdapter) -> Any:
+    """The screen's grey (the mean of the three colours), cut to a whole number of blocks from
+    the top left, each block's mean."""
+    screen = adapter.screen()
+    rows, columns = screen.height // GROUND_BLOCK, screen.width // GROUND_BLOCK
+    grey = (
+        np.frombuffer(screen.pixels, dtype=np.uint8)
+        .reshape(screen.height, screen.width, 3)
+        .mean(axis=2)
+    )
+    return (
+        grey[: rows * GROUND_BLOCK, : columns * GROUND_BLOCK]
+        .reshape(rows, GROUND_BLOCK, columns, GROUND_BLOCK)
+        .mean(axis=(1, 3))
+    )
+
+
+def shift(before: Any, after: Any, axis: int) -> int:
+    """How many blocks the picture moved along ``axis`` (1 across, 0 down) from ``before`` to
+    ``after``: the shift d from -GROUND_REACH to GROUND_REACH (in that order; only those with
+    abs(d) < n - GROUND_EDGE, n the blocks along the axis) whose mean difference between
+    ``before`` moved by d and ``after`` (over the part both have) is least (the first such);
+    0 unless that difference is under GROUND_CLEAR times the difference with no shift."""
+    n = before.shape[axis]
+    best_d, best_c, zero = 0, None, None
+    for d in range(-GROUND_REACH, GROUND_REACH + 1):
+        if abs(d) >= n - GROUND_EDGE:
+            continue
+        if axis == 1:
+            x, y = (
+                (before[:, d:], after[:, : n - d])
+                if d >= 0
+                else (before[:, : n + d], after[:, -d:])
+            )
+        else:
+            x, y = (before[d:], after[: n - d]) if d >= 0 else (before[: n + d], after[-d:])
+        c = float(np.abs(x - y).mean())
+        if d == 0:
+            zero = c
+        if best_c is None or c < best_c:
+            best_d, best_c = d, c
+    return best_d if zero is not None and best_c is not None and best_c < GROUND_CLEAR * zero else 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +198,8 @@ class _Best:
     step: list[tuple[Button, ...]]
     risen: bool
     level: int
+    gain: int = 0  # T-756b: the ground the step gained
+    moved: tuple[int, int] = (0, 0)  # T-756b: how the picture moved over the step
 
 
 def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search, step for step
@@ -144,6 +212,7 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
     budget: int = CLEAN_BUDGET,
     seed: int = 0,
     held_most: int = CLEAN_HELD,
+    ground: bool = False,  # T-756b
     progress: Callable[[str], object] | None = None,
 ) -> CleanLine:
     """Look ahead with save states for a line of play from ``start`` to the level value's rise
@@ -154,10 +223,11 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
     address, size, order) read as the referee reads them, ``level`` or None; ``start``: a save
     state with nothing written on the way to it; ``budget``: a whole number of at least 1;
     ``seed``: a whole number; ``held_most``: a whole number of at least 1, used only with
-    ``level`` None; ``progress``: a function or None, told "a line of F frames so far, P frames
-    tried" every ``CLEAN_TOLD`` kept steps. All checked before anything is played; a cheat on
-    (a frame hook in place) is refused. It writes nothing. At the end, on an error too: every
-    state it made let go, ``start`` loaded, no button held; an error is raised.
+    ``level`` None; ``ground``: True or False (T-756b); ``progress``: a function or None, told
+    "a line of F frames so far, P frames tried" every ``CLEAN_TOLD`` kept steps. All checked
+    before anything is played; a cheat on (a frame hook in place) is refused. It writes
+    nothing. At the end, on an error too: every state it made let go, ``start`` loaded, no
+    button held; an error is raised.
     """
     chosen = _moves(adapter, moves)
     caps = adapter.capabilities
@@ -174,6 +244,8 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
     _whole(budget, "budget", 1)
     _whole(seed, "seed", None)
     _whole(held_most, "held_most", 1)
+    if not isinstance(ground, bool):
+        raise InvalidValueError(f"ground must be True or False, got {ground!r}")
     if progress is not None and not callable(progress):
         raise InvalidValueError(f"progress must be a function or None, got {progress!r}")
     if not isinstance(start, StateHandle):
@@ -198,6 +270,20 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
         sights: dict[bytes, int] = {}
         move = chosen[0]
         played = backs = furthest = kept = 0
+        # T-756b
+        way = [(0, 0)]  # how far the picture has moved along the line, after each kept step
+        tried_moves = [0] * len(chosen)
+        gained_moves = [0] * len(chosen)
+
+        def draw() -> tuple[Button, ...]:
+            if not ground:
+                return rng.choice(chosen)
+            weights = [
+                ((gained_moves[i] + 1) / (tried_moves[i] + 2)) ** GROUND_POWER
+                for i in range(len(chosen))
+            ]
+            return rng.choices(chosen, weights)[0]
+
         done = False
         while not done and played < budget:
             k = len(states) - 1
@@ -211,6 +297,7 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
                 values.pop()
                 tries.pop()
                 line.pop()
+                way.pop()  # T-756b
                 backs += 1
                 continue
             best: _Best | None = None
@@ -220,16 +307,39 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
                 adapter.load_state(states[k])
                 tries[k] += 1
                 step: list[tuple[Button, ...]] = []
-                for _ in range(CLEAN_STEP // CLEAN_MOVE):
+                before = picture(adapter) if ground else None  # T-756b
+                across = down = 0
+                for j in range(CLEAN_STEP // CLEAN_MOVE):
                     if rng.random() >= CLEAN_KEEP:
-                        move = rng.choice(chosen)
+                        move = draw()  # T-756b
                     adapter.set_buttons(move)
                     adapter.advance_frames(CLEAN_MOVE)
                     step.append(move)
+                    if ground and j % GROUND_EVERY == GROUND_EVERY - 1:  # T-756b
+                        after = picture(adapter)
+                        across += shift(before, after, 1)
+                        down += shift(before, after, 0)
+                        before = after
                 played += CLEAN_STEP
                 now = _value(adapter, value_at)
+                used = {chosen.index(m) for m in step}  # T-756b
+                for i in used:
+                    tried_moves[i] += 1
                 if now < values[k]:
                     continue  # the setback value fell across the step
+                # T-756b: the ground the step gained
+                far_across, far_down = way[k]
+                if abs(far_across) + abs(far_down) < GROUND_SETTLED:
+                    gain = abs(across) + abs(down)
+                elif abs(far_across) >= abs(far_down):
+                    gain = across if far_across > 0 else -across
+                else:
+                    gain = down if far_down > 0 else -down
+                if not ground:
+                    gain = 0
+                if gain > 0:
+                    for i in used:
+                        gained_moves[i] += 1
                 risen_to = _value(adapter, level_at) if level_at is not None else 0
                 risen = level_at is not None and risen_to > level0
                 adapter.set_buttons(())
@@ -253,11 +363,13 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
                 adapter.load_state(here)
                 seen_sight = None if risen else sight(adapter)
                 seen = -1 if seen_sight is None else sights.get(seen_sight, 0)
-                if best is None or seen < best.seen:
+                if best is None or (-gain, seen) < (-best.gain, best.seen):  # T-756b
                     if best is not None:
                         held.remove(best.state)
                         adapter.release_state(best.state)
-                    best = _Best(seen, here, now, seen_sight, step, risen, risen_to)
+                    best = _Best(
+                        seen, here, now, seen_sight, step, risen, risen_to, gain, (across, down)
+                    )
                 else:
                     held.remove(here)
                     adapter.release_state(here)
@@ -271,6 +383,7 @@ def find_clean_line(  # noqa: PLR0912, PLR0913, PLR0915 - the reference's search
             values.append(best.value)
             tries.append(0)
             line.append(best.step)
+            way.append((way[k][0] + best.moved[0], way[k][1] + best.moved[1]))  # T-756b
             done = best.risen
             if done:
                 level_after = best.level

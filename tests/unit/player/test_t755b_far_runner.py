@@ -511,7 +511,9 @@ def test_step6_found_played_and_proved(monkeypatch: pytest.MonkeyPatch) -> None:
     assert args[3] is None  # no level value
     assert kwargs["start"] == start
     assert kwargs["budget"] == SMALL
-    assert set(kwargs) == {"start", "budget", "progress"}  # the default seed
+    # T-756b: was assert set(kwargs) == {"start", "budget", "progress"}  # the default seed
+    assert set(kwargs) == {"start", "budget", "ground", "progress"}  # the default seed
+    assert kwargs["ground"] is True  # T-756b: the far line gains ground
     kwargs["progress"]("a line of 4,800 frames so far, 9,000 frames tried")
     assert told.now[-1] == (f"{NOW_CLEAN_LINE}: a line of 4,800 frames so far, 9,000 frames tried")
     again = STEP5.Course(rise=STEP5.RISE)
@@ -524,6 +526,7 @@ def test_step6_found_played_and_proved(monkeypatch: pytest.MonkeyPatch) -> None:
         None,
         start=again.save_state(),
         budget=SMALL,
+        ground=True,  # T-756b: as the runner asks (was without ground)
     )
     assert line.found
     run = state.run

@@ -1,0 +1,217 @@
+"""One copy of the game being practised on (T-763): a move in; a small grey picture, a reward
+and whether the attempt is over out.
+
+The reward comes from the game's value map (``understanding.value_maps``) by rules that are
+the same for every game: ground gained, score, a level further, a life lost. Nothing is ever
+written to the game: an attempt starts by loading the user's starting point, and the only
+other things asked of the emulator are the play step and a read of its main memory.
+
+An attempt ends when a life is lost, when the map's own end rule comes true, after
+``idle_steps`` steps in a row with nothing gained, or after ``max_steps``. The next attempt
+then begins at once, so the picture given back with an ending is the new attempt's first.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import numpy.typing as npt
+
+from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
+from ai_goblin_gamer.adapters.base import PLAY_STEP_MOST
+from ai_goblin_gamer.core import Button, InvalidValueError
+from ai_goblin_gamer.understanding.value_maps import DoneRule, ValueMap
+
+__all__ = ["SIDE", "STACK", "Attempt", "Picture", "PracticeEnv", "moves_for", "shrink"]
+
+Picture = npt.NDArray[np.uint8]
+
+SIDE = 84  # the picture the learner sees is SIDE x SIDE, grey
+STACK = 4  # and it sees the last STACK of them, so that movement shows
+FURTHEST_STEP = 64  # ground gained in one step beyond this is the game's doing: a new screen
+LEVEL_REWARD = 5.0
+LIFE_REWARD = -3.0
+MAIN_MEMORY = "RAM"
+_DIRECTIONS = ("Up", "Down", "Left", "Right")
+_NOT_PLAY = frozenset({"Start", "Select", "Reset", "Power"})
+_RED, _GREEN, _BLUE = 0.299, 0.587, 0.114
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One attempt, start to end: ground gained, score gained, steps, levels, how it ended."""
+
+    progress: float
+    score: float
+    steps: int
+    levels: int
+    lost_life: bool
+
+
+def _word(button: Button) -> str:
+    return button.name.split()[-1]
+
+
+def moves_for(buttons: tuple[Button, ...]) -> tuple[frozenset[Button], ...]:
+    """What the learner may hold for a step: nothing; each direction; each of two action
+    buttons; each direction with each of them; left and right with both. Chosen by the pad's
+    own button names (their last word); buttons that start, pause or reset are never held."""
+    by_word = {_word(b): b for b in buttons}
+    directions = [by_word[word] for word in _DIRECTIONS if word in by_word]
+    others = [b for b in buttons if _word(b) not in _NOT_PLAY and _word(b) not in _DIRECTIONS]
+    named = [by_word[word] for word in ("A", "B") if word in by_word]
+    actions = (named + [b for b in others if b not in named])[:2]
+    moves: list[frozenset[Button]] = [frozenset()]
+    moves += [frozenset({b}) for b in (*directions, *actions)]
+    moves += [frozenset({action, d}) for action in actions for d in directions]
+    if len(actions) == 2:
+        moves += [frozenset({*actions, d}) for d in directions if _word(d) in ("Left", "Right")]
+    return tuple(moves)
+
+
+def _edges(size: int) -> npt.NDArray[np.intp]:
+    return (np.arange(SIDE + 1) * size) // SIDE
+
+
+def shrink(screen: ScreenImage) -> Picture:
+    """The screen as a SIDE x SIDE grey picture: each small square is the mean of the part of
+    the screen it covers (a screen smaller than that is stretched)."""
+    rgb = np.frombuffer(screen.pixels, dtype=np.uint8).reshape(screen.height, screen.width, 3)
+    grey = rgb[:, :, 0] * _RED + rgb[:, :, 1] * _GREEN + rgb[:, :, 2] * _BLUE
+    for axis, size in ((0, screen.height), (1, screen.width)):
+        edges = _edges(size)
+        if size < SIDE:
+            grey = np.take(grey, edges[:-1], axis=axis)
+            continue
+        counts = np.diff(edges).reshape((-1, 1) if axis == 0 else (1, -1))
+        grey = np.add.reduceat(grey, edges[:-1], axis=axis) / counts
+    small: Picture = np.rint(grey).astype(np.uint8)
+    return small
+
+
+def _whole(value: object, name: str, least: int, most: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < least:
+        raise InvalidValueError(f"{name} must be a whole number of at least {least}")
+    if most is not None and value > most:
+        raise InvalidValueError(f"{name} must be at most {most}")
+    return value
+
+
+def _true(rule: DoneRule, value: int) -> bool:
+    if rule.op == "zero":
+        return value == 0
+    if rule.op == "nonzero":
+        return value != 0
+    if rule.op == "positive":
+        return value > 0
+    if rule.op == "negative":
+        return value < 0
+    if rule.op == "equal":
+        return rule.reference is not None and value == rule.reference
+    return False  # a rule this reader doesn't know never ends an attempt
+
+
+class PracticeEnv:
+    def __init__(
+        self,
+        adapter: EmulatorAdapter,
+        value_map: ValueMap,
+        start: Path | StateHandle,
+        *,
+        hold: int = 4,
+        max_steps: int = 6000,
+        idle_steps: int = 450,
+        seed: int = 0,
+    ) -> None:
+        if not isinstance(value_map, ValueMap):
+            raise InvalidValueError("practice needs the game's value map")
+        if not isinstance(start, Path | StateHandle):
+            raise InvalidValueError("the start is a state file's path or a saved state")
+        self._adapter = adapter
+        self._map = value_map
+        self._start = start
+        self._hold = _whole(hold, "hold", 1, PLAY_STEP_MOST)
+        self._max_steps = _whole(max_steps, "max_steps", 1)
+        self._idle_steps = _whole(idle_steps, "idle_steps", 1)
+        self._rng = np.random.default_rng(_whole(seed, "seed", 0))
+        caps = adapter.capabilities
+        self.moves = moves_for(caps.buttons)
+        names = [region.name for region in caps.regions]
+        self._region = caps.region(MAIN_MEMORY if MAIN_MEMORY in names else names[0])
+        self._frames: list[Picture] = []
+        self._values: dict[str, int] = {}
+        self._rules: dict[str, DoneRule] = {}
+        self._steps = self._idle = self._levels = 0
+        self._progress = self._score = 0.0
+
+    def reset(self) -> Picture:
+        """Begin an attempt at the starting point; its first picture, (STACK, SIDE, SIDE)."""
+        if isinstance(self._start, Path):
+            self._adapter.load_state_file(self._start)
+        else:
+            self._adapter.load_state(self._start)
+        # A few idle steps, a different number each time, so that attempts don't all run alike.
+        for _ in range(int(self._rng.integers(1, 9))):
+            screen = self._adapter.play_step(frozenset(), self._hold)
+        self._values = self._read()
+        # An end rule already true at the start says nothing about this attempt.
+        self._rules = {
+            name: rule
+            for name, rule in self._map.done.items()
+            if name in self._values and not _true(rule, self._values[name])
+        }
+        self._steps = self._idle = self._levels = 0
+        self._progress = self._score = 0.0
+        self._frames = [shrink(screen)] * STACK
+        return np.stack(self._frames)
+
+    def step(self, move: int) -> tuple[Picture, float, bool, Attempt | None]:
+        """Hold ``move`` (an index into ``moves``) for the hold: the picture after it, the
+        reward, whether the attempt ended, and the attempt if it did."""
+        if not self._frames:
+            raise InvalidValueError("reset the practice before its first step")
+        if isinstance(move, bool) or not isinstance(move, int | np.integer):
+            raise InvalidValueError("a move is a whole number")
+        if not 0 <= move < len(self.moves):
+            raise InvalidValueError(f"there is no move {move}: 0 to {len(self.moves) - 1}")
+        screen = self._adapter.play_step(self.moves[int(move)], self._hold)
+        before, now = self._values, self._read()
+        self._values = now
+        reward, lost = self._reward(before, now)
+        self._steps += 1
+        self._idle = 0 if reward > 0 else self._idle + 1
+        over = any(_true(rule, now[name]) for name, rule in self._rules.items())
+        if lost or over or self._idle >= self._idle_steps or self._steps >= self._max_steps:
+            attempt = Attempt(self._progress, self._score, self._steps, self._levels, lost)
+            return self.reset(), reward, True, attempt
+        self._frames = [*self._frames[1:], shrink(screen)]
+        return np.stack(self._frames), reward, False, None
+
+    def _read(self) -> dict[str, int]:
+        return self._map.read(self._adapter.read_memory(self._region.name, 0, self._region.size))
+
+    def _reward(self, before: dict[str, int], now: dict[str, int]) -> tuple[float, bool]:
+        a_map = self._map
+        reward = 0.0
+        for name in a_map.progress_names:
+            gained = now[name] - before[name]
+            if a_map.values[name].size == 1:  # a one-byte count that went round
+                gained = (gained + 128) % 256 - 128
+            if abs(gained) <= FURTHEST_STEP:
+                reward += gained / 8
+                self._progress += gained
+        for name in a_map.score_names:
+            gained = now[name] - before[name]
+            if gained > 0:
+                reward += min(1.0, 0.2 * math.log1p(gained))
+                self._score += gained
+        for name in a_map.level_names:
+            if 0 < now[name] - before[name] < 4:
+                reward += LEVEL_REWARD
+                self._levels += 1
+        lives = a_map.lives_name
+        lost = lives is not None and now[lives] < before[lives]
+        return (reward + LIFE_REWARD if lost else reward), lost

@@ -1,0 +1,408 @@
+"""What the learn-then-play window drives (T-767): choose a game, take over, learn, play.
+
+No Qt here, so it is tested without a window. The window asks ``view()`` a few times a second
+and shows what it says; every button calls one method. A method never raises for something
+the user can put right: it says so in the status line instead.
+
+How emulators are started is given from outside: ``open_game(path)`` gives the emulator the
+user watches, connected and running that game file; ``make_copy(path, index)`` gives a hidden
+practice copy; ``close_copies()`` closes every copy's program. The learner (and with it
+PyTorch) is loaded only when Learn or Play is first pressed.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.core import GameId, GoblinError, InvalidValueError
+from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
+from ai_goblin_gamer.understanding.value_maps import ValueMap, file_keys, find
+
+if TYPE_CHECKING:
+    from ai_goblin_gamer.player.farm import Farm
+
+__all__ = ["MODES", "SOURCE_MAP", "Fact", "LearnSession", "RunRow", "SessionView"]
+
+SOURCE_MAP = "From a value map"
+MODES = ("pc", "away")
+NO_GAME = "Choose a game to begin."
+TIDIED = "old runs are deleted automatically"
+NO_MAP = (
+    "This game has no value map, so the lab can't learn it yet. "
+    "Games without one come in a later version."
+)
+NO_ENGINE = "This copy of the app has no learning engine (PyTorch), so it can't learn or play."
+
+
+@dataclass(frozen=True)
+class Fact:
+    title: str
+    detail: str
+    source: str
+
+
+@dataclass(frozen=True)
+class RunRow:
+    run_id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class SessionView:
+    """Everything the window shows, at one moment."""
+
+    game: str
+    status: str
+    busy: bool
+    can_take_over: bool
+    has_start: bool
+    can_learn: bool
+    learning: bool
+    paused: bool
+    can_play: bool
+    playing: bool
+    mode: str
+    copies: int
+    seconds: float
+    frames: int
+    headline: tuple[str, str]
+    curve: tuple[CurvePoint, ...]
+    facts: tuple[Fact, ...]
+    runs: tuple[RunRow, ...]
+    disk: str
+    picture: ScreenImage | None
+
+
+def _size(count: int) -> str:
+    return f"{count / 2**30:.1f} GB" if count >= 2**30 else f"{count / 2**20:.0f} MB"
+
+
+def _facts(a_map: ValueMap) -> tuple[Fact, ...]:
+    titles = {
+        **dict.fromkeys(a_map.score_names, "Score"),
+        **dict.fromkeys(a_map.level_names, "Level"),
+        **dict.fromkeys(a_map.progress_names, "How far it has got"),
+    }
+    if a_map.lives_name:
+        titles[a_map.lives_name] = "Lives"
+    return tuple(
+        Fact(
+            titles.get(name, name),
+            f"{name}, at 0x{spec.address:04X} in the game's memory",
+            SOURCE_MAP,
+        )
+        for name, spec in a_map.values.items()
+    )
+
+
+def _row(run_id: str, run: Run) -> RunRow:
+    text = f"Run {int(run_id)}: got {run.progress:,.0f}"
+    if run.levels:
+        text += ", cleared a level"
+    if run.lost_life:
+        text += ", lost a life"
+    return RunRow(run_id, text)
+
+
+class LearnSession:
+    def __init__(  # noqa: PLR0913
+        self,
+        folder: Path,
+        open_game: Callable[[Path], EmulatorAdapter],
+        make_copy: Callable[[Path, int], EmulatorAdapter],
+        *,
+        close_copies: Callable[[], None] = lambda: None,
+        maps_folder: Path | None = None,
+        cpus: int | None = None,
+        device: str | None = None,
+        farm_settings: Mapping[str, Any] | None = None,
+        play_settings: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._folder = folder
+        self._open_game, self._make_copy, self._close_copies = open_game, make_copy, close_copies
+        self._maps_folder = maps_folder
+        self._cpus = cpus or os.cpu_count() or 4
+        self._device = device
+        self._farm_settings = dict(farm_settings or {})
+        self._play_settings = dict(play_settings or {})
+        self._mode = "pc"
+        self._note = ""
+        self._path: Path | None = None
+        self._adapter: EmulatorAdapter | None = None
+        self._game: GameId | None = None
+        self._map: ValueMap | None = None
+        self._store: LearningStore | None = None
+        self._farm: Farm | None = None
+        self._opening: threading.Thread | None = None
+        self._playing: threading.Thread | None = None
+        self._stop_play = threading.Event()
+        self._doing = ""  # what the shown game is busy with: "Playing live in EmuHawk." ...
+        self._shown: ScreenImage | None = None
+
+    # --- the buttons --------------------------------------------------------------------------
+
+    def choose_game(self, path: Path) -> None:
+        """Open ``path`` in the emulator the user watches (on a thread of its own)."""
+        if self._busy():
+            return
+        self.close()
+        self._note = ""
+        self._opening = threading.Thread(target=self._open, args=(path,), daemon=True)
+        self._opening.start()
+
+    def _open(self, path: Path) -> None:
+        try:
+            adapter = self._open_game(path)
+            game = adapter.game_id()
+            self._store = LearningStore(self._folder, game)
+            self._map = find(file_keys(path), game.system, self._maps_folder)
+            self._path, self._adapter, self._game = path, adapter, game
+        except GoblinError as exc:
+            self._note = f"The game could not be opened: {exc}"
+
+    def take_over(self) -> None:
+        adapter, store = self._adapter, self._store
+        if adapter is None or store is None or self._is_playing() or self._learning():
+            return
+        try:
+            adapter.take_over()
+            adapter.save_state_file(store.start_path)
+            self._note = ""
+        except GoblinError as exc:
+            self._note = f"The starting point could not be saved: {exc}"
+
+    def learn(self) -> None:
+        if not self._can_learn() or self._learning():
+            return
+        try:
+            if self._farm is None:
+                self._farm = self._new_farm()
+            self._farm.start()
+            self._note = ""
+        except ImportError:
+            self._note = NO_ENGINE
+        except GoblinError as exc:
+            self._note = f"Learning could not start: {exc}"
+
+    def _new_farm(self) -> Farm:
+        from ai_goblin_gamer.player.farm import MODES as REST  # noqa: PLC0415
+        from ai_goblin_gamer.player.farm import Farm, copies_for  # noqa: PLC0415
+
+        assert self._store is not None
+        assert self._map is not None
+        assert self._path is not None
+        path = self._path
+        return Farm(
+            lambda index: self._make_copy(path, index),
+            copies_for(self._mode, self._cpus),
+            self._store,
+            self._map,
+            device=self._best_device(),
+            rest=REST[self._mode],
+            **self._farm_settings,
+        )
+
+    def _best_device(self) -> str:
+        if self._device is None:
+            from ai_goblin_gamer.player.policy import best_device  # noqa: PLC0415
+
+            self._device = best_device()
+        return self._device
+
+    def pause(self) -> None:
+        if self._farm is not None and self._learning():
+            self._farm.pause()
+
+    def resume(self) -> None:
+        if self._farm is not None:
+            self._farm.resume()
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in MODES:
+            raise InvalidValueError(f"the way of working is one of {MODES}")
+        self._mode = mode
+        if self._farm is not None:
+            from ai_goblin_gamer.player.farm import MODES as REST  # noqa: PLC0415
+            from ai_goblin_gamer.player.farm import copies_for  # noqa: PLC0415
+
+            self._farm.set_copies(copies_for(mode, self._cpus))
+            self._farm.set_rest(REST[mode])
+
+    def play(self) -> None:
+        if not self._can_play():
+            return
+        self._show("Playing live in EmuHawk.", self._play)
+
+    def _play(self) -> None:
+        from ai_goblin_gamer.player.live_play import LivePlayer  # noqa: PLC0415
+
+        assert self._adapter is not None
+        assert self._store is not None
+        assert self._map is not None
+        settings = {"device": self._best_device(), **self._play_settings}
+        LivePlayer(self._adapter, self._store, self._map, **settings).play(self._stop_play.is_set)
+
+    def stop_play(self) -> None:
+        self._stop_play.set()
+
+    def watch(self, run_id: str) -> None:
+        store = self._store
+        if store is None or self._adapter is None or self._is_playing():
+            return
+        run = dict(store.runs()).get(run_id)
+        if run is None:
+            self._note = f"There is no run {run_id} any more."
+            return
+
+        def again() -> None:
+            from ai_goblin_gamer.player.live_play import replay  # noqa: PLC0415
+
+            assert self._adapter is not None
+            pace = self._play_settings.get("pace")
+            replay(self._adapter, store, run, self._stop_play.is_set, pace=pace)
+
+        self._show(f"Watching run {int(run_id)} again in EmuHawk.", again)
+
+    def keep(self, run_id: str, to: Path) -> Path | None:
+        """Copy a run into the user's folder ``to``; where it went, or None with the reason
+        in the status line."""
+        if self._store is None:
+            return None
+        try:
+            kept = self._store.keep_run(run_id, to)
+        except GoblinError as exc:
+            self._note = f"The run could not be kept: {exc}"
+            return None
+        self._note = f"Kept as {kept.name} in {to}."
+        return kept
+
+    def close(self) -> None:
+        """Stop playing and learning, close the copies and let go of the shown game."""
+        self._stop_play.set()
+        if self._playing is not None:
+            self._playing.join()
+        if self._farm is not None:
+            self._farm.stop()
+            self._farm = None
+            self._close_copies()
+        if self._adapter is not None:
+            with contextlib.suppress(GoblinError):
+                self._adapter.disconnect()
+        self._adapter = self._game = self._map = self._store = self._path = None
+
+    # --- the shown game's own thread ----------------------------------------------------------
+
+    def _show(self, doing: str, work: Callable[[], object]) -> None:
+        def run() -> None:
+            try:
+                work()
+            except ImportError:
+                self._note = NO_ENGINE
+            except GoblinError as exc:
+                self._note = f"Play stopped: {exc}"
+            finally:
+                self._doing = ""
+
+        self._stop_play.clear()
+        self._note = ""
+        self._doing = doing
+        self._playing = threading.Thread(target=run, daemon=True)
+        self._playing.start()
+
+    # --- what the window shows ----------------------------------------------------------------
+
+    def _busy(self) -> bool:
+        return self._opening is not None and self._opening.is_alive()
+
+    def _is_playing(self) -> bool:
+        return self._playing is not None and self._playing.is_alive()
+
+    def _learning(self) -> bool:
+        return self._farm is not None and self._farm.status().state in ("learning", "paused")
+
+    def _has_start(self) -> bool:
+        return self._store is not None and self._store.start_path.is_file()
+
+    def _can_learn(self) -> bool:
+        return self._adapter is not None and self._map is not None and self._has_start()
+
+    def _can_play(self) -> bool:
+        store = self._store
+        learnt = store is not None and store.checkpoint_path.is_file()
+        return self._can_learn() and learnt and not self._is_playing()
+
+    def _status(self) -> str:  # noqa: PLR0911
+        if self._busy():
+            return "Starting EmuHawk with the game…"
+        if self._note:
+            return self._note
+        if self._adapter is None:
+            return NO_GAME
+        if self._map is None:
+            return NO_MAP
+        if not self._has_start():
+            return "Bring the game to where play begins in EmuHawk, then press Take over from here."
+        if self._doing:
+            return self._doing
+        if self._farm is not None and self._learning():
+            status = self._farm.status()
+            if status.state == "paused":
+                return "Paused. Press Learn to carry on."
+            line = f"{status.copies} hidden copies of the game are practising."
+            return f"{line} {status.message}".strip()
+        if self._farm is not None and self._farm.status().state == "failed":
+            return self._farm.status().message
+        if self._can_play():
+            return "Ready. Press Learn to learn more, or Play to watch what it has learnt."
+        return "Starting point saved. Press Learn."
+
+    def _headline(self, point: CurvePoint | None) -> tuple[str, str]:
+        if point is None or self._map is None:
+            return ("", "Nothing yet")
+        if self._map.level_names:
+            return ("Clears level one in", f"{round(point.cleared * 10)} of 10 tries")
+        unit = "far" if self._map.progress_names else "points"
+        return ("Gets on average", f"{point.progress:,.0f} {unit}")
+
+    def view(self) -> SessionView:
+        store, farm, game = self._store, self._farm, self._game
+        ready = store is not None and not self._busy()
+        curve = tuple(store.curve()) if store is not None and ready else ()
+        last = curve[-1] if curve else None
+        status = farm.status() if farm is not None else None
+        learning = self._learning()
+        picture = farm.picture() if farm is not None and learning else None
+        size = store.size_bytes() if store is not None and ready else 0
+        runs = tuple(_row(*kept) for kept in store.runs()) if store is not None and ready else ()
+        return SessionView(
+            game=f"{game.system} game {game.digest[:8]}" if game is not None and ready else "",
+            status=self._status(),
+            busy=self._busy(),
+            can_take_over=ready
+            and self._adapter is not None
+            and not learning
+            and not self._is_playing(),
+            has_start=ready and self._has_start(),
+            can_learn=ready and self._can_learn(),
+            learning=learning,
+            paused=status is not None and status.state == "paused",
+            can_play=ready and self._can_play(),
+            playing=self._is_playing(),
+            mode=self._mode,
+            copies=status.copies if status is not None else 0,
+            seconds=max(status.seconds if status else 0.0, last.seconds if last else 0.0),
+            frames=max(status.frames if status else 0, last.frames if last else 0),
+            headline=self._headline(last),
+            curve=curve,
+            facts=_facts(self._map) if self._map is not None and ready else (),
+            runs=runs,
+            disk=f"Disk used: {_size(size)} of {DISK_CAP // 2**30} GB · {TIDIED}",
+            picture=picture,
+        )

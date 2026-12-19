@@ -11,7 +11,10 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.storage import default_folder
-from ai_goblin_gamer.ui.emuhawk import EXE_NAME, Launcher
+from ai_goblin_gamer.ui.emuhawk import EXE_NAME, Launcher, remember_game, remembered_game
+from ai_goblin_gamer.ui.emuhawk_games import EmuHawkGames
+from ai_goblin_gamer.ui.learn_session import LearnSession
+from ai_goblin_gamer.ui.learn_window import LearnWindow
 from ai_goblin_gamer.ui.main_window import MainWindow
 from ai_goblin_gamer.ui.sections import LAYOUT_FILE
 
@@ -24,11 +27,57 @@ def ask_for_emuhawk() -> Path | None:
     return Path(name) if name else None
 
 
+def ask_for_game(folder: Path) -> Path | None:
+    """A file dialog for the game file, opening where the last game was; None if cancelled.
+    Only the file's location is handled here."""
+    last = remembered_game(folder)
+    where = str(last.parent) if last is not None else ""
+    name, _filter = QFileDialog.getOpenFileName(None, "Choose a game", where, "Game files (*)")
+    if not name:
+        return None
+    remember_game(folder, Path(name))
+    return Path(name)
+
+
+def ask_for_folder() -> Path | None:
+    """A folder dialog for where to keep a run; None if cancelled."""
+    name = QFileDialog.getExistingDirectory(None, "Keep the run in which folder?")
+    return Path(name) if name else None
+
+
 def run_window(
     adapter_factory: Callable[[], EmulatorAdapter] | None = None,
     close_after_ms: int | None = None,
 ) -> int:
-    """Open the main window and run until it closes. ``close_after_ms`` is for tests."""
+    """Open the learn-then-play window (T-767) and run until it closes. The window starts
+    every EmuHawk itself, each on a port of its own, so ``adapter_factory`` is no longer
+    used; ``close_after_ms`` is for tests."""
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    folder = default_folder().parent
+    launcher = Launcher(folder, ask_for_emuhawk)
+    games = EmuHawkGames(launcher)
+    session = LearnSession(
+        folder, games.open_game, games.make_copy, close_copies=games.close_copies
+    )
+    window = LearnWindow(
+        session,
+        choose_file=lambda: ask_for_game(folder),
+        choose_folder=ask_for_folder,
+        before_open=lambda: launcher.exe() is not None,
+    )
+    window.show()
+    if close_after_ms is not None:
+        QTimer.singleShot(close_after_ms, window.close)
+    code = int(app.exec())
+    games.close_all()
+    return code
+
+
+def run_old_window(
+    adapter_factory: Callable[[], EmulatorAdapter] | None = None,
+    close_after_ms: int | None = None,
+) -> int:
+    """Open the seven-step lab's window (no longer opened by the app; kept for its tests)."""
     app = QApplication.instance() or QApplication(sys.argv[:1])
     # With an emulator to wait for, the window listens at once and can start EmuHawk itself.
     folder = default_folder()

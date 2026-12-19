@@ -550,6 +550,12 @@ def test_remember_and_recall_say_whether_they_did(tmp_path: Path, qapp: QApplica
     window.close()
 
 
+OLD_WINDOW = (
+    "import sys; from ai_goblin_gamer.ui.app import run_old_window; "
+    "sys.exit(run_old_window(None, 300))"
+)
+
+
 def test_the_app_keeps_its_layout_in_its_own_folder(tmp_path: Path) -> None:
     """A new process, twice: the first writes the file, the second reads it and writes again."""
     env = dict(
@@ -561,7 +567,9 @@ def test_the_app_keeps_its_layout_in_its_own_folder(tmp_path: Path) -> None:
     file = tmp_path / "AIGoblinGamer" / LAYOUT_FILE
     for _ in range(2):
         result = subprocess.run(
-            [sys.executable, "-m", "ai_goblin_gamer", "--window", "--close-after-ms", "300"],
+            # was: "-m ai_goblin_gamer --window --close-after-ms 300"; from T-767 the app opens
+            # the learn-then-play window, so the seven-step lab's window is started by name.
+            [sys.executable, "-c", OLD_WINDOW],
             capture_output=True,
             text=True,
             timeout=60,

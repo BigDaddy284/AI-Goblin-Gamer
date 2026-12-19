@@ -1,0 +1,341 @@
+"""T-767: the learn-then-play window: the approved mock-up's words, and every button wired
+to the session behind it (a stand-in here)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QPushButton
+
+from ai_goblin_gamer.adapters import ScreenImage
+from ai_goblin_gamer.storage.learning import CurvePoint
+from ai_goblin_gamer.ui.learn_session import Fact, RunRow, SessionView
+from ai_goblin_gamer.ui.learn_window import LearnWindow, frames_text, time_text
+
+EMPTY = SessionView(
+    game="",
+    status="Choose a game to begin.",
+    busy=False,
+    can_take_over=False,
+    has_start=False,
+    can_learn=False,
+    learning=False,
+    paused=False,
+    can_play=False,
+    playing=False,
+    mode="pc",
+    copies=0,
+    seconds=0.0,
+    frames=0,
+    headline=("", "Nothing yet"),
+    curve=(),
+    facts=(),
+    runs=(),
+    disk="Disk used: 0 MB of 5 GB · old runs are deleted automatically",
+    picture=None,
+)
+OPEN = replace(EMPTY, game="TEST game 763a0001", can_take_over=True, status="Take over.")
+READY = replace(OPEN, has_start=True, can_learn=True, can_play=True)
+LEARNING = replace(
+    READY,
+    learning=True,
+    copies=2,
+    seconds=51600.0,
+    frames=31_000_000,
+    headline=("Clears level one in", "7 of 10 tries"),
+    curve=(CurvePoint(1000, 60.0, 5.0, 0.0), CurvePoint(2000, 120.0, 9.0, 0.7)),
+    facts=(Fact("Lives", "lives, at 0x0020 in the game's memory", "From a value map"),),
+    runs=(RunRow("000007", "Run 7: got 120, lost a life"), RunRow("000006", "Run 6: got 80")),
+    picture=ScreenImage(2, 1, bytes([255, 0, 0, 0, 255, 0])),
+    status="2 hidden copies of the game are practising.",
+)
+
+
+class Session:
+    def __init__(self) -> None:
+        self.now = EMPTY
+        self.calls: list[tuple[object, ...]] = []
+
+    def view(self) -> SessionView:
+        return self.now
+
+    def __getattr__(self, name: str) -> object:
+        def call(*args: object) -> None:
+            self.calls.append((name, *args))
+
+        return call
+
+
+@pytest.fixture
+def session() -> Session:
+    return Session()
+
+
+@pytest.fixture
+def window(qapp: QApplication, session: Session, tmp_path: Path) -> LearnWindow:
+    made = LearnWindow(
+        session,  # type: ignore[arg-type]
+        choose_file=lambda: tmp_path / "game.nes",
+        choose_folder=lambda: tmp_path / "mine",
+    )
+    made.show()
+    return made
+
+
+def show(window: LearnWindow, session: Session, view: SessionView) -> None:
+    session.now = view
+    window.refresh()
+
+
+def button(window: LearnWindow, name: str) -> QAbstractButton:
+    found = window.findChild(QAbstractButton, name)
+    assert found is not None, name
+    return found
+
+
+def label(window: LearnWindow, name: str) -> QLabel:
+    found = window.findChild(QLabel, name)
+    assert found is not None, name
+    return found
+
+
+def words(window: LearnWindow) -> set[str]:
+    labels = {label.text() for label in window.findChildren(QLabel)}
+    return labels | {b.text() for b in window.findChildren(QAbstractButton)}
+
+
+def test_the_window_carries_the_mock_ups_words(window: LearnWindow, session: Session) -> None:
+    show(window, session, LEARNING)
+    shown = words(window)
+    for text in (
+        "AI Goblin Gamer",
+        "Choose game",
+        "1 · START POINT",
+        "Take over from here",
+        "Saved. The lab starts every try from this moment.",
+        "2 · LEARN",
+        "Learning…",
+        "Pause",
+        "I'm at the PC",
+        "I'm away",
+        "3 · PLAY",
+        "Play what it has learnt",
+        "Plays live in EmuHawk at normal speed. Works any time, even mid-learning.",
+        "SO FAR",
+        "How far it gets",
+        "What it knows",
+        "Last 5 runs",
+        "Showing the practice copy that is furthest along",
+    ):
+        assert text in shown, text
+    assert window.windowTitle() == "AI Goblin Gamer"
+
+
+def test_with_no_game_only_choose_game_can_be_pressed(
+    window: LearnWindow, session: Session
+) -> None:
+    show(window, session, EMPTY)
+    assert button(window, "choose").isEnabled()
+    for name in ("take_over", "learn", "pause", "play"):
+        assert not button(window, name).isEnabled(), name
+    assert label(window, "status").text() == "Choose a game to begin."
+    assert label(window, "game").text() == "No game chosen"
+
+
+def test_choose_game_asks_for_a_file_and_opens_it(
+    window: LearnWindow, session: Session, tmp_path: Path
+) -> None:
+    button(window, "choose").click()
+    assert session.calls == [("choose_game", tmp_path / "game.nes")]
+
+
+def test_a_cancelled_file_dialog_opens_nothing(qapp: QApplication, session: Session) -> None:
+    window = LearnWindow(session, choose_file=lambda: None, choose_folder=lambda: None)  # type: ignore[arg-type]
+    button(window, "choose").click()
+    assert session.calls == []
+
+
+def test_the_game_is_not_opened_if_emuhawk_is_not_found(
+    qapp: QApplication, session: Session, tmp_path: Path
+) -> None:
+    window = LearnWindow(
+        session,  # type: ignore[arg-type]
+        choose_file=lambda: tmp_path / "game.nes",
+        choose_folder=lambda: None,
+        before_open=lambda: False,
+    )
+    button(window, "choose").click()
+    assert session.calls == []
+
+
+def test_while_emuhawk_is_starting_choose_game_waits(window: LearnWindow, session: Session) -> None:
+    show(window, session, replace(EMPTY, busy=True, status="Starting EmuHawk with the game…"))
+    assert not button(window, "choose").isEnabled()
+
+
+def test_take_over_is_pressed_once_the_game_is_open(window: LearnWindow, session: Session) -> None:
+    show(window, session, OPEN)
+    assert label(window, "game").text() == "TEST game 763a0001"
+    assert not label(window, "start_saved").isVisible()
+    button(window, "take_over").click()
+    assert session.calls == [("take_over",)]
+    show(window, session, READY)
+    assert label(window, "start_saved").isVisible()
+
+
+def test_learn_then_pause_then_learn_again(window: LearnWindow, session: Session) -> None:
+    show(window, session, READY)
+    learn, pause = button(window, "learn"), button(window, "pause")
+    assert (learn.text(), learn.isEnabled(), pause.isEnabled()) == ("Learn", True, False)
+    learn.click()
+    assert session.calls == [("learn",)]
+    show(window, session, LEARNING)
+    assert (learn.text(), learn.isEnabled(), pause.isEnabled()) == ("Learning…", False, True)
+    pause.click()
+    assert session.calls[-1] == ("pause",)
+    show(window, session, replace(LEARNING, paused=True))
+    assert (learn.text(), learn.isEnabled(), pause.isEnabled()) == ("Learn", True, False)
+    learn.click()
+    assert session.calls[-1] == ("resume",)
+
+
+def test_the_two_ways_of_working(window: LearnWindow, session: Session) -> None:
+    show(window, session, READY)
+    at_pc, away = button(window, "mode_pc"), button(window, "mode_away")
+    assert (at_pc.isChecked(), away.isChecked()) == (True, False)
+    away.click()
+    assert session.calls == [("set_mode", "away")]
+    show(window, session, replace(READY, mode="away"))
+    assert (at_pc.isChecked(), away.isChecked()) == (False, True)
+    assert "Full speed" in label(window, "mode_note").text()
+    at_pc.click()
+    assert session.calls[-1] == ("set_mode", "pc")
+    show(window, session, READY)
+    assert "Gentle mode" in label(window, "mode_note").text()
+
+
+def test_play_becomes_stop_while_it_plays(window: LearnWindow, session: Session) -> None:
+    show(window, session, replace(OPEN, has_start=True, can_learn=True))
+    play = button(window, "play")
+    assert not play.isEnabled()  # nothing learnt yet
+    show(window, session, READY)
+    assert (play.text(), play.isEnabled()) == ("Play what it has learnt", True)
+    play.click()
+    assert session.calls == [("play",)]
+    show(window, session, replace(READY, playing=True, can_play=False))
+    assert (play.text(), play.isEnabled()) == ("Stop", True)
+    play.click()
+    assert session.calls[-1] == ("stop_play",)
+
+
+def test_so_far_shows_the_time_the_frames_and_how_well_it_does(
+    window: LearnWindow, session: Session
+) -> None:
+    show(window, session, LEARNING)
+    assert label(window, "time").text() == "14 h 20 min"
+    assert label(window, "frames").text() == "31 million frames practised"
+    assert label(window, "headline_lead").text() == "Clears level one in"
+    assert label(window, "headline").text() == "7 of 10 tries"
+    assert label(window, "status").text() == LEARNING.status
+    assert label(window, "disk").text() == LEARNING.disk
+
+
+def test_the_curve_draws_the_points_it_is_given(window: LearnWindow, session: Session) -> None:
+    show(window, session, LEARNING)
+    assert window.curve.points == LEARNING.curve
+    assert not window.curve.grab().isNull()
+    show(window, session, EMPTY)
+    assert window.curve.points == ()
+    assert not window.curve.grab().isNull()
+
+
+def test_the_picture_shows_the_copy_at_work(window: LearnWindow, session: Session) -> None:
+    show(window, session, EMPTY)
+    assert window.picture.pixmap().isNull()
+    show(window, session, LEARNING)
+    assert not window.picture.pixmap().isNull()
+
+
+def test_what_it_knows_lists_each_fact_with_where_it_came_from(
+    window: LearnWindow, session: Session
+) -> None:
+    show(window, session, LEARNING)
+    assert window.pages.currentIndex() == 0
+    button(window, "knows").click()
+    assert window.pages.currentIndex() == 1
+    shown = words(window)
+    assert {"Lives", "lives, at 0x0020 in the game's memory", "From a value map"} <= shown
+    assert "Only the newest 5 are kept. Keep copies one to a folder that is never cleaned." in shown
+    button(window, "back").click()
+    assert window.pages.currentIndex() == 0
+
+
+def test_last_five_runs_can_be_watched_and_kept(
+    window: LearnWindow, session: Session, tmp_path: Path
+) -> None:
+    show(window, session, LEARNING)
+    button(window, "runs").click()
+    assert window.pages.currentIndex() == 1
+    assert {"Run 7: got 120, lost a life", "Run 6: got 80"} <= words(window)
+    button(window, "watch_000007").click()
+    assert session.calls == [("watch", "000007")]
+    button(window, "keep_000006").click()
+    assert session.calls[-1] == ("keep", "000006", tmp_path / "mine")
+    show(window, session, replace(LEARNING, runs=LEARNING.runs[:1]))
+    assert window.findChild(QPushButton, "watch_000006") is None
+
+
+def test_a_run_cannot_be_watched_while_it_plays(window: LearnWindow, session: Session) -> None:
+    show(window, session, replace(LEARNING, playing=True))
+    assert not button(window, "watch_000007").isEnabled()
+    assert button(window, "keep_000007").isEnabled()
+
+
+def test_closing_the_window_closes_the_session(window: LearnWindow, session: Session) -> None:
+    window.close()
+    assert ("close",) in session.calls
+
+
+def test_the_window_refreshes_by_itself(
+    qapp: QApplication, session: Session, tmp_path: Path
+) -> None:
+    from qt_wait import wait_until  # noqa: PLC0415
+
+    window = LearnWindow(session, choose_file=lambda: None, choose_folder=lambda: None, poll_ms=10)  # type: ignore[arg-type]
+    window.show()
+    session.now = OPEN
+    wait_until(qapp, lambda: label(window, "game").text() == OPEN.game)
+    window.close()
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (0, "0 min"),
+        (59, "0 min"),
+        (60, "1 min"),
+        (3599, "59 min"),
+        (3600, "1 h 0 min"),
+        (51600, "14 h 20 min"),
+    ],
+)
+def test_time_in_words(seconds: float, text: str) -> None:
+    assert time_text(seconds) == text
+
+
+@pytest.mark.parametrize(
+    ("frames", "text"),
+    [
+        (0, "0 frames practised"),
+        (999, "999 frames practised"),
+        (1000, "1 thousand frames practised"),
+        (65_536, "66 thousand frames practised"),
+        (1_500_000, "1.5 million frames practised"),
+        (31_000_000, "31 million frames practised"),
+        (31_040_000, "31 million frames practised"),
+    ],
+)
+def test_frames_in_words(frames: int, text: str) -> None:
+    assert frames_text(frames) == text

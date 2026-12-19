@@ -1,0 +1,164 @@
+"""T-767: starting EmuHawk for the window: one the user watches, and hidden practice copies.
+EmuHawk here is the tests' stand-in bridge, "started" by a stand-in for the program starter."""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fake_bridge import FakeBridge
+
+from ai_goblin_gamer.core import AdapterError
+from ai_goblin_gamer.ui.emuhawk import Launcher
+from ai_goblin_gamer.ui.emuhawk_games import EmuHawkGames, hidden_window
+
+
+class Program:
+    """A started EmuHawk: remembers how it was started and whether it was ended."""
+
+    def __init__(self, line: list[str], options: dict[str, Any], *, dial: bool) -> None:
+        self.line, self.options = line, options
+        self.ended = False
+        port = int(next(part for part in line if part.startswith("--socket_port=")).split("=")[1])
+        self.bridge = FakeBridge(port).start() if dial else None
+
+    def poll(self) -> int | None:
+        return 0 if self.ended else None
+
+    def terminate(self) -> None:
+        self.ended = True
+        if self.bridge is not None:
+            self.bridge.stop()
+
+    def wait(self, timeout: float | None = None) -> int:
+        return 0
+
+
+class Starter:
+    def __init__(self) -> None:
+        self.started: list[Program] = []
+        self.dial = True
+
+    def __call__(self, line: list[str], **options: Any) -> Program:
+        program = Program(line, options, dial=self.dial)
+        self.started.append(program)
+        return program
+
+
+@pytest.fixture
+def exe(tmp_path: Path) -> Path:
+    path = tmp_path / "BizHawk" / "EmuHawk.exe"
+    path.parent.mkdir()
+    path.write_bytes(b"")
+    return path
+
+
+@pytest.fixture
+def starter() -> Starter:
+    return Starter()
+
+
+@pytest.fixture
+def games(tmp_path: Path, exe: Path, starter: Starter) -> Iterator[EmuHawkGames]:
+    launcher = Launcher(tmp_path, lambda: exe, starter)
+    made = EmuHawkGames(launcher, starter=starter, accept_timeout=1.0, reply_timeout=2.0)
+    yield made
+    made.close_all()
+
+
+def test_the_shown_game_is_started_with_the_game_file_and_connected(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    game = tmp_path / "game.nes"
+    adapter = games.open_game(game)
+    assert adapter.is_connected
+    program = starter.started[0]
+    assert program.line[-1] == str(game)
+    assert any(part.startswith("--lua=") for part in program.line)
+    assert "startupinfo" not in program.options
+    assert "creationflags" not in program.options
+    games.close_all()
+
+
+def test_a_practice_copy_is_started_out_of_sight(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    adapter = games.make_copy(tmp_path / "game.nes", 0)
+    assert adapter.is_connected
+    assert (
+        starter.started[0].options.get("startupinfo") is hidden_window() or sys.platform != "win32"
+    )
+    assert starter.started[0].line[-1] == str(tmp_path / "game.nes")
+    games.close_all()
+
+
+def test_each_copy_has_a_port_of_its_own(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    for index in range(3):
+        games.make_copy(tmp_path / "game.nes", index)
+    ports = {
+        part for program in starter.started for part in program.line if "--socket_port=" in part
+    }
+    assert len(ports) == 3
+    games.close_all()
+
+
+def test_making_a_copy_again_ends_its_old_program(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    games.make_copy(tmp_path / "game.nes", 1)
+    games.make_copy(tmp_path / "game.nes", 1)
+    assert [program.ended for program in starter.started] == [True, False]
+    games.close_all()
+
+
+def test_closing_the_copies_ends_them_and_leaves_the_shown_game(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    games.open_game(tmp_path / "game.nes")
+    games.make_copy(tmp_path / "game.nes", 0)
+    games.make_copy(tmp_path / "game.nes", 1)
+    games.close_copies()
+    assert [program.ended for program in starter.started] == [False, True, True]
+    games.close_all()
+    assert all(program.ended for program in starter.started)
+
+
+def test_opening_another_game_ends_the_one_shown(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    games.open_game(tmp_path / "one.nes")
+    games.open_game(tmp_path / "two.nes")
+    assert [program.ended for program in starter.started] == [True, False]
+    games.close_all()
+
+
+def test_an_emuhawk_that_never_dials_is_ended_and_said(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    starter.dial = False
+    with pytest.raises(AdapterError):
+        games.make_copy(tmp_path / "game.nes", 0)
+    assert starter.started[0].ended is True
+
+
+def test_with_no_emuhawk_chosen_nothing_is_started(tmp_path: Path, starter: Starter) -> None:
+    games = EmuHawkGames(
+        Launcher(tmp_path, lambda: None, starter, env={}, home=tmp_path), starter=starter
+    )
+    with pytest.raises(AdapterError, match="EmuHawk"):
+        games.open_game(tmp_path / "game.nes")
+    assert starter.started == []
+
+
+def test_the_hidden_window_setting_is_windows_own_or_nothing() -> None:
+    made = hidden_window()
+    if sys.platform == "win32":
+        assert made is not None
+        assert made.wShowWindow == 0
+    else:
+        assert made is None

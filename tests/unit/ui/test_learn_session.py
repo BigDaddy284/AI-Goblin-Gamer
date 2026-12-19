@@ -1,0 +1,310 @@
+"""T-767: what the new window drives: choose a game, take over, learn, play. The game here is
+made up (``line_game``), and so are its file and its value map."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from line_game import MAP, Line, X
+
+from ai_goblin_gamer.core import AdapterError
+from ai_goblin_gamer.ui.learn_session import SOURCE_MAP, LearnSession, SessionView
+
+BODY = b"a made-up game file" * 20
+
+
+class Maker:
+    def __init__(self) -> None:
+        self.shown: list[Line] = []
+        self.copies: list[tuple[int, Line]] = []
+        self.closed = 0
+        self.fail = False
+
+    def open_game(self, path: Path) -> Line:
+        if self.fail:
+            raise AdapterError("EmuHawk did not answer")
+        game = Line()
+        game.connect()
+        game.ram[X] = 10
+        self.shown.append(game)
+        return game
+
+    def make_copy(self, path: Path, index: int) -> Line:
+        game = Line()
+        game.connect()
+        self.copies.append((index, game))
+        return game
+
+    def close_copies(self) -> None:
+        self.closed += 1
+
+
+def wait_for(what: Callable[[], bool], seconds: float = 120.0) -> None:
+    end = time.monotonic() + seconds
+    while not what():
+        assert time.monotonic() < end, "waited too long"
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def game_file(tmp_path: Path) -> Path:
+    path = tmp_path / "game.bin"
+    path.write_bytes(BODY)
+    return path
+
+
+@pytest.fixture
+def maps(tmp_path: Path) -> Path:
+    folder = tmp_path / "maps"
+    folder.mkdir()
+    info = {name: {"address": spec.address, "type": spec.kind} for name, spec in MAP.values.items()}
+    scenario = {"reward": {"variables": {"xscrollLo": {"reward": 1.0}}}, "done": {"variables": {}}}
+    games = {hashlib.sha1(BODY).hexdigest(): {"data": {"info": info}, "scenario": scenario}}
+    (folder / "test.json").write_text(json.dumps({"games": games}))
+    return folder
+
+
+@pytest.fixture
+def maker() -> Maker:
+    return Maker()
+
+
+@pytest.fixture
+def session(tmp_path: Path, maps: Path, maker: Maker) -> Iterator[LearnSession]:
+    made = LearnSession(
+        tmp_path / "data",
+        maker.open_game,
+        maker.make_copy,
+        close_copies=maker.close_copies,
+        maps_folder=maps,
+        cpus=8,
+        device="cpu",
+        farm_settings={"rollout": 8, "checkpoint_seconds": 0.0, "max_steps": 5},
+        play_settings={"pace": 0.0},
+    )
+    yield made
+    made.close()
+
+
+def opened(session: LearnSession, game_file: Path) -> SessionView:
+    session.choose_game(game_file)
+    wait_for(lambda: not session.view().busy)
+    return session.view()
+
+
+def test_before_a_game_is_chosen_nothing_can_be_pressed(session: LearnSession) -> None:
+    view = session.view()
+    assert view.game == ""
+    assert (view.can_take_over, view.can_learn, view.can_play) == (False, False, False)
+    assert view.status == "Choose a game to begin."
+    assert view.mode == "pc"
+
+
+def test_choosing_a_game_opens_it_and_names_it_by_its_fingerprint(
+    session: LearnSession, game_file: Path
+) -> None:
+    session.choose_game(game_file)
+    assert session.view().busy or session.view().game
+    view = opened(session, game_file)
+    assert view.game == "TEST game 763a0001"
+    assert view.can_take_over is True
+    assert (view.can_learn, view.can_play, view.has_start) == (False, False, False)
+    assert "Take over" in view.status
+
+
+def test_what_it_knows_lists_the_maps_values_and_says_where_they_came_from(
+    session: LearnSession, game_file: Path
+) -> None:
+    view = opened(session, game_file)
+    assert [fact.title for fact in view.facts] == [
+        "How far it has got",
+        "Score",
+        "Lives",
+        "Level",
+        "over",
+    ]
+    assert all(fact.source == SOURCE_MAP == "From a value map" for fact in view.facts)
+    assert view.facts[2].detail == "lives, at 0x0020 in the game's memory"
+
+
+def test_a_game_with_no_value_map_says_so_and_cannot_be_learnt(
+    session: LearnSession, tmp_path: Path, maker: Maker
+) -> None:
+    other = tmp_path / "other.bin"
+    other.write_bytes(b"another made-up game file")
+    view = opened(session, other)
+    assert view.game == "TEST game 763a0001"
+    assert "no value map" in view.status
+    session.take_over()
+    assert session.view().can_learn is False
+    assert "no value map" in session.view().status
+    assert session.view().facts == ()
+
+
+def test_an_emulator_that_does_not_open_is_said_and_nothing_changes(
+    session: LearnSession, game_file: Path, maker: Maker
+) -> None:
+    maker.fail = True
+    view = opened(session, game_file)
+    assert view.game == ""
+    assert "EmuHawk did not answer" in view.status
+
+
+def test_take_over_saves_the_starting_point_and_unlocks_learn(
+    session: LearnSession, game_file: Path, maker: Maker
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    view = session.view()
+    assert view.has_start is True
+    assert view.can_learn is True
+    assert view.can_play is False  # nothing learnt yet
+    assert "Learn" in view.status
+    assert maker.shown[0].history.handed_over is True
+
+
+def test_learn_starts_the_copies_for_the_way_of_working_and_pause_holds_them(
+    session: LearnSession, game_file: Path, maker: Maker
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: session.view().frames > 0)
+    view = session.view()
+    assert (view.learning, view.paused, view.copies) == (True, False, 2)
+    assert "2 hidden copies" in view.status
+    session.pause()
+    wait_for(lambda: session.view().paused)
+    assert "Paused" in session.view().status
+    session.resume()
+    wait_for(lambda: not session.view().paused)
+    session.set_mode("away")
+    wait_for(lambda: session.view().copies == 6)
+    assert session.view().mode == "away"
+    session.set_mode("pc")
+    wait_for(lambda: session.view().copies == 2)
+
+
+def test_learning_fills_the_curve_and_unlocks_play(session: LearnSession, game_file: Path) -> None:
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: len(session.view().curve) >= 2)
+    view = session.view()
+    assert view.can_play is True
+    assert view.seconds > 0
+    assert view.headline[0] == "Clears level one in"
+    assert view.headline[1].endswith("of 10 tries")
+    assert view.picture is not None
+    assert view.disk.startswith("Disk used: ")
+    assert view.disk.endswith("of 5 GB · old runs are deleted automatically")
+
+
+def test_play_runs_tries_in_the_shown_game_and_lists_the_last_five(
+    session: LearnSession, game_file: Path, maker: Maker
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: session.view().can_play)
+    session.play()
+    wait_for(lambda: len(session.view().runs) >= 5)
+    assert session.view().playing is True
+    assert "Playing" in session.view().status
+    session.stop_play()
+    wait_for(lambda: not session.view().playing)
+    wait_for(lambda: len(session.view().runs) == 5)
+    assert all(row.text.startswith("Run ") for row in session.view().runs)
+    assert maker.shown[0].wrote is False
+
+
+def test_a_run_can_be_watched_again_and_kept(
+    session: LearnSession, game_file: Path, tmp_path: Path
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: session.view().can_play)
+    session.play()
+    wait_for(lambda: len(session.view().runs) >= 1)
+    session.stop_play()
+    wait_for(lambda: not session.view().playing)
+    run_id = session.view().runs[0].run_id
+    session.watch(run_id)
+    wait_for(lambda: "Watching" in session.view().status or not session.view().playing)
+    wait_for(lambda: not session.view().playing)
+    kept = session.keep(run_id, tmp_path / "mine")
+    assert kept is not None
+    assert kept.is_file()
+    assert "Kept" in session.view().status
+    assert session.keep("999999", tmp_path / "mine") is None
+    assert "no run" in session.view().status
+
+
+def test_closing_stops_everything_and_closes_the_copies(
+    session: LearnSession, game_file: Path, maker: Maker
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: session.view().can_play)
+    session.play()
+    session.close()
+    view = session.view()
+    assert (view.learning, view.playing) == (False, False)
+    assert maker.closed >= 1
+    assert all(not game.is_connected for _, game in maker.copies)
+    assert not maker.shown[0].is_connected
+
+
+def test_what_was_learnt_is_there_again_next_time(
+    tmp_path: Path, maps: Path, maker: Maker, game_file: Path
+) -> None:
+    def new() -> LearnSession:
+        return LearnSession(
+            tmp_path / "data",
+            maker.open_game,
+            maker.make_copy,
+            maps_folder=maps,
+            cpus=8,
+            device="cpu",
+            farm_settings={"rollout": 8, "checkpoint_seconds": 0.0, "max_steps": 5},
+        )
+
+    first = new()
+    opened(first, game_file)
+    first.take_over()
+    first.learn()
+    wait_for(lambda: len(first.view().curve) >= 1)
+    first.close()
+    second = new()
+    view = opened(second, game_file)
+    assert view.has_start is True
+    assert (view.can_learn, view.can_play) == (True, True)
+    assert view.frames > 0
+    assert len(view.curve) >= 1
+    assert "Play" in view.status
+    second.close()
+
+
+def test_pressing_things_out_of_turn_changes_nothing(
+    session: LearnSession, game_file: Path
+) -> None:
+    session.take_over()
+    session.learn()
+    session.play()
+    session.pause()
+    session.watch("000001")
+    assert session.view().status == "Choose a game to begin."
+    opened(session, game_file)
+    session.learn()
+    session.play()
+    view = session.view()
+    assert (view.learning, view.playing) == (False, False)
+    with pytest.raises(ValueError, match="way of working"):
+        session.set_mode("asleep")

@@ -4239,6 +4239,10 @@ After the user's run of 0.1.0rc28 the question was how the line gets further, no
 
 **Tests.** Whole run before the review: 5,649 passed, 5 skipped, 1 failed (an older test pinning the old README's steps, brought in line with a "was:" note). Whole run after the review's fixes: 5,668 passed, 5 skipped, 1 failed and 1 error: the new sound helper sat where an older test cuts the script (moved; the 511 bridge tests pass), and the new learning test timed out on the busy machine (made lighter; passes). Those and every file touched since were run again and pass; `ruff check`, `ruff format --check` and `mypy` clean.
 
+## T-769: the download is named "AIGG-<version>" (user request, 19 December 2026)
+
+The user's unzip of `AI-Goblin-Gamer-0.2.0rc1-gpu` failed with "file name too long" (Windows' limit on path lengths; the learning engine's files sit deep). They were told to unzip in a short folder, and asked for the name to be cut to "AIGG" plus the version. `release_name` now gives `AIGG-<version>[-<flavour>]`; the tests that pin the name were changed first (7 failed, then pass; 72 packaging and version tests pass; lint, format, mypy clean). The next build carries the name.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

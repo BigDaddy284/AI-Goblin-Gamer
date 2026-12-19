@@ -49,7 +49,7 @@ def release_name(version: str, flavour: str = "") -> str:
         raise ReleaseError(f"{version!r} is not a version number")
     if not isinstance(flavour, str) or not re.fullmatch(r"[a-z0-9]{0,20}", flavour):
         raise ReleaseError(f"{flavour!r} is not a flavour (lower-case letters and digits)")
-    return f"AI-Goblin-Gamer-{version}" + (f"-{flavour}" if flavour else "")
+    return f"AIGG-{version}" + (f"-{flavour}" if flavour else "")
 
 
 def is_prerelease(version: str) -> bool:
@@ -82,7 +82,7 @@ def assemble(
     source: Path = HERE,
     flavour: str = "",
 ) -> Path:
-    """Build ``out/AI-Goblin-Gamer-<version>[-<flavour>].zip`` from ``dist`` (the built app).
+    """Build ``out/AIGG-<version>[-<flavour>].zip`` from ``dist`` (the built app).
 
     ``source`` is where the start files and README are; it is a parameter for tests.
     """

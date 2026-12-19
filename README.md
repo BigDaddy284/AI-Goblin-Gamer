@@ -27,7 +27,7 @@ mypy
 ## Windows release
 
 Every push builds the Windows release on GitHub Actions (`.github/workflows/windows-build.yml`):
-PyInstaller builds the app, `packaging/assemble.py` puts it in `AI-Goblin-Gamer-<version>.zip`
+PyInstaller builds the app, `packaging/assemble.py` puts it in `AIGG-<version>.zip`
 with its start files, the EmuHawk script and `packaging/README.txt`, and the unzipped copy must
 pass `AIGoblinGamer.exe --self-check`. A tag `v<version>` (matching `__version__`)
 publishes the zip on the Releases page, as a pre-release while the version is a release

@@ -64,7 +64,7 @@ def test_the_zip_holds_exactly_the_release(tmp_path: Path) -> None:
     dist = fake_dist(tmp_path)
     out = tmp_path / "release"
     archive = assemble.assemble(dist, out)
-    name = f"AI-Goblin-Gamer-{__version__}"
+    name = f"AIGG-{__version__}"
     assert archive == out / f"{name}.zip"
     assert everything(out) == [f"{name}.zip"]  # the folder it was put together in is gone
     with zipfile.ZipFile(archive) as zipped:
@@ -96,9 +96,9 @@ def test_start_files_and_readme_use_windows_line_endings() -> None:
 
 def test_the_release_is_named_for_the_version(tmp_path: Path) -> None:
     archive = assemble.assemble(fake_dist(tmp_path), tmp_path / "out", version="2.3.4")
-    assert archive.name == "AI-Goblin-Gamer-2.3.4.zip"
+    assert archive.name == "AIGG-2.3.4.zip"
     with zipfile.ZipFile(archive) as zipped:
-        assert {n.split("/")[0] for n in zipped.namelist()} == {"AI-Goblin-Gamer-2.3.4"}
+        assert {n.split("/")[0] for n in zipped.namelist()} == {"AIGG-2.3.4"}
 
 
 def test_two_versions_side_by_side(tmp_path: Path) -> None:
@@ -106,7 +106,7 @@ def test_two_versions_side_by_side(tmp_path: Path) -> None:
     out = tmp_path / "out"
     assemble.assemble(dist, out, version="1.0")
     assemble.assemble(dist, out, version="1.1")
-    assert everything(out) == ["AI-Goblin-Gamer-1.0.zip", "AI-Goblin-Gamer-1.1.zip"]
+    assert everything(out) == ["AIGG-1.0.zip", "AIGG-1.1.zip"]
 
 
 # --- the README and the start files agree (AC 2) --------------------------------------------
@@ -305,12 +305,12 @@ def test_paths_must_be_paths(tmp_path: Path, what: str) -> None:
 
 def test_a_flavour_is_part_of_the_name(tmp_path: Path) -> None:
     # T-768: the graphics-card build sits beside the ordinary one under a name of its own.
-    assert release_name("1.0", "gpu") == "AI-Goblin-Gamer-1.0-gpu"
-    assert release_name("1.0", "") == "AI-Goblin-Gamer-1.0"
+    assert release_name("1.0", "gpu") == "AIGG-1.0-gpu"
+    assert release_name("1.0", "") == "AIGG-1.0"
     archive = assemble.assemble(fake_dist(tmp_path), tmp_path / "out", version="1.0", flavour="gpu")
-    assert archive.name == "AI-Goblin-Gamer-1.0-gpu.zip"
+    assert archive.name == "AIGG-1.0-gpu.zip"
     with zipfile.ZipFile(archive) as zipped:
-        assert {n.split("/")[0] for n in zipped.namelist()} == {"AI-Goblin-Gamer-1.0-gpu"}
+        assert {n.split("/")[0] for n in zipped.namelist()} == {"AIGG-1.0-gpu"}
 
 
 @pytest.mark.parametrize("flavour", ["GPU", "a b", "../x", "-gpu", "x" * 21, 3, None])
@@ -323,7 +323,7 @@ def test_the_command_line_takes_a_flavour(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert assemble.main(["--print", "name", "--flavour", "gpu"]) == 0
-    assert capsys.readouterr().out == f"AI-Goblin-Gamer-{__version__}-gpu\n"
+    assert capsys.readouterr().out == f"AIGG-{__version__}-gpu\n"
     out = tmp_path / "out"
     assert assemble.main([str(fake_dist(tmp_path)), "--out", str(out), "--flavour", "gpu"]) == 0
     assert capsys.readouterr().out == f"{out / release_name(__version__, 'gpu')}.zip\n"
@@ -388,7 +388,7 @@ def test_is_prerelease_refuses_a_bad_version() -> None:
 
 def test_the_command_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert assemble.main(["--print", "name"]) == 0
-    assert capsys.readouterr().out == f"AI-Goblin-Gamer-{__version__}\n"
+    assert capsys.readouterr().out == f"AIGG-{__version__}\n"
     assert assemble.main(["--print", "prerelease"]) == 0
     assert capsys.readouterr().out == "true\n"
     dist = fake_dist(tmp_path)

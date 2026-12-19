@@ -19,7 +19,9 @@ from ai_goblin_gamer import __version__
 def test_g1_the_version_is_0_2_0rc1() -> None:
     # was: assert __version__ == "0.2.0rc1" (T-756c)
     assert __version__ == "0.2.0rc1"
-    assert release_name(__version__) == "AI-Goblin-Gamer-0.2.0rc1"
+    # was: "AI-Goblin-Gamer-0.2.0rc1"; the user asked for the short name "AIGG" (19 December
+    # 2026): the long one ran into the limit on path lengths when unzipped.
+    assert release_name(__version__) == "AIGG-0.2.0rc1"
     said = subprocess.run(
         [sys.executable, "-m", "ai_goblin_gamer", "--version"],
         capture_output=True,

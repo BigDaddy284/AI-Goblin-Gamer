@@ -12,22 +12,23 @@ Your primary reference is `DESIGN.md`. Read it in full before your first task, a
 
 You work autonomously. Make routine technical decisions yourself and record the important ones. Your job is to build the application, not to produce plans.
 
-## 1a. Who does what (user decision, 4 December 2026)
+## 1a. Who does what (user decision, 19 December 2026)
 
-Three roles work on this project, each in its own thread. Know which one you are before you do anything; your thread's first message says it.
+One thread plans and builds, with the Superpowers workflow. This replaces the planner, build and check threads of 4 December 2026.
 
-- **The planner** (the project's main thread) writes, in `TASK_TRACKER.md`, each task's build plan and test plan, hands them over, and merges. The planner builds nothing: it changes no file under `src/`, `tests/`, `practice/`, `packaging/` or `.github/`. It may read any of them, and it edits only the documents (`TASK_TRACKER.md`, `CLAUDE.md`, `ARCHITECTURE.md`, `TESTING_STRATEGY.md`).
-- **The build thread** builds exactly one task, following its build plan in the tracker to the letter, on the branch the plan names. It writes the code and the tests of the test plan, runs every gate of §8 and §9, writes the completion report in the tracker, commits and pushes the branch. It never merges, never touches `main`, and never changes the plan's acceptance criteria or test plan. If the plan can't be followed as written, or is wrong, it stops and says so to the planner (§11); it does not improvise around it.
-- **The check thread** builds nothing and fixes nothing. On the pushed branch it checks the work against the plan's acceptance criteria and test plan, one by one: that every test of the plan exists and tests what the plan says, that the whole suite passes 100% (run by itself, not taken on trust), lint, format and type checks, the five CI jobs, that no test was skipped or weakened, that nothing outside the plan's expected changes was touched, and the rules of §3 to §6. It reports PASS or FAIL with the evidence for each item. A FAIL goes back to the build thread with exactly what failed; a PASS goes to the planner.
-- After a PASS the planner merges the branch to `main` (fast-forward), but only with the check thread's PASS and all five CI jobs green on the commit.
-- After three FAILs on one task the planner stops and tells the user what is stuck.
-- Where the sections below say "you" about writing code, they mean the build thread; about plans, the tracker's plan sections and merging, the planner.
+- **Agree first.** What is to be built, and how it should look and behave, is agreed with the user before anything is built (the brainstorming skill). The user prefers pictures and short answers to pages of text.
+- **Design, then plan.** An approved design lives in `docs/superpowers/specs/`; its plan lives in `docs/superpowers/plans/`. The current design is `docs/superpowers/specs/2026-12-19-learn-then-play-design.md`.
+- **Build test first**, one task at a time, on a task branch (the test-driven-development skill). The gates of §8 and §9 are unchanged: every test passes, lint, format and type checks, CI green on Windows and Linux.
+- **Review before merge.** A fresh reviewer reads the branch against the plan before it is merged to `main` (the requesting-code-review skill). Evidence before any claim that something works (the verification-before-completion skill).
+- **A trial before a big bet.** Where the outcome is uncertain, a throwaway trial outside the repository comes first, and its readings go in the tracker.
+- The tracker keeps the task list, status and results as before.
 
 ## 2. Source of truth
 
 1. `DESIGN.md` – what the product must do.
 2. `CLAUDE.md` – how you must work.
 3. `TASK_TRACKER.md` – the task list, status and results. Read its **Status** block first to find the current task.
+3a. `docs/superpowers/specs/2026-12-19-learn-then-play-design.md` – the design agreed on 19 December 2026 (learn, then play). Where it and `DESIGN.md` differ, it wins.
 4. `TESTING_STRATEGY.md` – testing standards and quality gates.
 5. `ARCHITECTURE.md` – structure, interfaces and the decision log.
 6. `REFERENCE_VIDEO.md` – the target behaviour and presentation (features only, never game facts; see §3).
@@ -59,18 +60,18 @@ Full detail lives in `ARCHITECTURE.md`; these are the cross-cutting ideas you ne
 - **Writes are a chokepoint.** The only path to adapter memory writes is the cheat system, and every write lands in the write log. Clean-history state (session and each save state, T-205) is derived from that log, and the referee reads it to reject any counted run with a write.
 - **Evidence is enforced in code.** A finding cannot be stored without an evidence trail; confidence levels and verdicts (passed / failed / can't be judged) are types, not strings.
 
-## 3. The golden rule: no outside game information – ever
+## 3. The golden rule: the playing is the lab's own (user decision, 19 December 2026)
 
-The lab must learn everything from the game itself (DESIGN.md §2). This binds the application **and you while you build it**.
+This replaces "no outside game information, ever". The user's words: "i'm happy for it to have game knowledge, as long as it doesn't just copy someones project button presses and or timing and just plays that back."
 
-- Do not search the web, wikis, guides, cheat-code lists, RAM maps, disassemblies or any other source for information about any game.
-- Do not write facts about a specific game (addresses, values, cheat codes, level layouts, endings) into code, tests, fixtures or data.
-- Test against the practice game. Lab code must discover its values the same way it would in a real game; it must never import or read the practice game's internals.
-- At runtime the lab may connect only to the emulator on the local machine. Any other connection is a defect, and a test must prove the lab makes none.
-- The reference video (`REFERENCE_VIDEO.md`) shows the kind of behaviour wanted. Use it for features and presentation only; nothing about the game in it may go into code, tests or data.
-- Researching general technical matters (emulator scripting APIs, libraries, algorithms) is allowed. Researching any game is not.
-- **An answer key, for our testing only (user decision, 13 December 2026).** The test emulator's library (stable-retro) ships hand-written files for about 1,000 games saying where some of their values are. The user decided they may be used on our side only, as an answer key: to grade what the lab found on a game against what the file says, and to tune the lab's general rules on most of those games while holding the rest back as games the rules were never tuned on. They are used only by scripts outside the repository, on games whose ROM the user has given. Nothing else changes: the application never reads them and ships none of them; no fact from them (an address, a value, a name of a game) goes into code, tests, fixtures or data; what goes into the application is general rules only; nobody looks a game up anywhere else. Gradings are written in the tracker as readings.
-- **The user's own game, for our testing only (user decision, 7 December 2026).** The user may give a ROM of a game they own. It is kept only in the project's private files (`/mnt/project-files/roms/`): never committed, never in CI, never sent anywhere else. The build and check threads and the planner may run it through the test emulator on their side (T-747) to test the lab on a real game before the user runs a build. Nothing above changes: nobody opens the file to read what is in it, nobody looks the game up, and no fact of the game (an address, a value, a layout) goes into code, tests, fixtures or data. What a real-game run shows is written in the tracker as a reading, as the user's own logs have been.
+- **Every button press is the lab's own.** What the lab presses while learning or playing comes from its own practice. It never uses anyone else's button presses, recordings, routes, timings, walkthroughs or guides, and neither do you while you build it.
+- **Value maps are allowed.** The app may ship and use the ready-made per-game value maps of stable-retro (`data.json` and `scenario.json`: where a game's score, lives and progress sit in memory, and which of them count as doing well). They are data looked up by a game's fingerprint. The library's saved states are not shipped or used.
+- **No code for one game.** No reward, setting, number or branch is written for a single game. A value map is data; the code that reads it is the same for every game. Tests and fixtures still use the practice game or our own tiny cartridges, never a real game's facts.
+- **Say where a fact came from.** Every fact shown to the user is marked "from a value map" or "found by the lab".
+- **No internet at runtime.** While running, the lab connects only to the emulator on the local machine. Any other connection is a defect, and a test must prove the lab makes none.
+- **No other outside sources.** Do not search the web, wikis, guides, cheat-code lists or disassemblies for information about any game. Researching general technical matters (emulator scripting, libraries, algorithms) is allowed.
+- The reference video (`REFERENCE_VIDEO.md`) shows the kind of behaviour wanted. Nothing about the game in it may go into code, tests or data.
+- **The user's own games, for our testing only (user decision, 7 December 2026).** The user's ROMs are kept only in the project's private files (`/mnt/project-files/roms/`): never committed, never in CI, never sent anywhere else. Threads may run them through the test emulators on our side. Nobody opens a file to read what is in it. What a real-game run shows is written in the tracker as a reading, by the game's fingerprint, never by its title.
 
 ## 4. Evidence for every fact
 
@@ -86,7 +87,7 @@ The lab must learn everything from the game itself (DESIGN.md §2). This binds t
 
 ## 6. Challenge runs must be honest
 
-- The user never plays for the lab. Do not build manual controls, human demonstrations or human-played runs; every input the lab learns from or counts comes from the lab.
+- The user never plays for the lab after the hand-over. Do not build manual controls, human demonstrations or human-played runs; every input the lab learns from or counts comes from the lab.
 - **The hand-over (user decision, 10 December 2026).** The user brings the game to its starting moment with the emulator's own controls and presses "Take over from here"; the lab saves that moment as its starting point and the user does not touch the game after it. The lab never presses its way through a game's opening or menus, and never powers the game on after a hand-over: when a go ends and control does not come back by itself, it loads the starting point. Nothing may be written before the starting point is saved.
 
 - Before a counted challenge run, all cheats must be off **and verified off**.

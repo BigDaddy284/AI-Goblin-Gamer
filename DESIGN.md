@@ -7,6 +7,8 @@
 
 ---
 
+> **Direction change, 19 December 2026.** The product is now "learn, then play": the lab practises a game for hours or days, then plays it live from what it learnt. The design is `docs/superpowers/specs/2026-12-19-learn-then-play-design.md`; where it and this document differ, it wins. §2 below is rewritten to match. The seven-step lab, cheats for scouting and the old window described further down are no longer the main route; the referee and the proof replay stay and return as a test of the learnt player.
+
 # 1. Vision
 
 AI Goblin Gamer opens a retro game in an emulator and sets out to understand it completely: what every important value in memory means, what each button does, how you get hurt, how you lose, how you progress and how the game ends.
@@ -29,21 +31,25 @@ The person never plays the game for the lab. Every button press the lab learns f
 
 **You decide what counts as winning. The lab works out the game and how to win it.**
 
-# 2. The golden rule: learn only from the game
+# 2. The golden rule: the playing is the lab's own
 
-The lab learns **everything from the game itself**, by watching it and experimenting on it through the emulator.
+(User decision, 19 December 2026. Before this the rule was "learn only from the game".)
+
+Every button press the lab makes, while learning or playing, comes from its own practice.
 
 It must never use:
+- Anyone else's button presses, recordings, routes or timings (a recorded run, a tool-assisted run, a demonstration).
 - Game wikis, guides, FAQs, walkthroughs, videos or forums.
-- Published cheat codes (Game Genie, Action Replay, GameShark lists and similar).
-- Published RAM maps, disassemblies, speedrun notes or anyone else's research.
 - Any internet service at all. While running, the only connection the lab may make is to the emulator on the same computer.
-- Facts about a specific game built into the program, its tests or its data.
-- Pre-built game profiles of any kind.
+- Code, settings or numbers written for one particular game.
 
-Every fact the lab holds must be traceable to something it observed: a memory change, a screen change, an experiment, a save state or a recorded play. A fact without that trail is not knowledge and is not kept.
+It may use:
+- **Value maps shipped inside the app:** ready-made files that say where a game's score, lives and progress sit in its memory. They are looked up by the game's fingerprint and read by the same code for every game.
+- Everything it observes and works out for itself.
 
-The person may confirm, correct or reject what the lab found. That is recorded as a person's judgement beside the lab's own evidence. The person is never asked to supply facts about the game, and a challenge verdict never rests on a fact only a person has vouched for.
+Every fact the lab shows says where it came from: "from a value map" or "found by the lab". A fact the lab found for itself must still be traceable to something it observed.
+
+The person never plays for the lab after the hand-over, and a challenge verdict never rests on a fact only a person has vouched for.
 
 # 3. How the lab works: five stages
 

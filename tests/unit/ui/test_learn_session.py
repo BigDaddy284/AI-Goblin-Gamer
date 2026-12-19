@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 from line_game import MAP, Line, X
 
-from ai_goblin_gamer.core import AdapterError
-from ai_goblin_gamer.ui.learn_session import SOURCE_MAP, LearnSession, SessionView
+from ai_goblin_gamer.core import AdapterError, Button
+from ai_goblin_gamer.storage.learning import CurvePoint
+from ai_goblin_gamer.ui.learn_session import SOURCE_MAP, STUCK, LearnSession, SessionView, stuck
 
 BODY = b"a made-up game file" * 20
 
@@ -24,18 +25,19 @@ class Maker:
         self.copies: list[tuple[int, Line]] = []
         self.closed = 0
         self.fail = False
+        self.kind: type[Line] = Line
 
     def open_game(self, path: Path) -> Line:
         if self.fail:
             raise AdapterError("EmuHawk did not answer")
-        game = Line()
+        game = self.kind()
         game.connect()
         game.ram[X] = 10
         self.shown.append(game)
         return game
 
     def make_copy(self, path: Path, index: int) -> Line:
-        game = Line()
+        game = self.kind()
         game.connect()
         self.copies.append((index, game))
         return game
@@ -308,3 +310,67 @@ def test_pressing_things_out_of_turn_changes_nothing(
     assert (view.learning, view.playing) == (False, False)
     with pytest.raises(ValueError, match="way of working"):
         session.set_mode("asleep")
+
+
+# --- a starting point where nothing can be done (T-768) -------------------------------------
+
+
+class Frozen(Line):
+    """A game handed over on a pause or a menu: nothing pressed does anything."""
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        super()._do_set_buttons(frozenset())
+
+
+def points(*progress: float) -> list[CurvePoint]:
+    return [CurvePoint(1000 * (i + 1), 10.0 * (i + 1), far, 0.0) for i, far in enumerate(progress)]
+
+
+def test_three_checks_in_a_row_with_nothing_gained_is_stuck() -> None:
+    assert stuck(tuple(points(0.0, 0.0, 0.0)))
+    assert stuck(points(40.0, 0.0, 0.0, 0.0))
+    assert not stuck(points(0.0, 0.0))  # too soon to say
+    assert not stuck(points(0.0, 0.0, 0.5))
+    assert not stuck(points(0.0, 3.0, 0.0))
+    assert not stuck([])
+
+
+def test_learning_from_a_frozen_moment_says_so(tmp_path: Path, maps: Path, game_file: Path) -> None:
+    maker = Maker()
+    maker.kind = Frozen
+    session = LearnSession(
+        tmp_path / "data",
+        maker.open_game,
+        maker.make_copy,
+        close_copies=maker.close_copies,
+        maps_folder=maps,
+        cpus=8,
+        device="cpu",
+        farm_settings={"rollout": 8, "checkpoint_seconds": 0.0, "max_steps": 5},
+    )
+    try:
+        opened(session, game_file)
+        session.take_over()
+        session.learn()
+        wait_for(lambda: len(session.view().curve) >= 3)
+        status = session.view().status
+        assert status.endswith(STUCK), status
+        assert "hidden copies of the game are practising." in status
+        assert STUCK == (
+            "No try has got anywhere yet. If the game was paused or on a menu when you took "
+            "over, choose the game again and take over where the player can move."
+        )
+    finally:
+        session.close()
+
+
+def test_learning_that_gets_somewhere_does_not_say_stuck(
+    session: LearnSession, game_file: Path
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: len(session.view().curve) >= 3 and not stuck(session.view().curve))
+    for _ in range(20):  # the words and the curve are of the same moment
+        view = session.view()
+        assert view.status.endswith(STUCK) == stuck(view.curve), view.status

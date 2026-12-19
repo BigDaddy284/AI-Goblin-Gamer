@@ -12,7 +12,7 @@ import pytest
 from line_game import MAP, Line, X
 
 from ai_goblin_gamer.adapters import ScreenImage
-from ai_goblin_gamer.core import AdapterError, GameId, InvalidValueError
+from ai_goblin_gamer.core import AdapterError, Button, GameId, InvalidValueError
 from ai_goblin_gamer.player.farm import Farm, FarmError, copies_for, rest_seconds
 from ai_goblin_gamer.storage.learning import LearningStore
 
@@ -313,3 +313,30 @@ def test_resting_half_the_time_rests_as_long_as_it_worked() -> None:
     assert rest_seconds(3.0, 0.5) == pytest.approx(3.0)
     assert rest_seconds(3.0, 0.0) == 0.0
     assert rest_seconds(3.0, 0.25) == pytest.approx(1.0)
+
+
+# --- the whole loop learns (T-768) ----------------------------------------------------------
+
+
+class Walk(Line):
+    """The line with only left and right working, so walking right is all there is to learn."""
+
+    def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+        super()._do_set_buttons(
+            frozenset(b for b in pressed if b.name.split()[-1] in ("Left", "Right"))
+        )
+
+
+def test_the_farm_learns_to_walk_the_line(store: LearningStore) -> None:
+    """Pictures in, moves out, the map's reward, the learner's updates: put together, tries
+    get further. A random player gets nowhere much (left undoes right)."""
+    farm = farm_of(store, Copies(Walk), count=4, rollout=32, max_steps=20, seed=3)
+    farm.start()
+    wait_for(lambda: farm.updates >= 70, seconds=300.0)
+    farm.stop()
+    curve = store.curve()
+    early = sum(p.progress for p in curve[:3]) / 3
+    late = sum(p.progress for p in curve[-5:]) / 5
+    furthest = 20 * HOLD * 2  # every step walking right
+    assert early < furthest / 2, early
+    assert late > furthest * 0.9, (early, late)

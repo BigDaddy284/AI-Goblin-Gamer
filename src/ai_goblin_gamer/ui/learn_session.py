@@ -15,7 +15,7 @@ from __future__ import annotations
 import contextlib
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,6 +34,11 @@ SOURCE_MAP = "From a value map"
 MODES = ("pc", "away")
 NO_GAME = "Choose a game to begin."
 TIDIED = "old runs are deleted automatically"
+STUCK_AFTER = 3  # checks in a row with nothing gained
+STUCK = (
+    "No try has got anywhere yet. If the game was paused or on a menu when you took over, "
+    "choose the game again and take over where the player can move."
+)
 NO_MAP = (
     "This game has no value map, so the lab can't learn it yet. "
     "Games without one come in a later version."
@@ -78,6 +83,13 @@ class SessionView:
     runs: tuple[RunRow, ...]
     disk: str
     picture: ScreenImage | None
+
+
+def stuck(curve: Sequence[CurvePoint]) -> bool:
+    """The last ``STUCK_AFTER`` checks all gained nothing: the starting point may be a moment
+    where nothing the lab presses does anything (a pause, a menu)."""
+    last = curve[-STUCK_AFTER:]
+    return len(last) == STUCK_AFTER and all(point.progress == 0 for point in last)
 
 
 def _size(count: int) -> str:
@@ -338,7 +350,7 @@ class LearnSession:
         learnt = store is not None and store.checkpoint_path.is_file()
         return self._can_learn() and learnt and not self._is_playing()
 
-    def _status(self) -> str:  # noqa: PLR0911
+    def _status(self, curve: Sequence[CurvePoint] = ()) -> str:  # noqa: PLR0911
         if self._busy():
             return "Starting EmuHawk with the game…"
         if self._note:
@@ -356,7 +368,8 @@ class LearnSession:
             if status.state == "paused":
                 return "Paused. Press Learn to carry on."
             line = f"{status.copies} hidden copies of the game are practising."
-            return f"{line} {status.message}".strip()
+            hint = STUCK if stuck(curve) else ""
+            return f"{line} {status.message} {hint}".replace("  ", " ").strip()
         if self._farm is not None and self._farm.status().state == "failed":
             return self._farm.status().message
         if self._can_play():
@@ -383,7 +396,7 @@ class LearnSession:
         runs = tuple(_row(*kept) for kept in store.runs()) if store is not None and ready else ()
         return SessionView(
             game=f"{game.system} game {game.digest[:8]}" if game is not None and ready else "",
-            status=self._status(),
+            status=self._status(curve),
             busy=self._busy(),
             can_take_over=ready
             and self._adapter is not None

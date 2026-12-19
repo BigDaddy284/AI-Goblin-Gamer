@@ -83,6 +83,9 @@ Where things are kept
 If something looks wrong
 - If copies of EmuHawk appear on screen while it learns, tell us: they are
   meant to stay hidden.
+- If the app says "No try has got anywhere yet", the game was probably
+  paused or on a menu when you took over. Press "Choose game" again, play
+  to where the player can move, and press "Take over from here" again.
 - If the app says there is no value map for your game, that game can't be
   learnt yet.
 - If EmuHawk doesn't open, press "Choose game" again and pick EmuHawk.exe

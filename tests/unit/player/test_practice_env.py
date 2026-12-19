@@ -318,3 +318,8 @@ def test_before_the_first_attempt_there_is_no_screen() -> None:
     game.connect()
     game.take_over()
     assert PracticeEnv(game, MAP, game.save_state()).screen is None
+
+
+def test_how_many_idle_steps_began_the_attempt_can_be_asked() -> None:
+    env, game = env_at(0, seed=3)
+    assert env.idle_begun == game.frame // 4

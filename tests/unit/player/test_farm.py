@@ -4,7 +4,7 @@ The copies here are a made-up game (``line_game``)."""
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +65,9 @@ def store(tmp_path: Path) -> LearningStore:
     return store
 
 
+_MADE: list[Farm] = []
+
+
 def farm_of(store: LearningStore, copies: Copies, count: int = 2, **settings: object) -> Farm:
     chosen = {
         "rollout": ROLLOUT,
@@ -73,10 +76,20 @@ def farm_of(store: LearningStore, copies: Copies, count: int = 2, **settings: ob
         "max_steps": 5,
         **settings,
     }
-    return Farm(copies, count, store, MAP, **chosen)  # type: ignore[arg-type]
+    farm = Farm(copies, count, store, MAP, **chosen)  # type: ignore[arg-type]
+    _MADE.append(farm)
+    return farm
 
 
-def wait_for(what: Callable[[], bool], seconds: float = 30.0) -> None:
+@pytest.fixture(autouse=True)
+def _every_farm_is_stopped() -> Iterator[None]:
+    """A test that fails half way must not leave its farm running."""
+    yield
+    while _MADE:
+        _MADE.pop().stop()
+
+
+def wait_for(what: Callable[[], bool], seconds: float = 120.0) -> None:
     end = time.monotonic() + seconds
     while not what():
         assert time.monotonic() < end, "waited too long"

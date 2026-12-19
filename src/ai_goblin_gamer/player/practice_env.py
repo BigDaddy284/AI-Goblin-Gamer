@@ -142,6 +142,7 @@ class PracticeEnv:
         names = [region.name for region in caps.regions]
         self._region = caps.region(MAIN_MEMORY if MAIN_MEMORY in names else names[0])
         self._frames: list[Picture] = []
+        self.idle_begun = 0  # the idle steps that began this attempt
         self.screen: ScreenImage | None = None  # the latest screen, as the emulator gave it
         self._values: dict[str, int] = {}
         self._rules: dict[str, DoneRule] = {}
@@ -160,7 +161,8 @@ class PracticeEnv:
         else:
             self._adapter.load_state(self._start)
         # A few idle steps, a different number each time, so that attempts don't all run alike.
-        for _ in range(int(self._rng.integers(1, 9))):
+        self.idle_begun = int(self._rng.integers(1, 9))
+        for _ in range(self.idle_begun):
             screen = self._adapter.play_step(frozenset(), self._hold)
         self._values = self._read()
         # An end rule already true at the start says nothing about this attempt.

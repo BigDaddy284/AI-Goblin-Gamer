@@ -1,0 +1,137 @@
+"""Play (T-766): the lab plays the game in the emulator the user watches, from what it learnt.
+
+Each try starts at the user's starting point and is played by the learnt policy, a move drawn
+by its chance as in practice, at the speed the game runs for a person. A try ends as an
+attempt does in practice (a life lost, the value map's own end, nothing gained for a long
+while) and is kept as a run: the moves made, so that it can be watched again press for press.
+The policy is read again before every try, so play gets better while learning goes on beside
+it. Nothing is ever written to the game.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.core import GoblinError
+from ai_goblin_gamer.player.policy import Policy
+from ai_goblin_gamer.player.practice_env import PracticeEnv, moves_for
+from ai_goblin_gamer.storage.learning import LearningStore, Run
+from ai_goblin_gamer.understanding.value_maps import ValueMap
+
+__all__ = ["FRAMES_A_SECOND", "LivePlayer", "NothingLearntError", "PlayResult", "replay"]
+
+FRAMES_A_SECOND = 60.0
+
+
+class NothingLearntError(GoblinError):
+    """There is nothing to play from yet, or a run that this pad can't play."""
+
+
+@dataclass(frozen=True)
+class PlayResult:
+    tries: int
+    best_progress: float
+    frames: int
+
+
+class _Pace:
+    """Holds each step to the time it takes on a console."""
+
+    def __init__(self, seconds: float, sleep: Callable[[float], None], clock: Callable[[], float]):
+        self._seconds, self._sleep, self._clock = seconds, sleep, clock
+        self._began = clock()
+
+    def wait(self) -> None:
+        left = self._seconds - (self._clock() - self._began)
+        if left > 0:
+            self._sleep(left)
+        self._began = self._clock()
+
+
+class LivePlayer:
+    def __init__(  # noqa: PLR0913
+        self,
+        adapter: EmulatorAdapter,
+        store: LearningStore,
+        value_map: ValueMap,
+        *,
+        device: str = "cpu",
+        hold: int = 4,
+        pace: float | None = None,
+        seed: int = 0,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._adapter = adapter
+        self._store = store
+        self._map = value_map
+        self._device = device
+        self._hold = hold
+        self._step_seconds = hold / FRAMES_A_SECOND if pace is None else pace
+        self._seed = seed
+        self._sleep, self._clock = sleep, clock
+
+    def play(self, should_stop: Callable[[], bool]) -> PlayResult:
+        """Play tries until ``should_stop()`` says so (asked before every step)."""
+        store = self._store
+        if not store.start_path.is_file():
+            raise NothingLearntError("there is no starting point yet: take over the game first")
+        if not store.checkpoint_path.is_file():
+            raise NothingLearntError("the lab has learnt nothing about this game yet: press Learn")
+        env = PracticeEnv(
+            self._adapter, self._map, store.start_path, hold=self._hold, seed=self._seed
+        )
+        policy = Policy.load(store.checkpoint_path, self._device, moves=len(env.moves))
+        pace = _Pace(self._step_seconds, self._sleep, self._clock)
+        tries, frames = 0, 0
+        best: float | None = None
+        seen = env.reset()
+        made = [0] * env.idle_begun
+        frames += env.idle_begun * self._hold
+        while not should_stop():
+            move = int(policy.act(seen[None])[0][0])
+            seen, _, ended, attempt = env.step(move)
+            made.append(move)
+            frames += self._hold
+            pace.wait()
+            if ended and attempt is not None:
+                gained = attempt.progress if self._map.progress_names else attempt.score
+                store.save_run(
+                    Run(tuple(made), self._hold, gained, attempt.levels, attempt.lost_life)
+                )
+                tries += 1
+                best = gained if best is None else max(best, gained)
+                made = [0] * env.idle_begun
+                frames += env.idle_begun * self._hold
+                policy = Policy.load(store.checkpoint_path, self._device, moves=len(env.moves))
+        return PlayResult(tries, best or 0.0, frames)
+
+
+def replay(
+    adapter: EmulatorAdapter,
+    store: LearningStore,
+    run: Run,
+    should_stop: Callable[[], bool],
+    *,
+    pace: float | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """Play a kept run again from the starting point, press for press; whether it got to its
+    end (False if stopped). Nothing is written to the game."""
+    if not store.start_path.is_file():
+        raise NothingLearntError("there is no starting point to play the run from")
+    moves = moves_for(adapter.capabilities.buttons)
+    if any(move >= len(moves) for move in run.moves):
+        raise NothingLearntError("the run has a move this pad has not")
+    adapter.load_state_file(store.start_path)
+    step = _Pace(run.hold / FRAMES_A_SECOND if pace is None else pace, sleep, clock)
+    for move in run.moves:
+        if should_stop():
+            return False
+        adapter.play_step(moves[move], run.hold)
+        step.wait()
+    return True

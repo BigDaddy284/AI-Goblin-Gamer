@@ -1,0 +1,173 @@
+"""T-765: what a game's learning leaves on disk: the starting point, the learner's file, how
+far it got over time, and the last five runs."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
+from ai_goblin_gamer.storage.learning import RUNS_KEPT, CurvePoint, LearningStore, Run
+
+GAME = GameId("NES", "sha1", "a" * 40)
+OTHER = GameId("NES", "sha1", "b" * 40)
+
+
+def a_run(progress: float = 1.0, moves: tuple[int, ...] = (0, 4, 4, 7)) -> Run:
+    return Run(moves=moves, hold=4, progress=progress, levels=1, lost_life=False)
+
+
+def test_each_game_has_its_own_folder(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    assert store.root == tmp_path / "learning" / GAME.key
+    assert store.root.is_dir()
+    assert store.checkpoint_path.parent == store.start_path.parent == store.root
+    assert LearningStore(tmp_path, OTHER).root != store.root
+
+
+def test_what_is_not_a_game_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(InvalidValueError):
+        LearningStore(tmp_path, "game")  # type: ignore[arg-type]
+
+
+def test_a_folder_that_cannot_be_made_is_a_storage_error(tmp_path: Path) -> None:
+    (tmp_path / "learning").write_text("a file in the way")
+    with pytest.raises(StorageError):
+        LearningStore(tmp_path, GAME)
+
+
+def test_the_curve_is_kept_in_order_and_survives_a_new_store(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    assert store.curve() == []
+    points = [CurvePoint(1000 * n, 60.0 * n, 2.5 * n, n / 10) for n in range(1, 4)]
+    for point in points:
+        store.append_curve(point)
+    assert LearningStore(tmp_path, GAME).curve() == points
+
+
+def test_a_damaged_line_of_the_curve_is_left_out(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.append_curve(CurvePoint(1, 1.0, 1.0, 0.0))
+    with store.curve_path.open("a") as out:
+        out.write('{"frames": 2, "seco')  # the app was closed mid-line
+    assert store.curve() == [CurvePoint(1, 1.0, 1.0, 0.0)]
+    store.append_curve(CurvePoint(3, 3.0, 3.0, 0.0))
+    assert [p.frames for p in store.curve()] == [1, 3]
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        (-1, 0.0, 0.0, 0.0),
+        (1, -1.0, 0.0, 0.0),
+        (1, 1.0, float("nan"), 0.0),
+        (1, 1.0, 0.0, 1.5),
+        (True, 1.0, 0.0, 0.0),
+    ],
+)
+def test_a_point_that_makes_no_sense_is_refused(point: tuple[float, ...]) -> None:
+    with pytest.raises(InvalidValueError):
+        CurvePoint(*point)  # type: ignore[arg-type]
+
+
+def test_a_run_is_saved_and_read_back_newest_first(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    first = store.save_run(a_run(1.0))
+    second = store.save_run(a_run(2.0, moves=(1, 2, 3)))
+    assert first != second
+    runs = LearningStore(tmp_path, GAME).runs()
+    assert [run_id for run_id, _ in runs] == [second, first]
+    assert runs[0][1] == a_run(2.0, moves=(1, 2, 3))
+
+
+def test_only_the_last_five_runs_are_kept(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    ids = [store.save_run(a_run(float(n))) for n in range(8)]
+    assert RUNS_KEPT == 5
+    assert [run_id for run_id, _ in store.runs()] == ids[:2:-1]
+    assert len(list(store.runs_folder.iterdir())) == 5
+
+
+def test_a_kept_run_is_copied_out_and_stays(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    run_id = store.save_run(a_run())
+    kept = store.keep_run(run_id, tmp_path / "mine")
+    assert kept.parent == tmp_path / "mine"
+    assert kept.read_bytes() == (store.runs_folder / f"{run_id}.json").read_bytes()
+    for n in range(6):
+        store.save_run(a_run(float(n)))
+    assert kept.exists()
+
+
+def test_keeping_a_run_that_is_gone_is_a_storage_error(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    with pytest.raises(StorageError, match="no run"):
+        store.keep_run("000001", tmp_path / "mine")
+    with pytest.raises(StorageError, match="no run"):
+        store.keep_run("../start", tmp_path / "mine")
+
+
+def test_a_damaged_run_file_is_left_out(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    good = store.save_run(a_run())
+    (store.runs_folder / "000099.json").write_text("{half")
+    assert [run_id for run_id, _ in store.runs()] == [good]
+    assert store.save_run(a_run()) == "000100"  # numbering goes on past it
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"moves": (), "hold": 4},
+        {"moves": (0, -1), "hold": 4},
+        {"moves": (0, True), "hold": 4},
+        {"moves": (0,), "hold": 0},
+        {"moves": (0,), "hold": 4, "levels": -1},
+        {"moves": [0], "hold": 4},
+    ],
+)
+def test_a_run_that_makes_no_sense_is_refused(run: dict[str, object]) -> None:
+    with pytest.raises(InvalidValueError):
+        Run(**{"progress": 0.0, "levels": 0, "lost_life": False, **run})  # type: ignore[arg-type]
+
+
+def test_size_counts_every_file(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    assert store.size_bytes() == 0
+    store.checkpoint_path.write_bytes(bytes(1000))
+    store.start_path.write_bytes(bytes(300))
+    store.save_run(a_run())
+    assert store.size_bytes() == 1300 + (store.runs_folder / "000001.json").stat().st_size
+
+
+def test_trim_removes_leftovers_then_the_oldest_runs_and_never_the_learning(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.checkpoint_path.write_bytes(bytes(5000))
+    store.start_path.write_bytes(bytes(500))
+    store.append_curve(CurvePoint(1, 1.0, 1.0, 0.0))
+    (store.root / "learning.pt.tmp").write_bytes(bytes(2000))  # a save that was cut off
+    ids = [store.save_run(a_run(moves=tuple(range(200)))) for _ in range(4)]
+    one = (store.runs_folder / f"{ids[0]}.json").stat().st_size
+    fixed = 5500 + store.curve_path.stat().st_size
+    freed = store.trim(fixed + 2 * one)
+    assert freed == 2000 + 2 * one
+    assert not (store.root / "learning.pt.tmp").exists()
+    assert [run_id for run_id, _ in store.runs()] == [ids[3], ids[2]]
+    assert store.trim(10) == 2 * one  # everything that may go has gone
+    assert store.checkpoint_path.exists()
+    assert store.start_path.exists()
+    assert store.curve() != []
+    assert store.trim(10) == 0
+
+
+def test_trim_under_the_cap_removes_nothing(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.save_run(a_run())
+    assert store.trim() == 0
+    assert len(store.runs()) == 1
+
+
+def test_a_cap_that_makes_no_sense_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(InvalidValueError):
+        LearningStore(tmp_path, GAME).trim(-1)

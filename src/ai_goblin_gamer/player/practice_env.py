@@ -142,10 +142,16 @@ class PracticeEnv:
         names = [region.name for region in caps.regions]
         self._region = caps.region(MAIN_MEMORY if MAIN_MEMORY in names else names[0])
         self._frames: list[Picture] = []
+        self.screen: ScreenImage | None = None  # the latest screen, as the emulator gave it
         self._values: dict[str, int] = {}
         self._rules: dict[str, DoneRule] = {}
         self._steps = self._idle = self._levels = 0
         self._progress = self._score = 0.0
+
+    @property
+    def progress(self) -> float:
+        """Ground gained so far in this attempt."""
+        return self._progress
 
     def reset(self) -> Picture:
         """Begin an attempt at the starting point; its first picture, (STACK, SIDE, SIDE)."""
@@ -165,6 +171,7 @@ class PracticeEnv:
         }
         self._steps = self._idle = self._levels = 0
         self._progress = self._score = 0.0
+        self.screen = screen
         self._frames = [shrink(screen)] * STACK
         return np.stack(self._frames)
 
@@ -177,7 +184,7 @@ class PracticeEnv:
             raise InvalidValueError("a move is a whole number")
         if not 0 <= move < len(self.moves):
             raise InvalidValueError(f"there is no move {move}: 0 to {len(self.moves) - 1}")
-        screen = self._adapter.play_step(self.moves[int(move)], self._hold)
+        screen = self.screen = self._adapter.play_step(self.moves[int(move)], self._hold)
         before, now = self._values, self._read()
         self._values = now
         reward, lost = self._reward(before, now)

@@ -1,0 +1,190 @@
+"""What a game's learning leaves on disk (T-765), in ``<folder>/learning/<game key>/``:
+
+- ``start.State``: the user's starting point, a file the emulator wrote (never read here);
+- ``learning.pt``: the learner's file, written by ``player.learner`` (never read here);
+- ``curve.jsonl``: how far the lab got over time, a line a point;
+- ``runs/``: the last ``RUNS_KEPT`` runs, as the moves the lab made. Older ones are deleted
+  as new ones come; a run the user wants is copied out with ``keep_run``.
+
+``trim`` holds the folder under a cap by deleting what can be made again (a cut-off save,
+then the oldest runs); the learning itself, the starting point and the curve are never
+deleted. Storage knows nothing about emulators or learners: paths and plain records only.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import shutil
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
+
+__all__ = ["DISK_CAP", "RUNS_KEPT", "CurvePoint", "LearningStore", "Run"]
+
+RUNS_KEPT = 5
+DISK_CAP = 5 * 2**30
+_RUN_ID = re.compile(r"\d{6}")
+
+
+def _whole(value: object, name: str, least: int = 0) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < least:
+        raise InvalidValueError(f"{name} must be a whole number of at least {least}")
+
+
+def _amount(value: object, name: str, most: float = math.inf) -> None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise InvalidValueError(f"{name} must be a number")
+    if value > most:
+        raise InvalidValueError(f"{name} must be at most {most}")
+
+
+@dataclass(frozen=True)
+class CurvePoint:
+    """After ``frames`` frames and ``seconds`` of practice: the mean ground gained in the
+    latest attempts, and the share of them that cleared a level."""
+
+    frames: int
+    seconds: float
+    progress: float
+    cleared: float
+
+    def __post_init__(self) -> None:
+        _whole(self.frames, "frames")
+        _amount(self.seconds, "seconds")
+        _amount(self.progress, "progress")
+        _amount(self.cleared, "cleared", 1.0)
+        if self.seconds < 0 or self.cleared < 0:
+            raise InvalidValueError("seconds and cleared must not be below 0")
+
+
+@dataclass(frozen=True)
+class Run:
+    """One run the lab played: its moves (each held ``hold`` frames) and how it went."""
+
+    moves: tuple[int, ...]
+    hold: int
+    progress: float
+    levels: int
+    lost_life: bool
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.moves, tuple) or not self.moves:
+            raise InvalidValueError("a run has at least one move, as a tuple")
+        for move in self.moves:
+            _whole(move, "a move")
+        _whole(self.hold, "hold", 1)
+        _whole(self.levels, "levels")
+        _amount(self.progress, "progress")
+        if not isinstance(self.lost_life, bool):
+            raise InvalidValueError("lost_life must be True or False")
+
+
+class LearningStore:
+    def __init__(self, folder: Path, game: GameId) -> None:
+        if not isinstance(game, GameId):
+            raise InvalidValueError(f"expected a GameId, got {game!r}")
+        self.game = game
+        self.root = Path(folder) / "learning" / game.key
+        self.runs_folder = self.root / "runs"
+        self.checkpoint_path = self.root / "learning.pt"
+        self.start_path = self.root / "start.State"
+        self.curve_path = self.root / "curve.jsonl"
+        try:
+            self.runs_folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise StorageError(f"the learning folder can't be made: {exc}") from exc
+
+    # --- the curve ----------------------------------------------------------------------------
+
+    def append_curve(self, point: CurvePoint) -> None:
+        if not isinstance(point, CurvePoint):
+            raise InvalidValueError("the curve takes CurvePoints")
+        try:
+            ends_whole = not self.curve_path.exists() or self.curve_path.read_bytes()[-1:] in (
+                b"",
+                b"\n",
+            )
+            with self.curve_path.open("a", encoding="utf-8") as out:
+                out.write(("" if ends_whole else "\n") + json.dumps(asdict(point)) + "\n")
+        except OSError as exc:
+            raise StorageError(f"the curve can't be written: {exc}") from exc
+
+    def curve(self) -> list[CurvePoint]:
+        """Every point, oldest first; a line that was cut off is left out."""
+        try:
+            lines = self.curve_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        points = []
+        for line in lines:
+            try:
+                points.append(CurvePoint(**json.loads(line)))
+            except (ValueError, TypeError):
+                continue
+        return points
+
+    # --- the runs -----------------------------------------------------------------------------
+
+    def _run_files(self) -> list[Path]:
+        """Oldest first."""
+        return sorted(p for p in self.runs_folder.glob("*.json") if _RUN_ID.fullmatch(p.stem))
+
+    def save_run(self, run: Run) -> str:
+        """Keep ``run`` and delete all but the newest ``RUNS_KEPT``; the run's id."""
+        if not isinstance(run, Run):
+            raise InvalidValueError("a run to save is a Run")
+        files = self._run_files()
+        run_id = f"{(int(files[-1].stem) if files else 0) + 1:06d}"
+        path = self.runs_folder / f"{run_id}.json"
+        temp = path.with_suffix(".tmp")
+        try:
+            temp.write_text(json.dumps(asdict(run)), encoding="utf-8")
+            temp.replace(path)
+            for old in [*files, path][:-RUNS_KEPT]:
+                old.unlink(missing_ok=True)
+        except OSError as exc:
+            raise StorageError(f"the run can't be saved: {exc}") from exc
+        return run_id
+
+    def runs(self) -> list[tuple[str, Run]]:
+        """The kept runs, newest first; a damaged file is left out."""
+        found = []
+        for path in reversed(self._run_files()):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                found.append((path.stem, Run(**{**record, "moves": tuple(record["moves"])})))
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+        return found
+
+    def keep_run(self, run_id: str, to: Path) -> Path:
+        """Copy a run into the folder ``to`` (made if need be), out of reach of the tidying."""
+        path = self.runs_folder / f"{run_id}.json"
+        if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id) or not path.is_file():
+            raise StorageError(f"there is no run {run_id!r} any more")
+        try:
+            to.mkdir(parents=True, exist_ok=True)
+            return Path(shutil.copy2(path, to / f"{self.game.key}-run-{run_id}.json"))
+        except OSError as exc:
+            raise StorageError(f"the run can't be copied: {exc}") from exc
+
+    # --- the disk -----------------------------------------------------------------------------
+
+    def size_bytes(self) -> int:
+        return sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file())
+
+    def trim(self, cap: int = DISK_CAP) -> int:
+        """Bring the folder under ``cap`` bytes if deleting leftovers and old runs can; the
+        bytes freed."""
+        _whole(cap, "the cap")
+        freed = 0
+        for path in [*self.root.rglob("*.tmp"), *self._run_files()]:
+            if self.size_bytes() <= cap:
+                break
+            size = path.stat().st_size
+            path.unlink(missing_ok=True)
+            freed += size
+        return freed

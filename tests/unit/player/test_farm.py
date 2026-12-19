@@ -1,0 +1,302 @@
+"""T-765: the practice farm: several copies of the game practising at once for one learner.
+The copies here are a made-up game (``line_game``)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from line_game import MAP, Line, X
+
+from ai_goblin_gamer.adapters import ScreenImage
+from ai_goblin_gamer.core import AdapterError, GameId, InvalidValueError
+from ai_goblin_gamer.player.farm import Farm, FarmError, copies_for, rest_seconds
+from ai_goblin_gamer.storage.learning import LearningStore
+
+GAME = GameId("TEST", "crc32", "763a0001")
+ROLLOUT, HOLD = 8, 4
+
+
+class Copies:
+    """Makes the farm's copies and remembers them."""
+
+    def __init__(self, line: type[Line] = Line, broken: frozenset[int] = frozenset()) -> None:
+        self.made: list[tuple[int, Line]] = []
+        self.line = line
+        self.broken = broken
+
+    def __call__(self, index: int) -> Line:
+        if index in self.broken:
+            raise AdapterError(f"copy {index} would not start")
+        game = self.line()
+        game.connect()
+        self.made.append((index, game))
+        return game
+
+    def of(self, index: int) -> list[Line]:
+        return [game for i, game in self.made if i == index]
+
+
+class Brittle(Line):
+    """A copy whose emulator is closed after 100 frames of work, the first time only."""
+
+    broke = False
+    worked = 0
+
+    def _do_advance_frames(self, count: int) -> None:
+        self.worked += count
+        if self.worked > 100 and not Brittle.broke:
+            Brittle.broke = True
+            raise AdapterError("lost the emulator")
+        super()._do_advance_frames(count)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> LearningStore:
+    store = LearningStore(tmp_path, GAME)
+    game = Line()
+    game.connect()
+    game.take_over()
+    game.ram[X] = 10
+    game.save_state_file(store.start_path)
+    return store
+
+
+def farm_of(store: LearningStore, copies: Copies, count: int = 2, **settings: object) -> Farm:
+    chosen = {
+        "rollout": ROLLOUT,
+        "hold": HOLD,
+        "checkpoint_seconds": 0.0,
+        "max_steps": 5,
+        **settings,
+    }
+    return Farm(copies, count, store, MAP, **chosen)  # type: ignore[arg-type]
+
+
+def wait_for(what: Callable[[], bool], seconds: float = 30.0) -> None:
+    end = time.monotonic() + seconds
+    while not what():
+        assert time.monotonic() < end, "waited too long"
+        time.sleep(0.01)
+
+
+def test_frames_are_counted_exactly_and_the_learning_is_saved_at_the_stop(
+    store: LearningStore,
+) -> None:
+    copies = Copies()
+    farm = farm_of(store, copies)
+    assert farm.status().state == "stopped"
+    farm.start()
+    wait_for(lambda: farm.status().frames >= 3 * ROLLOUT * 2 * HOLD)
+    farm.stop()
+    status = farm.status()
+    assert status.state == "stopped"
+    assert status.frames == farm.updates * ROLLOUT * 2 * HOLD
+    assert status.copies == 0
+    assert store.checkpoint_path.is_file()
+    assert all(not game.is_connected for _, game in copies.made)
+    assert [index for index, _ in copies.made] == [0, 1]
+
+
+def test_the_curve_gets_a_point_at_each_checkpoint(store: LearningStore) -> None:
+    farm = farm_of(store, Copies())
+    farm.start()
+    wait_for(lambda: len(store.curve()) >= 2)
+    farm.stop()
+    curve = store.curve()
+    assert [p.frames for p in curve] == sorted({p.frames for p in curve})
+    assert all(p.frames % (ROLLOUT * 2 * HOLD) == 0 and 0 <= p.cleared <= 1 for p in curve)
+    assert farm.status().last_point == curve[-1]
+    assert farm.status().attempts > 0
+
+
+def test_pause_stops_the_stepping_and_resume_carries_on(store: LearningStore) -> None:
+    copies = Copies()
+    farm = farm_of(store, copies)
+    farm.start()
+    wait_for(lambda: farm.status().frames > 0)
+    farm.pause()
+    wait_for(lambda: farm.status().state == "paused")
+    at = [game.frame for _, game in copies.made], farm.status().frames
+    time.sleep(0.3)
+    assert ([game.frame for _, game in copies.made], farm.status().frames) == at
+    farm.resume()
+    wait_for(lambda: farm.status().frames > at[1])
+    assert farm.status().state == "learning"
+    farm.stop()
+
+
+def test_a_copy_that_dies_is_started_again_and_the_others_carry_on(store: LearningStore) -> None:
+    Brittle.broke = False
+    copies = Copies(Brittle)
+    farm = farm_of(store, copies)
+    farm.start()
+    wait_for(lambda: Brittle.broke and farm.status().frames >= 4 * ROLLOUT * 2 * HOLD)
+    status = farm.status()
+    farm.stop()
+    assert status.copies == 2
+    assert len(copies.made) == 3  # one copy was made a second time
+    assert "started again" in status.message
+    assert status.state == "learning"
+
+
+def test_a_copy_that_will_not_start_is_left_out_and_said(store: LearningStore) -> None:
+    farm = farm_of(store, Copies(broken=frozenset({1})))
+    farm.start()
+    wait_for(lambda: farm.status().frames >= 2 * ROLLOUT * HOLD)
+    status = farm.status()
+    farm.stop()
+    assert status.copies == 1
+    assert "1 of 2" in status.message
+
+
+def test_with_no_copy_at_all_the_farm_says_so_and_keeps_trying(store: LearningStore) -> None:
+    copies = Copies(broken=frozenset({0}))
+    farm = farm_of(store, copies, count=1, retry_seconds=0.01)
+    farm.start()
+    wait_for(lambda: "no copy" in farm.status().message)
+    assert farm.status().state == "learning"
+    copies.broken = frozenset()
+    wait_for(lambda: farm.status().frames > 0)
+    farm.stop()
+
+
+def test_a_new_farm_carries_on_from_the_saved_learning(store: LearningStore) -> None:
+    first = farm_of(store, Copies())
+    first.start()
+    wait_for(lambda: first.status().frames >= 2 * ROLLOUT * 2 * HOLD)
+    first.stop()
+    done, updates, points = first.status().frames, first.updates, store.curve()
+    second = farm_of(store, Copies())
+    assert second.status().frames == 0
+    second.start()
+    wait_for(lambda: second.status().frames > done)
+    second.stop()
+    assert second.updates > updates
+    assert store.curve()[: len(points)] == points
+    assert second.status().seconds >= first.status().seconds
+
+
+def test_a_half_written_save_is_ignored(store: LearningStore) -> None:
+    (store.root / "learning.pt.tmp").write_bytes(b"cut off")
+    farm = farm_of(store, Copies())
+    farm.start()
+    wait_for(lambda: farm.status().frames > 0)
+    farm.stop()
+    assert farm.status().message == ""
+
+
+def test_learning_that_cannot_be_read_is_put_aside_not_lost(store: LearningStore) -> None:
+    store.checkpoint_path.write_bytes(b"not a learner's file")
+    farm = farm_of(store, Copies())
+    farm.start()
+    wait_for(lambda: farm.status().frames > 0)
+    message = farm.status().message
+    farm.stop()
+    assert "put aside" in message
+    assert (store.root / "learning.unreadable.pt").read_bytes() == b"not a learner's file"
+    assert store.checkpoint_path.stat().st_size > 1000
+
+
+def test_more_or_fewer_copies_can_be_asked_for_while_it_runs(store: LearningStore) -> None:
+    copies = Copies()
+    farm = farm_of(store, copies, count=1)
+    farm.start()
+    wait_for(lambda: farm.status().frames > 0)
+    farm.set_copies(3)
+    wait_for(lambda: farm.status().copies == 3)
+    farm.set_copies(2)
+    wait_for(lambda: farm.status().copies == 2)
+    gone = copies.of(2)[0]
+    wait_for(lambda: not gone.is_connected)
+    farm.stop()
+    assert sorted({index for index, _ in copies.made}) == [0, 1, 2]
+
+
+def test_the_picture_is_of_a_copy_at_work(store: LearningStore) -> None:
+    farm = farm_of(store, Copies())
+    assert farm.picture() is None
+    farm.start()
+    wait_for(lambda: farm.picture() is not None)
+    picture = farm.picture()
+    farm.stop()
+    assert isinstance(picture, ScreenImage)
+    assert (picture.width, picture.height) == (16, 12)
+
+
+def test_no_copy_ever_has_its_memory_written(store: LearningStore) -> None:
+    copies = Copies()
+    farm = farm_of(store, copies)
+    farm.start()
+    wait_for(lambda: farm.status().frames >= 3 * ROLLOUT * 2 * HOLD)
+    farm.stop()
+    assert all(game.wrote is False for _, game in copies.made)
+
+
+def test_without_a_starting_point_the_farm_will_not_start(tmp_path: Path) -> None:
+    farm = farm_of(LearningStore(tmp_path, GAME), Copies())
+    with pytest.raises(FarmError, match="starting point"):
+        farm.start()
+    assert farm.status().state == "stopped"
+
+
+def test_starting_twice_is_refused_and_stopping_twice_is_fine(store: LearningStore) -> None:
+    farm = farm_of(store, Copies())
+    farm.start()
+    with pytest.raises(FarmError, match="already"):
+        farm.start()
+    farm.stop()
+    farm.stop()
+
+
+def test_a_farm_that_was_stopped_can_be_started_again(store: LearningStore) -> None:
+    farm = farm_of(store, Copies())
+    farm.start()
+    wait_for(lambda: farm.status().frames > 0)
+    farm.stop()
+    done = farm.status().frames
+    farm.start()
+    wait_for(lambda: farm.status().frames > done)
+    farm.stop()
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"count": 0},
+        {"count": True},
+        {"rollout": 0},
+        {"rest": 1.0},
+        {"rest": -0.1},
+        {"checkpoint_seconds": -1.0},
+    ],
+)
+def test_settings_that_make_no_sense_are_refused(
+    store: LearningStore, settings: dict[str, Any]
+) -> None:
+    with pytest.raises(InvalidValueError):
+        farm_of(store, Copies(), **settings)
+
+
+def test_asking_for_no_copies_is_refused(store: LearningStore) -> None:
+    farm = farm_of(store, Copies())
+    for bad in (0, -1, True, 1.5):
+        with pytest.raises(InvalidValueError):
+            farm.set_copies(bad)  # type: ignore[arg-type]
+
+
+def test_how_many_copies_each_way_of_working_runs() -> None:
+    assert copies_for("pc", 16) == 2
+    assert copies_for("pc", 2) == 2
+    assert [copies_for("away", cpus) for cpus in (1, 4, 8, 14, 32)] == [2, 2, 6, 12, 12]
+    with pytest.raises(InvalidValueError):
+        copies_for("asleep", 8)
+
+
+def test_resting_half_the_time_rests_as_long_as_it_worked() -> None:
+    assert rest_seconds(3.0, 0.5) == pytest.approx(3.0)
+    assert rest_seconds(3.0, 0.0) == 0.0
+    assert rest_seconds(3.0, 0.25) == pytest.approx(1.0)

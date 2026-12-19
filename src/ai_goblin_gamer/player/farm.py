@@ -1,0 +1,390 @@
+"""The practice farm (T-765): several copies of the game practising at once for one learner.
+
+Each copy is an emulator running the game, given by ``make_adapter(index)`` already connected;
+the farm loads the user's starting point into it and steps it with ``PracticeEnv``. One thread
+runs the farm: for each step it asks the policy for every copy's move, has the copies make
+their moves side by side, and after ``rollout`` steps hands what they played to the learner.
+Every ``checkpoint_seconds`` the learning is saved and a point added to the game's curve.
+
+A copy that fails is closed and made again while the others wait; one that can't be made is
+left out and tried again later. Pausing stops the stepping at the next step. Nothing is ever
+written to a game. ``rest`` is the share of the time the farm does nothing, so that the PC
+stays the user's.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.core import GoblinError, InvalidValueError
+from ai_goblin_gamer.player.learner import Learner, Rollout
+from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
+from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
+from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore
+from ai_goblin_gamer.understanding.value_maps import ValueMap
+
+__all__ = ["COPIES_MOST", "Farm", "FarmError", "FarmStatus", "copies_for", "rest_seconds"]
+
+COPIES_MOST = 12
+RECENT = 100  # a curve point is the mean of this many of the latest attempts
+MODES = {"pc": 0.5, "away": 0.0}  # the way of working -> the share of the time at rest
+
+
+class FarmError(GoblinError):
+    """The farm can't do what was asked as things stand."""
+
+
+def copies_for(mode: str, cpus: int) -> int:
+    """How many copies practise: two while the user is at the PC; when away, all the
+    processor's cores but two, at least two and at most ``COPIES_MOST``."""
+    if mode not in MODES:
+        raise InvalidValueError(f"the way of working is one of {sorted(MODES)}")
+    return 2 if mode == "pc" else max(2, min(COPIES_MOST, cpus - 2))
+
+
+def rest_seconds(busy: float, rest: float) -> float:
+    """How long to rest after ``busy`` seconds of work, to be at rest ``rest`` of the time."""
+    return busy * rest / (1.0 - rest)
+
+
+@dataclass(frozen=True)
+class FarmStatus:
+    state: str  # "stopped", "learning", "paused" or "failed"
+    frames: int  # practised in all, over every session
+    seconds: float  # of practice in all
+    frames_per_hour: float  # in this session
+    copies: int  # practising now
+    attempts: int  # ended in all
+    last_point: CurvePoint | None
+    message: str
+
+
+@dataclass
+class _Copy:
+    adapter: EmulatorAdapter
+    env: PracticeEnv
+    seen: Picture
+
+
+def _number(value: object, name: str, least: float, below: float | None = None) -> None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < least:
+        raise InvalidValueError(f"{name} must be a number of at least {least}")
+    if below is not None and value >= below:
+        raise InvalidValueError(f"{name} must be below {below}")
+
+
+def _count(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise InvalidValueError(f"{name} must be a whole number of at least 1")
+    return value
+
+
+class Farm:
+    def __init__(  # noqa: PLR0913
+        self,
+        make_adapter: Callable[[int], EmulatorAdapter],
+        copies: int,
+        store: LearningStore,
+        value_map: ValueMap,
+        *,
+        device: str = "cpu",
+        rollout: int = 128,
+        hold: int = 4,
+        rest: float = 0.0,
+        checkpoint_seconds: float = 300.0,
+        retry_seconds: float = 5.0,
+        max_steps: int = 6000,
+        idle_steps: int = 450,
+        disk_cap: int = DISK_CAP,
+        seed: int = 0,
+    ) -> None:
+        self._make = make_adapter
+        self._wanted = _count(copies, "copies")
+        self._store = store
+        self._map = value_map
+        self._device = device
+        self._rollout = _count(rollout, "rollout")
+        self._hold = hold
+        _number(rest, "rest", 0.0, 1.0)
+        _number(checkpoint_seconds, "checkpoint_seconds", 0.0)
+        _number(retry_seconds, "retry_seconds", 0.0)
+        self._rest = float(rest)
+        self._every = float(checkpoint_seconds)
+        self._retry = float(retry_seconds)
+        self._env_settings = {"hold": hold, "max_steps": max_steps, "idle_steps": idle_steps}
+        self._disk_cap = disk_cap
+        self._seed = seed
+        self._copies: dict[int, _Copy] = {}
+        self._tried: dict[int, float] = {}  # when a copy that would not start was last tried
+        self._learner: Learner | None = None
+        self._thread: threading.Thread | None = None
+        self._stopping = threading.Event()
+        self._running = threading.Event()  # clear while paused
+        self._running.set()
+        self._recent: deque[Attempt] = deque(maxlen=RECENT)
+        self._state = "stopped"
+        self._frames = self._attempts = self._session_frames = 0
+        self._seconds = self._session_seconds = 0.0
+        self._last_point: CurvePoint | None = None
+        self._copy_note = self._event_note = ""
+        self.updates = 0
+
+    # --- what the window asks -----------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            raise FarmError("the farm is already running")
+        if not self._store.start_path.is_file():
+            raise FarmError("there is no starting point yet: take over the game first")
+        self._stopping.clear()
+        self._running.set()
+        self._session_frames, self._session_seconds = 0, 0.0
+        self._copy_note = self._event_note = ""
+        self._state = "learning"
+        self._thread = threading.Thread(target=self._run, name="practice farm", daemon=True)
+        self._thread.start()
+
+    def pause(self) -> None:
+        self._running.clear()
+
+    def resume(self) -> None:
+        self._running.set()
+
+    def stop(self) -> None:
+        """Stop, save the learning and close the copies; returns when that is done."""
+        self._stopping.set()
+        self._running.set()
+        if self._thread is not None:
+            self._thread.join()
+
+    def set_copies(self, copies: int) -> None:
+        """Practise with this many copies from the next rollout on."""
+        self._wanted = _count(copies, "copies")
+
+    def set_rest(self, rest: float) -> None:
+        _number(rest, "rest", 0.0, 1.0)
+        self._rest = float(rest)
+
+    def status(self) -> FarmStatus:
+        rate = self._session_frames / self._session_seconds * 3600 if self._session_seconds else 0.0
+        message = " ".join(note for note in (self._copy_note, self._event_note) if note)
+        return FarmStatus(
+            self._state,
+            self._frames,
+            self._seconds,
+            rate,
+            len(self._copies),
+            self._attempts,
+            self._last_point,
+            message,
+        )
+
+    def picture(self) -> ScreenImage | None:
+        """The latest screen of the copy that has got furthest in its attempt."""
+        copies = list(self._copies.values())
+        if not copies:
+            return None
+        return max(copies, key=lambda copy: copy.env.progress).env.screen
+
+    # --- the farm's own thread ----------------------------------------------------------------
+
+    def _run(self) -> None:
+        failed = False
+        try:
+            with ThreadPoolExecutor(max_workers=COPIES_MOST, thread_name_prefix="copy") as pool:
+                last_save = time.monotonic()
+                while not self._stopping.is_set():
+                    self._fit_copies()
+                    if not self._copies:
+                        self._stopping.wait(self._retry)
+                        continue
+                    began = time.monotonic()
+                    played = self._play(pool)
+                    if played is None:
+                        continue
+                    rollout, paused = played
+                    assert self._learner is not None
+                    self._learner.update(rollout)
+                    self.updates = self._learner.updates
+                    frames = rollout.moves.size * self._hold
+                    busy = time.monotonic() - began - paused
+                    self._frames += frames
+                    self._session_frames += frames
+                    self._seconds += busy
+                    self._session_seconds += busy
+                    if time.monotonic() - last_save >= self._every:
+                        self._save()
+                        last_save = time.monotonic()
+                    self._stopping.wait(rest_seconds(busy, self._rest))
+        except Exception as exc:
+            failed = True
+            self._event_note = f"Learning stopped: {exc}"
+        finally:
+            with contextlib.suppress(GoblinError):
+                self._save()
+            for index in list(self._copies):
+                self._close(index)
+            self._state = "failed" if failed else "stopped"
+
+    def _fit_copies(self) -> None:
+        wanted = self._wanted
+        for index in [i for i in self._copies if i >= wanted]:
+            self._close(index)
+        problems = []
+        for index in range(wanted):
+            if index in self._copies:
+                continue
+            if time.monotonic() - self._tried.get(index, -self._retry) < self._retry:
+                problems.append(f"copy {index} would not start")
+                continue
+            problem = self._open(index)
+            if problem:
+                self._tried[index] = time.monotonic()
+                problems.append(problem)
+        if not problems:
+            self._copy_note = ""
+        elif not self._copies:
+            self._copy_note = f"There is no copy of the game to practise on: {problems[0]}."
+        else:
+            self._copy_note = (
+                f"{len(self._copies)} of {wanted} copies are practising: {problems[0]}."
+            )
+
+    def _open(self, index: int) -> str:
+        """Make copy ``index`` and begin its first attempt; what went wrong, if anything."""
+        adapter = None
+        try:
+            adapter = self._make(index)
+            env = PracticeEnv(
+                adapter,
+                self._map,
+                self._store.start_path,
+                seed=self._seed + index,
+                **self._env_settings,
+            )
+            self._ensure_learner(len(env.moves))
+            self._copies[index] = _Copy(adapter, env, env.reset())
+        except GoblinError as exc:
+            if adapter is not None:
+                with contextlib.suppress(GoblinError):
+                    adapter.disconnect()
+            return f"copy {index} would not start ({exc})"
+        return ""
+
+    def _close(self, index: int) -> None:
+        copy = self._copies.pop(index)
+        with contextlib.suppress(GoblinError):
+            copy.adapter.disconnect()
+
+    def _ensure_learner(self, moves: int) -> None:
+        if self._learner is not None:
+            if self._learner.policy.moves != moves:
+                raise FarmError(
+                    f"a copy has {moves} moves, the others {self._learner.policy.moves}"
+                )
+            return
+        path = self._store.checkpoint_path
+        if path.is_file():
+            try:
+                self._learner = Learner.load(path, self._device, moves=moves)
+                kept: dict[str, Any] = read_file(path).get("farm", {})
+                self._frames = int(kept.get("frames", 0))
+                self._seconds = float(kept.get("seconds", 0.0))
+                self._attempts = int(kept.get("attempts", 0))
+                self.updates = self._learner.updates
+                curve = self._store.curve()
+                self._last_point = curve[-1] if curve else None
+                return
+            except (PolicyError, ValueError, TypeError):
+                aside = path.with_name("learning.unreadable.pt")
+                path.replace(aside)
+                self._event_note = (
+                    f"The saved learning could not be read and was put aside as {aside.name}."
+                )
+        self._learner = Learner(Policy(moves, self._device, seed=self._seed), seed=self._seed)
+
+    def _play(self, pool: ThreadPoolExecutor) -> tuple[Rollout, float] | None:
+        """One rollout from every copy, and the seconds spent paused; None if it was cut
+        short (the farm is stopping, or a copy failed and was made again)."""
+        assert self._learner is not None
+        policy = self._learner.policy
+        order = sorted(self._copies)
+        copies = [self._copies[index] for index in order]
+        shape = (self._rollout, len(copies))
+        seen = np.zeros((*shape, *copies[0].seen.shape), np.uint8)
+        moves = np.zeros(shape, np.int64)
+        log_probs = np.zeros(shape, np.float32)
+        values = np.zeros(shape, np.float32)
+        rewards = np.zeros(shape, np.float32)
+        ends = np.zeros(shape, bool)
+        paused = 0.0
+        for t in range(self._rollout):
+            if not self._running.is_set():
+                waited = time.monotonic()
+                self._state = "paused"
+                self._running.wait()
+                self._state = "learning"
+                paused += time.monotonic() - waited
+            if self._stopping.is_set():
+                return None
+            seen[t] = np.stack([copy.seen for copy in copies])
+            moves[t], log_probs[t], values[t] = policy.act(seen[t])
+            results = list(pool.map(self._step, copies, moves[t]))
+            failed = [index for index, result in zip(order, results, strict=True) if result is None]
+            if failed:
+                for index in failed:
+                    self._close(index)
+                    problem = self._open(index)
+                    self._event_note = (
+                        f"Copy {index} stopped and was started again."
+                        if not problem
+                        else f"Copy {index} stopped and would not start again."
+                    )
+                    if problem:
+                        self._tried[index] = time.monotonic()
+                return None
+            for n, result in enumerate(results):
+                assert result is not None
+                copies[n].seen, rewards[t, n], ends[t, n], attempt = result
+                if attempt is not None:
+                    self._recent.append(attempt)
+                    self._attempts += 1
+        last = np.stack([copy.seen for copy in copies])
+        return Rollout(seen, moves, log_probs, values, rewards, ends, last), paused
+
+    @staticmethod
+    def _step(copy: _Copy, move: int) -> tuple[Picture, float, bool, Attempt | None] | None:
+        try:
+            return copy.env.step(int(move))
+        except GoblinError:
+            return None
+
+    def _save(self) -> None:
+        """Save the learning, add a point to the curve, and keep the folder under its cap."""
+        if self._learner is None:
+            return
+        try:
+            kept = {"frames": self._frames, "seconds": self._seconds, "attempts": self._attempts}
+            self._learner.save(self._store.checkpoint_path, {"farm": kept})
+            before = self._last_point.frames if self._last_point else -1
+            if self._recent and self._frames > before:
+                by_score = not self._map.progress_names
+                gained = [a.score if by_score else a.progress for a in self._recent]
+                cleared = sum(1 for a in self._recent if a.levels) / len(self._recent)
+                point = CurvePoint(self._frames, self._seconds, float(np.mean(gained)), cleared)
+                self._store.append_curve(point)
+                self._last_point = point
+            self._store.trim(self._disk_cap)
+        except GoblinError as exc:
+            self._event_note = f"The learning could not be saved: {exc}"
+            raise

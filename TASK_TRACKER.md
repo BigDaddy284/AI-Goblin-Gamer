@@ -4243,6 +4243,10 @@ After the user's run of 0.1.0rc28 the question was how the line gets further, no
 
 The user's unzip of `AI-Goblin-Gamer-0.2.0rc1-gpu` failed with "file name too long" (Windows' limit on path lengths; the learning engine's files sit deep). They were told to unzip in a short folder, and asked for the name to be cut to "AIGG" plus the version. `release_name` now gives `AIGG-<version>[-<flavour>]`; the tests that pin the name were changed first (7 failed, then pass; 72 packaging and version tests pass; lint, format, mypy clean). The next build carries the name.
 
+## T-770: a game kept in a zip finds its value map (the user's first try, 19 December 2026)
+
+On the user's PC, version 0.2.0rc1 opened game NES 33d23c2f in EmuHawk and saved the starting point, then said "This game has no value map". The same game finds its map here, by the fingerprint of the game file past its 16-byte header. EmuHawk gave the same fingerprint as here, so the game inside is the same; the likeliest cause is that the user's file is an archive (EmuHawk opens those; the lab hashed the archive itself). `file_keys` now also gives the fingerprints of each file inside a zip (first 16 files, 64 MB each at most; bytes hashed only, as CLAUDE.md §5 allows). A .7z or .rar is not opened; the README says so. Tests first: a zipped made-up game (failed, then passes), a broken zip is treated as a plain file. Not yet confirmed by the user that their file is a zip.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

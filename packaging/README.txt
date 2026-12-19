@@ -90,7 +90,8 @@ If something looks wrong
   hidden copies of EmuHawk may be left running: end every EmuHawk in Task
   Manager, on its Details tab.
 - If the app says there is no value map for your game, that game can't be
-  learnt yet.
+  learnt yet. A game kept in a .zip is fine; one kept in a .7z or .rar is
+  not recognised: unpack it and choose the game file itself.
 - If EmuHawk doesn't open, press "Choose game" again and pick EmuHawk.exe
   when asked.
 

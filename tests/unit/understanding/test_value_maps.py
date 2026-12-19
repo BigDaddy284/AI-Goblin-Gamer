@@ -273,3 +273,30 @@ def test_the_shipped_maps_name_no_game_and_carry_their_licence() -> None:
     games = json.loads((folder / "nes.json").read_text())["games"]
     assert all(set(game) == {"data", "scenario"} for game in games.values())
     assert "MIT License" in (folder / "LICENSE.md").read_text()
+
+
+# --- a game kept in a zip (T-770: the user's first try found "no value map") ----------------
+
+
+def test_a_zipped_game_is_listed_under_the_game_inside(tmp_path: Path) -> None:
+    import zipfile  # noqa: PLC0415
+
+    body = b"H" * 16 + b"a made-up game" * 50
+    plain = tmp_path / "game.bin"
+    plain.write_bytes(body)
+    zipped = tmp_path / "game.zip"
+    with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("read me.txt", "notes")
+        archive.writestr("folder/game.bin", body)
+    keys = file_keys(zipped)
+    assert set(file_keys(plain)) <= set(keys)
+    assert hashlib.sha1(body[16:]).hexdigest() in keys
+
+
+def test_a_broken_zip_is_just_a_file(tmp_path: Path) -> None:
+    path = tmp_path / "game.zip"
+    path.write_bytes(b"PK\x03\x04 not really a zip")
+    assert file_keys(path) == (
+        hashlib.sha1(path.read_bytes()).hexdigest(),
+        hashlib.sha1(path.read_bytes()[16:]).hexdigest(),
+    )

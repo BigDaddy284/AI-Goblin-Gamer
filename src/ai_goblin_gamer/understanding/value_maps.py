@@ -12,9 +12,11 @@ A file that can't be read gives no map and a logged line, never an error."""
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import re
+import zipfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +27,8 @@ _LOG = logging.getLogger(__name__)
 _FOLDER = Path(__file__).parent.parent / "value_maps"
 _KIND = re.compile(r"([<>|=])([uidn])([1-8])")
 _PROGRESS = re.compile(r"progress|scroll(lo)?$")
+_ZIP_MEMBERS = 16  # a zip's first files are fingerprinted, no more
+_ZIP_MEMBER_MOST = 64 * 2**20  # and none bigger than this
 _HEADER = 16  # the maps' keys leave out a 16-byte header where the file has one
 
 
@@ -122,17 +126,30 @@ def _is_level(name: str) -> bool:
     return ("level" in name or "stage" in name) and "score" not in name and not name.endswith("hi")
 
 
+def _keys_of(data: bytes) -> list[str]:
+    keys = [hashlib.sha1(data).hexdigest()]
+    if len(data) > _HEADER:
+        keys.append(hashlib.sha1(data[_HEADER:]).hexdigest())
+    return keys
+
+
 def file_keys(path: Path) -> tuple[str, ...]:
     """The fingerprints a game file may be listed under: of the whole file, and of the file
-    past a 16-byte header. The bytes are only hashed; nothing is read out of them."""
+    past a 16-byte header. For a zip (emulators open games kept in one) also those of each
+    file inside it. The bytes are only hashed; nothing is read out of them."""
     try:
         data = path.read_bytes()
     except OSError:
         return ()
-    keys = [hashlib.sha1(data).hexdigest()]
-    if len(data) > _HEADER:
-        keys.append(hashlib.sha1(data[_HEADER:]).hexdigest())
-    return tuple(keys)
+    keys = _keys_of(data)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for member in archive.infolist()[:_ZIP_MEMBERS]:
+                if not member.is_dir() and member.file_size <= _ZIP_MEMBER_MOST:
+                    keys.extend(_keys_of(archive.read(member)))
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError, ValueError):
+        pass  # not a zip, or one that can't be opened: the file's own fingerprints stand
+    return tuple(dict.fromkeys(keys))
 
 
 def find(keys: Iterable[str], system: str, folder: Path | None = None) -> ValueMap | None:

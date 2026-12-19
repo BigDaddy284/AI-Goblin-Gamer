@@ -1,0 +1,149 @@
+"""T-764: the learner: what the copies played in, a better policy out."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.player.learner import Learner, LearnStats, Rollout, advantages
+from ai_goblin_gamer.player.policy import Policy, PolicyError
+
+COPIES, STEPS = 4, 32
+
+
+def play(policy: Policy, rng: np.random.Generator, reward_for: int, scale: float = 1.0) -> Rollout:
+    """A made-up game: every picture is noise, and one move is the right one every time."""
+    shape = (STEPS, COPIES)
+    seen = rng.integers(0, 256, (*shape, 4, 84, 84), dtype=np.uint8)
+    moves = np.zeros(shape, np.int64)
+    log_probs = np.zeros(shape, np.float32)
+    values = np.zeros(shape, np.float32)
+    for t in range(STEPS):
+        moves[t], log_probs[t], values[t] = policy.act(seen[t])
+    rewards = (moves == reward_for).astype(np.float32) * scale
+    last = rng.integers(0, 256, (COPIES, 4, 84, 84), dtype=np.uint8)
+    return Rollout(seen, moves, log_probs, values, rewards, np.zeros(shape, bool), last)
+
+
+def share(policy: Policy, move: int) -> float:
+    rng = np.random.default_rng(99)
+    drawn = policy.act(rng.integers(0, 256, (256, 4, 84, 84), dtype=np.uint8))[0]
+    return float((drawn == move).mean())
+
+
+def test_advantages_by_hand() -> None:
+    rewards = np.array([[1.0], [0.0], [2.0]], np.float32)
+    values = np.array([[0.5], [0.5], [0.5]], np.float32)
+    ends = np.array([[False], [True], [False]])
+    adv, returns = advantages(
+        rewards, values, np.array([1.0], np.float32), ends, gamma=0.5, lam=0.5
+    )
+    # step 2: 2 + 0.5*1 - 0.5 = 2; step 1 ended there: 0 - 0.5 = -0.5, nothing carried over;
+    # step 0: 1 + 0.5*0.5 - 0.5 = 0.75, plus 0.25 * -0.5
+    assert adv[:, 0] == pytest.approx([0.625, -0.5, 2.0])
+    assert returns[:, 0] == pytest.approx([1.125, 0.0, 2.5])
+
+
+@pytest.mark.slow
+def test_the_policy_learns_which_move_is_rewarded() -> None:
+    policy = Policy(2, seed=1)
+    learner = Learner(policy, seed=1)
+    rng = np.random.default_rng(1)
+    stats = [learner.update(play(policy, rng, reward_for=1)) for _ in range(30)]
+    assert share(policy, 1) > 0.9
+    assert all(isinstance(s, LearnStats) and np.isfinite(s.loss) for s in stats)
+    assert learner.updates == 30
+    assert stats[-1].entropy < stats[0].entropy
+
+
+def test_enormous_rewards_do_not_break_the_weights() -> None:
+    policy = Policy(3, seed=2)
+    learner = Learner(policy, seed=2)
+    rng = np.random.default_rng(2)
+    for _ in range(2):
+        stats = learner.update(play(policy, rng, reward_for=0, scale=1e9))
+    assert np.isfinite(stats.loss)
+    assert np.isfinite(policy.act(rng.integers(0, 256, (4, 4, 84, 84), dtype=np.uint8))[2]).all()
+
+
+def test_a_saved_learner_carries_on_exactly_as_it_would_have(tmp_path: Path) -> None:
+    def trained(stop_and_load: bool) -> np.ndarray:
+        policy = Policy(3, seed=5)
+        learner = Learner(policy, seed=5)
+        rng = np.random.default_rng(5)
+        learner.update(play(policy, rng, reward_for=2))
+        batch = play(policy, rng, reward_for=2)
+        if stop_and_load:
+            path = tmp_path / "learning.pt"
+            learner.save(path)
+            learner = Learner.load(path)
+            policy = learner.policy
+            assert learner.updates == 1
+        learner.update(batch)
+        return policy.act(np.full((2, 4, 84, 84), 7, np.uint8), greedy=True)[2]
+
+    assert np.array_equal(trained(False), trained(True))
+
+
+def test_a_learners_file_also_loads_as_a_policy_to_play_with(tmp_path: Path) -> None:
+    policy = Policy(5, seed=6)
+    learner = Learner(policy, seed=6)
+    path = tmp_path / "learning.pt"
+    learner.save(path)
+    seen = np.full((3, 4, 84, 84), 9, np.uint8)
+    assert np.array_equal(
+        Policy.load(path).act(seen, greedy=True)[0], policy.act(seen, greedy=True)[0]
+    )
+
+
+def test_a_policys_own_file_is_not_a_learners(tmp_path: Path) -> None:
+    path = tmp_path / "policy.pt"
+    Policy(5).save(path)
+    with pytest.raises(PolicyError, match="learner"):
+        Learner.load(path)
+
+
+def test_a_rollout_whose_parts_do_not_fit_is_refused() -> None:
+    policy = Policy(2)
+    good = play(policy, np.random.default_rng(0), reward_for=1)
+    with pytest.raises(InvalidValueError, match="rollout"):
+        Learner(policy).update(
+            Rollout(*(good.observations, good.moves[:-1]), *list(vars(good).values())[2:])
+        )
+    with pytest.raises(InvalidValueError, match="rollout"):
+        Learner(policy).update("rollout")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"epochs": 0},
+        {"minibatches": 0},
+        {"lr": 0.0},
+        {"gamma": 1.5},
+        {"lam": -0.1},
+        {"clip": 0.0},
+        {"entropy": -1.0},
+    ],
+)
+def test_settings_that_make_no_sense_are_refused(settings: dict[str, float]) -> None:
+    with pytest.raises(InvalidValueError):
+        Learner(Policy(2), **settings)  # type: ignore[arg-type]
+
+
+def test_copies_coming_and_going_between_updates_is_fine() -> None:
+    policy = Policy(2, seed=3)
+    learner = Learner(policy, seed=3)
+    rng = np.random.default_rng(3)
+    whole = play(policy, rng, reward_for=1)
+    fewer = Rollout(
+        *(
+            part[:, :2] if part.shape[:2] == (STEPS, COPIES) else part[:2]
+            for part in vars(whole).values()
+        )
+    )
+    assert np.isfinite(learner.update(whole).loss)
+    assert np.isfinite(learner.update(fewer).loss)

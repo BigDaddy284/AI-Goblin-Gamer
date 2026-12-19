@@ -1,0 +1,243 @@
+"""The learner (T-764): what the copies of the game played goes in, a better policy comes out.
+
+Proximal policy optimisation, as in the trial of 19 December 2026: the rewards of a rollout
+are scaled by the running spread of the returns, each step's advantage is worked out with
+GAE, and the policy is moved ``epochs`` times over the steps in shuffled minibatches, with
+the chance of the move taken held within ``clip`` of what it was. Nothing here knows anything
+about a game.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from pathlib import Path
+
+import numpy as np
+import numpy.typing as npt
+import torch
+from torch import nn
+
+from ai_goblin_gamer.core import GoblinError, InvalidValueError
+from ai_goblin_gamer.player.policy import SIDE, STACK, Policy, PolicyError, read_file
+
+__all__ = ["LearnStats", "Learner", "Rollout", "advantages"]
+
+Floats = npt.NDArray[np.float32]
+REWARD_MOST = 10.0  # a scaled reward is held within this
+GRADIENT_MOST = 0.5
+VALUE_WEIGHT = 0.5
+
+
+@dataclass(frozen=True)
+class Rollout:
+    """``steps`` steps of ``copies`` copies: (steps, copies, ...) each, and the pictures the
+    copies were at afterwards."""
+
+    observations: npt.NDArray[np.uint8]
+    moves: npt.NDArray[np.int64]
+    log_probs: Floats
+    values: Floats
+    rewards: Floats
+    ends: npt.NDArray[np.bool_]
+    last_observations: npt.NDArray[np.uint8]
+
+
+@dataclass(frozen=True)
+class LearnStats:
+    loss: float
+    policy_loss: float
+    value_loss: float
+    entropy: float
+
+
+def advantages(
+    rewards: Floats,
+    values: Floats,
+    last_values: Floats,
+    ends: npt.NDArray[np.bool_],
+    *,
+    gamma: float,
+    lam: float,
+) -> tuple[Floats, Floats]:
+    """How much better than expected each step turned out (GAE), and the returns. Nothing is
+    carried back over a step that ended an attempt."""
+    steps = len(rewards)
+    found = np.zeros_like(rewards, dtype=np.float32)
+    after = last_values.astype(np.float32)
+    carried = np.zeros_like(after)
+    for t in reversed(range(steps)):
+        going = 1.0 - ends[t].astype(np.float32)
+        delta = rewards[t] + gamma * after * going - values[t]
+        carried = delta + gamma * lam * going * carried
+        found[t] = carried
+        after = values[t]
+    return found, found + values
+
+
+def _check(rollout: object) -> Rollout:
+    if not isinstance(rollout, Rollout) or not all(
+        isinstance(getattr(rollout, f.name), np.ndarray) for f in fields(Rollout)
+    ):
+        raise InvalidValueError("a rollout is a Rollout of arrays")
+    shape = rollout.moves.shape
+    fits = (
+        len(shape) == 2
+        and shape[0] >= 1
+        and shape[1] >= 1
+        and rollout.observations.shape == (*shape, STACK, SIDE, SIDE)
+        and rollout.last_observations.shape == (shape[1], STACK, SIDE, SIDE)
+        and all(
+            getattr(rollout, name).shape == shape
+            for name in ("log_probs", "values", "rewards", "ends")
+        )
+    )
+    if not fits:
+        raise InvalidValueError("the parts of the rollout do not fit one another")
+    return rollout
+
+
+class Learner:
+    def __init__(  # noqa: PLR0913
+        self,
+        policy: Policy,
+        *,
+        epochs: int = 3,
+        minibatches: int = 4,
+        lr: float = 2.5e-4,
+        gamma: float = 0.99,
+        lam: float = 0.95,
+        clip: float = 0.1,
+        entropy: float = 0.01,
+        seed: int = 0,
+    ) -> None:
+        for name, value in (("epochs", epochs), ("minibatches", minibatches)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise InvalidValueError(f"{name} must be a whole number of at least 1")
+        if not lr > 0 or not clip > 0 or entropy < 0:
+            raise InvalidValueError("lr and clip must be above 0, and entropy not below it")
+        if not 0 <= gamma <= 1 or not 0 <= lam <= 1:
+            raise InvalidValueError("gamma and lam must be from 0 to 1")
+        self.policy = policy
+        self.epochs, self.minibatches = epochs, minibatches
+        self.gamma, self.lam, self.clip, self.entropy = gamma, lam, clip, entropy
+        self.updates = 0
+        self._optimiser = torch.optim.Adam(policy.net.parameters(), lr=lr, eps=1e-5)
+        self._shuffles = np.random.default_rng(seed)
+        self._running = np.zeros(0)  # each copy's discounted return so far
+        self._spread = [0.0, 1.0, 1e-4]  # the returns' mean, variance and count
+
+    def _scaled(self, rewards: Floats, ends: npt.NDArray[np.bool_]) -> Floats:
+        if len(self._running) != rewards.shape[1]:
+            self._running = np.zeros(rewards.shape[1])
+        scaled = np.zeros_like(rewards, dtype=np.float32)
+        for t in range(len(rewards)):
+            self._running = self._running * self.gamma + rewards[t]
+            mean, variance, count = self._spread
+            new = len(self._running)
+            total = count + new
+            off = float(self._running.mean()) - mean
+            self._spread = [
+                mean + off * new / total,
+                (
+                    variance * count
+                    + float(self._running.var()) * new
+                    + off * off * count * new / total
+                )
+                / total,
+                total,
+            ]
+            self._running[ends[t]] = 0.0
+            scaled[t] = np.clip(
+                rewards[t] / np.sqrt(self._spread[1] + 1e-8), -REWARD_MOST, REWARD_MOST
+            )
+        return scaled
+
+    def update(self, rollout: Rollout) -> LearnStats:
+        """Move the policy towards what turned out well in ``rollout``."""
+        rollout = _check(rollout)
+        device = self.policy.device
+        net = self.policy.net
+        rewards = self._scaled(rollout.rewards.astype(np.float64).astype(np.float32), rollout.ends)
+        last = self.policy.values(rollout.last_observations)
+        better, returns = advantages(
+            rewards, rollout.values, last, rollout.ends, gamma=self.gamma, lam=self.lam
+        )
+        seen = torch.from_numpy(rollout.observations.reshape(-1, STACK, SIDE, SIDE))
+        moves = torch.from_numpy(rollout.moves.reshape(-1))
+        before = torch.from_numpy(rollout.log_probs.reshape(-1))
+        better_flat = torch.from_numpy(better.reshape(-1))
+        returns_flat = torch.from_numpy(returns.reshape(-1))
+        sums = np.zeros(4)
+        count = 0
+        for _ in range(self.epochs):
+            order = self._shuffles.permutation(len(moves))
+            for part in np.array_split(order, min(self.minibatches, len(order))):
+                chosen = torch.from_numpy(part)
+                scores, values = net(seen[chosen].to(device))
+                log_chances = torch.log_softmax(scores, dim=-1)
+                index = moves[chosen].to(device).unsqueeze(-1)
+                taken = log_chances.gather(1, index).squeeze(-1)
+                gain = better_flat[chosen].to(device)
+                if len(part) > 1:
+                    gain = (gain - gain.mean()) / (gain.std() + 1e-8)
+                ratio = (taken - before[chosen].to(device)).exp()
+                held = ratio.clamp(1 - self.clip, 1 + self.clip)
+                policy_loss = -torch.min(ratio * gain, held * gain).mean()
+                value_loss = (values - returns_flat[chosen].to(device)).pow(2).mean()
+                entropy = -(log_chances.exp() * log_chances).sum(dim=-1).mean()
+                loss = policy_loss + VALUE_WEIGHT * value_loss - self.entropy * entropy
+                self._optimiser.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(net.parameters(), GRADIENT_MOST)
+                self._optimiser.step()
+                sums += [loss.item(), policy_loss.item(), value_loss.item(), entropy.item()]
+                count += 1
+        self.updates += 1
+        return LearnStats(*(float(total) / count for total in sums))
+
+    def save(self, path: Path, extra: dict[str, object] | None = None) -> None:
+        """Keep the policy and everything the learner needs to carry on, in one file (which
+        ``Policy.load`` reads too)."""
+        learner = {
+            "optimiser": self._optimiser.state_dict(),
+            "updates": self.updates,
+            "shuffles": self._shuffles.bit_generator.state,
+            "running": self._running.tolist(),
+            "spread": list(self._spread),
+            "settings": [
+                self.epochs,
+                self.minibatches,
+                self.gamma,
+                self.lam,
+                self.clip,
+                self.entropy,
+            ],
+        }
+        self.policy.save(path, {"learner": learner, **(extra or {})})
+
+    @classmethod
+    def load(cls, path: Path, device: str = "cpu", *, moves: int | None = None) -> Learner:
+        content = read_file(path)
+        kept = content.get("learner")
+        if not isinstance(kept, dict):
+            raise PolicyError(f"{path.name} holds a policy but not its learner")
+        policy = Policy._from(content, path, device, moves)
+        try:
+            epochs, minibatches, gamma, lam, clip, entropy = kept["settings"]
+            learner = cls(
+                policy,
+                epochs=epochs,
+                minibatches=minibatches,
+                gamma=gamma,
+                lam=lam,
+                clip=clip,
+                entropy=entropy,
+            )
+            learner._optimiser.load_state_dict(kept["optimiser"])
+            learner._shuffles.bit_generator.state = kept["shuffles"]
+            learner._running = np.array(kept["running"], dtype=np.float64)
+            learner._spread = [float(v) for v in kept["spread"]]
+            learner.updates = int(kept["updates"])
+        except (KeyError, ValueError, TypeError, RuntimeError, GoblinError) as exc:
+            raise PolicyError(f"the learner in {path.name} can't be read: {exc}") from None
+        return learner

@@ -1,0 +1,168 @@
+"""The network that plays (T-764): the last four small grey pictures in; for each, a move,
+how likely it was, and how good the moment looks.
+
+This and ``player.learner`` are the only modules that import torch, which is installed with
+the ``learn`` extra; the rest of the app starts without it. A policy is kept in one file,
+written under another name first and then renamed, so a file is whole or not there. Nothing
+here knows anything about a game.
+"""
+
+from __future__ import annotations
+
+import os
+import pickle
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+import torch
+from torch import nn
+
+from ai_goblin_gamer.core import GoblinError, InvalidValueError
+
+__all__ = ["SIDE", "STACK", "Policy", "PolicyError", "best_device"]
+
+SIDE = 84
+STACK = 4
+FORMAT = 1
+
+
+class PolicyError(GoblinError):
+    """A policy's file can't be read or saved, or is for another set of moves."""
+
+
+def best_device() -> str:
+    """The graphics card if torch can use one, else the processor."""
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+class _Net(nn.Module):
+    def __init__(self, moves: int) -> None:
+        super().__init__()
+        self.seeing = nn.Sequential(
+            nn.Conv2d(STACK, 32, 8, 4),
+            nn.ReLU(),
+            nn.Conv2d(32, 64, 4, 2),
+            nn.ReLU(),
+            nn.Conv2d(64, 64, 3, 1),
+            nn.ReLU(),
+            nn.Flatten(),
+            nn.Linear(64 * 7 * 7, 512),
+            nn.ReLU(),
+        )
+        self.choosing = nn.Linear(512, moves)
+        self.judging = nn.Linear(512, 1)
+
+    def forward(self, pictures: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        seen = self.seeing(pictures.float() / 255.0)
+        return self.choosing(seen), self.judging(seen).squeeze(-1)
+
+
+def _pictures(pictures: object) -> npt.NDArray[np.uint8]:
+    if (
+        not isinstance(pictures, np.ndarray)
+        or pictures.dtype != np.uint8
+        or pictures.ndim != 4
+        or pictures.shape[0] < 1
+        or pictures.shape[1:] != (STACK, SIDE, SIDE)
+    ):
+        raise InvalidValueError(
+            f"pictures must be (n, {STACK}, {SIDE}, {SIDE}) bytes, n at least 1"
+        )
+    return pictures
+
+
+class Policy:
+    def __init__(self, moves: int, device: str = "cpu", *, seed: int = 0) -> None:
+        if isinstance(moves, bool) or not isinstance(moves, int) or moves < 1:
+            raise InvalidValueError("moves must be a whole number of at least 1")
+        self.moves = moves
+        self.device = torch.device(device)
+        kept = torch.random.get_rng_state()
+        torch.manual_seed(seed)  # the first weights are the seed's; the app's own draws go on
+        self.net = _Net(moves)
+        torch.random.set_rng_state(kept)
+        self.net.to(self.device)
+        self._draws = torch.Generator().manual_seed(seed)
+
+    def act(
+        self, pictures: npt.NDArray[np.uint8], *, greedy: bool = False
+    ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+        """For each picture: a move (drawn by its chance, or the likeliest if ``greedy``), the
+        log of that move's chance, and the value."""
+        seen = torch.from_numpy(_pictures(pictures)).to(self.device)
+        with torch.no_grad():
+            scores, values = self.net(seen)
+            log_chances = torch.log_softmax(scores, dim=-1).cpu()
+        if greedy:
+            moves = log_chances.argmax(dim=-1)
+        else:
+            moves = torch.multinomial(log_chances.exp(), 1, generator=self._draws).squeeze(-1)
+        chosen = log_chances.gather(1, moves.unsqueeze(-1)).squeeze(-1)
+        return (
+            moves.numpy().astype(np.int64),
+            chosen.numpy().astype(np.float32),
+            values.cpu().numpy().astype(np.float32),
+        )
+
+    def values(self, pictures: npt.NDArray[np.uint8]) -> npt.NDArray[np.float32]:
+        seen = torch.from_numpy(_pictures(pictures)).to(self.device)
+        with torch.no_grad():
+            found: npt.NDArray[np.float32] = self.net(seen)[1].cpu().numpy().astype(np.float32)
+        return found
+
+    def save(self, path: Path, extra: Mapping[str, object] | None = None) -> None:
+        """Keep the policy in ``path``: written beside it first, then renamed over it."""
+        content = {
+            "format": FORMAT,
+            "moves": self.moves,
+            "net": self.net.state_dict(),
+            **(extra or {}),
+        }
+        temp = path.with_name(path.name + ".tmp")
+        try:
+            torch.save(content, temp)
+            os.replace(temp, path)
+        except (OSError, RuntimeError) as exc:
+            temp.unlink(missing_ok=True)
+            raise PolicyError(f"the policy can't be saved to {path.name}: {exc}") from None
+
+    @classmethod
+    def load(cls, path: Path, device: str = "cpu", *, moves: int | None = None) -> Policy:
+        """The policy kept in ``path``; ``moves`` is the number of moves it must be for."""
+        return cls._from(read_file(path), path, device, moves)
+
+    @classmethod
+    def _from(cls, content: dict[str, Any], path: Path, device: str, moves: int | None) -> Policy:
+        kept = content["moves"]
+        if moves is not None and kept != moves:
+            raise PolicyError(
+                f"{path.name} is a policy for {kept} moves, and this game has {moves}"
+            )
+        policy = cls(kept, device)
+        try:
+            policy.net.load_state_dict(content["net"])
+        except (RuntimeError, TypeError, AttributeError) as exc:
+            raise PolicyError(f"the policy in {path.name} can't be read: {exc}") from None
+        return policy
+
+
+def read_file(path: Path) -> dict[str, Any]:
+    """What a policy's file holds, checked to be one. Only numbers and plain values are
+    loaded from it (never code)."""
+    try:
+        content = torch.load(path, map_location="cpu", weights_only=True)
+    except (OSError, RuntimeError, ValueError, EOFError, KeyError, pickle.UnpicklingError) as exc:
+        raise PolicyError(f"the policy in {path.name} can't be read: {exc}") from None
+    if (
+        not isinstance(content, dict)
+        or content.get("format") != FORMAT
+        or isinstance(content.get("moves"), bool)
+        or not isinstance(content.get("moves"), int)
+        or content["moves"] < 1
+        or not isinstance(content.get("net"), dict)
+    ):
+        raise PolicyError(f"the policy in {path.name} can't be read: it is not a policy's file")
+    return content

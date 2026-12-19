@@ -26,6 +26,9 @@ dev = [
     "mypy>=1.10",
     "lupa>=2.0",
 ]
+# Learning (T-764): the network and its learner. Only ``player/policy.py`` and
+# ``player/learner.py`` import torch; the app starts without it.
+learn = ["torch>=2.2"]
 # The test emulators on our side (T-747, T-747b): headless NES emulators for the threads' tests
 # and runs. The Windows app doesn't carry them; nothing but ``adapters/headless.py`` imports
 # cynes and nothing but ``adapters/retro.py`` imports stable-retro, which exists for Linux only.

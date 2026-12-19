@@ -41,7 +41,7 @@ If documents conflict, `DESIGN.md` wins on the product and this file wins on pro
 
 The scaffold is created by task T-001; until then these are the agreed targets (Python 3.11+). Update this section if T-001 changes them.
 
-- Install for development: `pip install -e .[dev]`
+- Install for development: `pip install -e .[dev,learn]` (`learn` brings torch, which only the learner and its tests need)
 - All tests: `pytest`
 - One test: `pytest tests/path/test_file.py::test_name` (or `-k <expr>`)
 - Lint: `ruff check .`  Format: `ruff format .`

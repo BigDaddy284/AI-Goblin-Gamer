@@ -4,6 +4,7 @@ far it got over time, and the last five runs."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -171,3 +172,27 @@ def test_trim_under_the_cap_removes_nothing(tmp_path: Path) -> None:
 def test_a_cap_that_makes_no_sense_is_refused(tmp_path: Path) -> None:
     with pytest.raises(InvalidValueError):
         LearningStore(tmp_path, GAME).trim(-1)
+
+
+def test_a_file_that_goes_while_the_folder_is_sized_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen on CI (Windows): the learner renames its half-written save while the window asks
+    how much disk is used."""
+    store = LearningStore(tmp_path, GameId("TEST", "crc32", "763a0001"))
+    store.root.mkdir(parents=True, exist_ok=True)
+    (store.root / "kept.bin").write_bytes(b"x" * 10)
+    going = store.root / "learning.pt.tmp"
+    going.write_bytes(b"y" * 7)
+    real, asked = Path.stat, [0]
+
+    def stat(self: Path, **kwargs: Any) -> Any:
+        if self.name == going.name:
+            asked[0] += 1
+            if asked[0] == 2:  # listed as a file, then gone before it is sized
+                real(self).st_size  # noqa: B018 - it is still there now
+                going.unlink()
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    assert store.size_bytes() == 10

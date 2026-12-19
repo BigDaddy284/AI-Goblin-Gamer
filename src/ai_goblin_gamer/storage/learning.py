@@ -13,6 +13,7 @@ deleted. Storage knows nothing about emulators or learners: paths and plain reco
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -174,7 +175,14 @@ class LearningStore:
     # --- the disk -----------------------------------------------------------------------------
 
     def size_bytes(self) -> int:
-        return sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file())
+        """The bytes this game's folder holds now. A file may go while the folder is being
+        sized (the learner renames its half-written save): it is then not counted."""
+        total = 0
+        for path in self.root.rglob("*"):
+            with contextlib.suppress(OSError):
+                if path.is_file():
+                    total += path.stat().st_size
+        return total
 
     def trim(self, cap: int = DISK_CAP) -> int:
         """Bring the folder under ``cap`` bytes if deleting leftovers and old runs can; the

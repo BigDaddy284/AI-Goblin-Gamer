@@ -171,6 +171,51 @@ class AdapterContract(ABC):
 
         self.check(adapter, Capability.INPUT, behaviour)
 
+    def test_a_play_step_is_the_three_calls_in_one(self) -> None:
+        """T-760: ``play_step`` holds the buttons, advances, and gives the screen, and leaves
+        the game exactly where the three separate calls leave it. (One adapter at a time: some
+        emulators run one game in a process.)"""
+        needed = (Capability.INPUT, Capability.FRAME_ADVANCE, Capability.SCREEN)
+        other = self.make_adapter()
+        other.connect()
+        try:
+            caps = other.capabilities
+            able = all(caps.supports(c) for c in needed)
+            plan = [(), tuple(caps.buttons)[:1], (), tuple(caps.buttons)[-1:]] if able else []
+            began = snapshot_memory(other) if able else {}
+            expected = []
+            for held in plan:
+                other.set_buttons(held)
+                frame = other.advance_frames(4)
+                expected.append((frame, other.screen()))
+            memory = snapshot_memory(other) if able else {}
+        finally:
+            other.disconnect()
+        one = self.make_adapter()
+        one.connect()
+        try:
+            if not able:
+                with pytest.raises(CapabilityError):
+                    one.play_step((), 4)
+                return
+            # Memory an emulator leaves unset at the start can differ from one run to the
+            # next: only what began the same is compared.
+            same = {name for name, data in snapshot_memory(one).items() if data == began[name]}
+            assert same
+            for held, (frame, screen) in zip(plan, expected, strict=True):
+                assert one.play_step(held, 4) == screen
+                assert one.current_frame() == frame
+            after = snapshot_memory(one)
+            assert {name: after[name] for name in same} == {name: memory[name] for name in same}
+            for bad in (0, 61, -1, True, 1.5, "4"):
+                with pytest.raises(InvalidValueError):
+                    one.play_step((), bad)  # type: ignore[arg-type]
+            with pytest.raises(InvalidValueError):
+                one.play_step([Button("contract-unreported-" + "x" * 8)], 4)
+            assert one.current_frame() == frame  # a refused step moved nothing
+        finally:
+            one.disconnect()
+
     def test_speed(self, adapter: EmulatorAdapter) -> None:
         self.check(adapter, Capability.SPEED, lambda: adapter.set_speed(100))
 

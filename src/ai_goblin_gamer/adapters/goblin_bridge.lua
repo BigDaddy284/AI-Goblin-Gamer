@@ -4,7 +4,7 @@
 -- or start EmuHawk with --lua=<this file> as well ("Start EmuHawk.bat" does both).
 -- The bridge only does what the lab asks; it never acts on its own and never touches files.
 
-local PROTOCOL = 7
+local PROTOCOL = 8
 
 local function send(text)
   comm.socketServerSend(text .. "\n")
@@ -358,6 +358,43 @@ local function handle(message)
   if command == "SCREEN" then
     -- The reply comes first, then the image itself as a separate message.
     reply_ok(id, "PNG")
+    comm.socketServerScreenShot()
+    return
+  end
+  if command == "PRACTICE" then
+    -- Protocol 8 (T-760): hold the buttons named (or "-" for none), advance the frames asked
+    -- for, then reply with what changed and send the picture, all for one request.
+    local ok, result = pcall(function()
+      local wanted = {}
+      if parts[3] ~= "-" then
+        for item in string.gmatch(parts[3] or "", "[^,]+") do
+          local name = fromhex(item)
+          if not known_buttons[name] then error("unknown button " .. name) end
+          wanted[name] = true
+        end
+      end
+      local count = tonumber(parts[4])
+      if count == nil or count < 1 or count > 60 or count ~= math.floor(count) then
+        error("bad frame count")
+      end
+      held = wanted
+      local target = emu.framecount() + count
+      local ran, err = pcall(function()
+        while emu.framecount() < target do
+          apply_held()
+          client.unpause()
+          emu.frameadvance()
+        end
+      end)
+      client.pause()
+      if not ran then error(err) end
+      return with_changes()
+    end)
+    if not ok then
+      reply_err(id, result)
+      return
+    end
+    reply_ok(id, "PNG " .. result)
     comm.socketServerScreenShot()
     return
   end

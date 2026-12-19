@@ -17,7 +17,8 @@ from png_encode import encode_png
 from practice_game import BUTTONS, RAM_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH, PracticeGame
 
 # was: GREETING = "HELLO goblin-bridge 6" (protocol 7, T-751a: PAUSE)
-GREETING = "HELLO goblin-bridge 7"
+# was: GREETING = "HELLO goblin-bridge 7" (protocol 8, T-760: PRACTICE)
+GREETING = "HELLO goblin-bridge 8"
 
 
 @dataclass
@@ -202,6 +203,8 @@ class FakeBridge:
             time.sleep(b.held_up.pop(command))
         if command == "SCREEN" and command not in b.silent | b.hang_up | b.error | b.malformed:
             return self._screen(sock, request_id)
+        if command == "PRACTICE" and command not in b.malformed | b.error:
+            return self._practice(sock, request_id, args)
         if command in b.malformed:
             self._send(sock, "what?")
             return True
@@ -221,6 +224,23 @@ class FakeBridge:
             self._send(sock, f"R{reply_id} ERR " + str(exc).encode().hex())
             return True
         self._send(sock, f"R{reply_id} OK" + (f" {payload}" if payload else ""))
+        return True
+
+    def _practice(self, sock: socket.socket, request_id: str, args: list[str]) -> bool:
+        """Protocol 8 (T-760): hold, advance, then the changes and the picture."""
+        names = [] if args[0] == "-" else [bytes.fromhex(h).decode() for h in args[0].split(",")]
+        unknown = [n for n in names if n not in BUTTONS]
+        if unknown:
+            self._send(sock, f"R{request_id} ERR " + f"unknown button {unknown[0]}".encode().hex())
+            return True
+        self.held = tuple(names)
+        for _ in range(int(args[1])):
+            self.game.step(self.held)
+        self._send(sock, f"R{request_id} OK PNG {self._with_changes()}")
+        image = encode_png(SCREEN_WIDTH, SCREEN_HEIGHT, self.game.render(), alpha=True)
+        if self.behaviour.binary_prefixed:
+            image = str(len(image)).encode() + b" " + image
+        sock.sendall(image)
         return True
 
     def _screen(self, sock: socket.socket, request_id: str) -> bool:

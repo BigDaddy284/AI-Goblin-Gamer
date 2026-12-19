@@ -32,7 +32,7 @@ from ai_goblin_gamer.core.offline import is_local_address
 
 LOG = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 7
+PROTOCOL_VERSION = 8
 GREETING = f"HELLO goblin-bridge {PROTOCOL_VERSION}"
 DEFAULT_PORT = 47811
 MAX_MESSAGE = 1 << 24
@@ -730,6 +730,29 @@ class BizHawkAdapter(EmulatorAdapter):
         if kind != "PNG":
             raise AdapterError(f"protocol error: unexpected screenshot kind {kind!r}")
         width, height, pixels = decode_png(self._receive_binary())
+        return ScreenImage(width, height, pixels)
+
+    def _do_play_step(self, pressed: frozenset[Button], frames: int) -> ScreenImage:
+        """One request (protocol 8, T-760): ``PRACTICE <buttons or -> <frames>``, answered
+        ``PNG <frame and what changed>`` and then the picture."""
+        names = sorted(b.name.encode("utf-8").hex() for b in pressed)
+        self._held = None  # not known until the bridge has answered
+        self._frame = None
+        self._fresh = set()
+        reply = self._request(
+            "PRACTICE", ",".join(names) or "-", str(frames), timeout=self.advance_timeout(frames)
+        )
+        kind, _, changes = reply.partition(" ")
+        if kind != "PNG":
+            raise self._lose_bridge(f"protocol error: bad PRACTICE reply {reply[:60]!r}")
+        for region in self._reported:
+            self._unread[region] = self._unread.get(region, 0) + 1
+        try:
+            self._take_changes(changes)
+        except ValueError:
+            raise self._lose_bridge(f"protocol error: bad PRACTICE reply {reply[:60]!r}") from None
+        width, height, pixels = decode_png(self._receive_binary())
+        self._held = pressed
         return ScreenImage(width, height, pixels)
 
     def _do_set_buttons(self, pressed: frozenset[Button]) -> None:

@@ -164,19 +164,20 @@ def test_pause_pauses_and_tells_the_frame_and_the_changes(
     assert bytes(emuhawk.game.ram) == now
 
 
-def test_the_script_greets_with_protocol_7(
+def test_the_script_greets_with_the_current_protocol(
     mock: Callable[[], tuple[BizHawkAdapter, MockEmuHawk]],
 ) -> None:
     adapter, _emuhawk = mock()
-    assert PROTOCOL_VERSION == 7
-    assert GREETING == "HELLO goblin-bridge 7"
-    assert "local PROTOCOL = 7\n" in bridge_script()
+    # was: 7 (T-751a); 8 since T-760 (PRACTICE). PAUSE is in every protocol from 7 on.
+    assert PROTOCOL_VERSION == 8
+    assert GREETING == "HELLO goblin-bridge 8"
+    assert "local PROTOCOL = 8\n" in bridge_script()
     assert adapter.is_connected  # the adapter takes no other greeting than GREETING
 
 
 def test_a_script_that_says_6_is_refused_at_connect() -> None:
     adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=2)
-    old = bridge_script().replace("local PROTOCOL = 7\n", "local PROTOCOL = 6\n")
+    old = bridge_script().replace("local PROTOCOL = 8\n", "local PROTOCOL = 6\n")
     assert old != bridge_script()
     emuhawk = MockEmuHawk(adapter.start_listening(), script=old, reconnect=False).start()
     try:

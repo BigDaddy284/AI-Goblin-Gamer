@@ -131,8 +131,8 @@ def test_handshake_and_requests(make_pair: MakePair, prefixed: bool, dribble: bo
         Behaviour(greeting="HELLO someone-else 1"),
         Behaviour(greeting="HELLO goblin-bridge 1"),  # a script from before T-622a
         Behaviour(greeting="HELLO goblin-bridge 5"),  # a script from before T-632
-        # was: Behaviour(greeting="HELLO goblin-bridge 7"),  (7 is the current protocol, T-751a)
-        Behaviour(greeting="HELLO goblin-bridge 8"),
+        # was: Behaviour(greeting="HELLO goblin-bridge 8"),  (8 is the current protocol, T-760)
+        Behaviour(greeting="HELLO goblin-bridge 9"),
         Behaviour(greeting=None),
         Behaviour(raw_greeting=b"\x00\x01garbage\n"),
     ],
@@ -172,8 +172,9 @@ def test_greeting_names_expected_version() -> None:
     # Protocol 5 (T-631): every request carries a check and is asked for again.
     # Protocol 6 (T-632): what changed comes back with the reply to what changed it.
     # Protocol 7 (T-751a): PAUSE, the user's hand-over.
-    # was: assert GREETING == "HELLO goblin-bridge 6"
-    assert GREETING == "HELLO goblin-bridge 7"
+    # Protocol 8 (T-760): PRACTICE, the play step in one request.
+    # was: assert GREETING == "HELLO goblin-bridge 7"
+    assert GREETING == "HELLO goblin-bridge 8"
 
 
 # --- request failures ---------------------------------------------------------------------

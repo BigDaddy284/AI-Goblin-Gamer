@@ -28,6 +28,8 @@ from ai_goblin_gamer.core import (
 
 MIN_SPEED_PERCENT = 1
 MAX_SPEED_PERCENT = 6400
+# The most frames one play step holds its buttons (T-760): a second of a 60 Hz game.
+PLAY_STEP_MOST = 60
 
 _T = TypeVar("_T")
 
@@ -508,6 +510,34 @@ class EmulatorAdapter(ABC):
                 raise InvalidValueError(f"the emulator did not report a button {button.name!r}")
         self._call(self._do_set_buttons, buttons)
 
+    def play_step(self, pressed: Iterable[Button], frames: int) -> ScreenImage:
+        """Hold exactly ``pressed`` for ``frames`` frames (1 to ``PLAY_STEP_MOST``), then give
+        the screen of the last of them (T-760). The game is left exactly where ``set_buttons``,
+        ``advance_frames`` and ``screen`` would leave it; an adapter may do it in one request."""
+        caps = self._require(Capability.INPUT)
+        self._require(Capability.FRAME_ADVANCE)
+        self._require(Capability.SCREEN)
+        frames = _require_positive_int(frames, "frame count")
+        if frames > PLAY_STEP_MOST:
+            raise InvalidValueError(f"a play step is at most {PLAY_STEP_MOST} frames, got {frames}")
+        buttons = frozenset(pressed)
+        for button in buttons:
+            if not isinstance(button, Button):
+                raise InvalidValueError(f"expected a Button, got {button!r}")
+            if button not in caps.buttons:
+                raise InvalidValueError(f"the emulator did not report a button {button.name!r}")
+        if self._frame_hooks:  # the hooks run before each frame: the plain way
+            self.set_buttons(buttons)
+            self.advance_frames(frames)
+            return self.screen()
+        self._known_frame = None
+        image = self._call(self._do_play_step, buttons, frames)
+        if not isinstance(image, ScreenImage):
+            raise AdapterError(f"emulator returned an invalid screen: {image!r}")
+        if self._watcher is not None:
+            self._watcher(self.current_frame(), frames)
+        return image
+
     # --- save states ----------------------------------------------------------------------
 
     def save_state(self) -> StateHandle:
@@ -668,6 +698,12 @@ class EmulatorAdapter(ABC):
 
     @abstractmethod
     def _do_screen(self) -> ScreenImage: ...
+
+    def _do_play_step(self, pressed: frozenset[Button], frames: int) -> ScreenImage:
+        """The three requests one after another; an adapter with a quicker way overrides it."""
+        self._do_set_buttons(pressed)
+        self._do_advance_frames(frames)
+        return self._do_screen()
 
     @abstractmethod
     def _do_set_buttons(self, pressed: frozenset[Button]) -> None: ...

@@ -23,6 +23,8 @@ from ai_goblin_gamer.ui.emuhawk import Launcher, Starter, command, write_script
 
 __all__ = ["EmuHawkGames", "hidden_window"]
 
+ON_WINDOWS = sys.platform == "win32"
+BELOW_NORMAL = 0x4000  # Windows' BELOW_NORMAL_PRIORITY_CLASS: copies give way to the user
 SHOWN = -1  # the place of the EmuHawk the user watches, beside copies 0, 1, 2...
 _HIDDEN: Any = None
 
@@ -72,6 +74,8 @@ class EmuHawkGames:
         options: dict[str, Any] = {"cwd": str(exe.parent)}
         if hidden and hidden_window() is not None:
             options["startupinfo"] = hidden_window()
+        if hidden and ON_WINDOWS:
+            options["creationflags"] = BELOW_NORMAL
         try:
             port = adapter.start_listening()
             line = command(exe, port, write_script(self._launcher.folder), path)
@@ -99,6 +103,11 @@ class EmuHawkGames:
         if program is not None and program.poll() is None:
             with contextlib.suppress(OSError):
                 program.terminate()
+
+    def close_copy(self, index: int) -> None:
+        """End practice copy ``index`` and its program, if it is there."""
+        if index != SHOWN:
+            self._end(index)
 
     def close_copies(self) -> None:
         for place in [p for p in list(self._programs) if p != SHOWN]:

@@ -168,3 +168,20 @@ def test_a_run_with_a_move_the_pad_has_not_is_refused(store: LearningStore) -> N
     run = Run(moves=(0, 99), hold=4, progress=0.0, levels=0, lost_life=False)
     with pytest.raises(NothingLearntError, match="move"):
         replay(watched(), store, run, lambda: False, pace=0.0)
+
+
+def test_two_plays_of_the_same_learning_are_not_the_same_presses(tmp_path: Path) -> None:
+    """Found by the review (T-768): every Play began with the same draws, so it looked like a
+    recording. Each Play draws afresh."""
+    kept = []
+    for name in ("one", "two"):
+        store = LearningStore(tmp_path / name, GAME)
+        game = Line()
+        game.connect()
+        game.take_over()
+        game.ram[X] = 10
+        game.save_state_file(store.start_path)
+        Learner(Policy(len(MOVES), seed=1), seed=1).save(store.checkpoint_path)
+        player(watched(), store).play(lambda s=store: len(s.runs()) >= 3)  # type: ignore[misc]
+        kept.append([run.moves for _, run in store.runs()])
+    assert kept[0] != kept[1]

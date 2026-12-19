@@ -14,7 +14,7 @@ then begins at once, so the picture given back with an ending is the new attempt
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -141,6 +141,17 @@ class PracticeEnv:
         self.moves = moves_for(caps.buttons)
         names = [region.name for region in caps.regions]
         self._region = caps.region(MAIN_MEMORY if MAIN_MEMORY in names else names[0])
+        # A value the main memory doesn't hold can't be read: it is left out of the map.
+        held = {
+            name: spec
+            for name, spec in value_map.values.items()
+            if spec.address + spec.size <= self._region.size
+        }
+        self._map = replace(
+            value_map,
+            values=held,
+            done={name: rule for name, rule in value_map.done.items() if name in held},
+        )
         self._frames: list[Picture] = []
         self.idle_begun = 0  # the idle steps that began this attempt
         self.screen: ScreenImage | None = None  # the latest screen, as the emulator gave it

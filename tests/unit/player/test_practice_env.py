@@ -323,3 +323,26 @@ def test_before_the_first_attempt_there_is_no_screen() -> None:
 def test_how_many_idle_steps_began_the_attempt_can_be_asked() -> None:
     env, game = env_at(0, seed=3)
     assert env.idle_begun == game.frame // 4
+
+
+def test_a_map_value_outside_main_memory_is_left_out(tmp_path: Path) -> None:
+    """Found by the review (T-768): a value the memory doesn't hold must not stop the practice."""
+    from dataclasses import replace  # noqa: PLC0415
+
+    far = ValueSpec(5000, "|u1")
+    odd = replace(
+        MAP,
+        values={**MAP.values, "xscroll": far, "score2": far, "level2": far, "gone": far},
+        done={**MAP.done, "gone": DoneRule("equal", 1)},
+    )
+    game = Line()
+    game.connect()
+    game.take_over()
+    start = tmp_path / "start.state"
+    game.save_state_file(start)
+    env = PracticeEnv(game, odd, start, seed=1)
+    env.reset()
+    right = next(i for i, move in enumerate(env.moves) if {b.name for b in move} == {"P1 Right"})
+    _, reward, ended, _ = env.step(right)
+    assert reward == 1.0  # 8 along the line, as with the map without the odd values
+    assert not ended

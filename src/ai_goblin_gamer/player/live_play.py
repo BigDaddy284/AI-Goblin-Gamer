@@ -10,6 +10,7 @@ it. Nothing is ever written to the game.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -61,7 +62,7 @@ class LivePlayer:
         device: str = "cpu",
         hold: int = 4,
         pace: float | None = None,
-        seed: int = 0,
+        seed: int | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -71,8 +72,14 @@ class LivePlayer:
         self._device = device
         self._hold = hold
         self._step_seconds = hold / FRAMES_A_SECOND if pace is None else pace
-        self._seed = seed
+        # Each Play draws afresh, so two plays of the same learning are not the same presses.
+        self._seed = int.from_bytes(os.urandom(4), "little") if seed is None else seed
         self._sleep, self._clock = sleep, clock
+
+    def _policy(self, moves: int, tries: int) -> Policy:
+        """The latest saved learning, read again before every try."""
+        seed = (self._seed + tries) % 2**31
+        return Policy.load(self._store.checkpoint_path, self._device, moves=moves, seed=seed)
 
     def play(self, should_stop: Callable[[], bool]) -> PlayResult:
         """Play tries until ``should_stop()`` says so (asked before every step)."""
@@ -84,7 +91,7 @@ class LivePlayer:
         env = PracticeEnv(
             self._adapter, self._map, store.start_path, hold=self._hold, seed=self._seed
         )
-        policy = Policy.load(store.checkpoint_path, self._device, moves=len(env.moves))
+        policy = self._policy(len(env.moves), 0)
         pace = _Pace(self._step_seconds, self._sleep, self._clock)
         tries, frames = 0, 0
         best: float | None = None
@@ -106,7 +113,7 @@ class LivePlayer:
                 best = gained if best is None else max(best, gained)
                 made = [0] * env.idle_begun
                 frames += env.idle_begun * self._hold
-                policy = Policy.load(store.checkpoint_path, self._device, moves=len(env.moves))
+                policy = self._policy(len(env.moves), tries)
         return PlayResult(tries, best or 0.0, frames)
 
 

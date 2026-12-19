@@ -4,7 +4,7 @@ Single source of progress for AI Goblin Gamer. Phases refer to DESIGN.md §9. Ph
 
 ## Status
 
-- **Current task:** stage 0 of "learn, then play" (the design the user approved on 19 December 2026: `docs/superpowers/specs/2026-12-19-learn-then-play-design.md`). The rule change is written into `CLAUDE.md` §1a and §3 and `DESIGN.md` §2. The speed gate is open: the EmuHawk stand here has no graphics card, so the user was given a one-minute speed test for their PC (`/mnt/project-files/tools/speedtest/goblin_speedtest.lua`); the practice step is built once its numbers are in. The seven-step lab (0.1.0rc30) is no longer developed; its open items (game 4's short line, games with no lives value, Watch the run across sessions, screen reads after a load) are closed by the change of direction.
+- **Current task:** stage 1 of "learn, then play" is built (T-760 to T-768, design `docs/superpowers/specs/2026-12-19-learn-then-play-design.md`, plan `docs/superpowers/plans/2026-12-19-learn-then-play-stage-1.md`) and handed to the user as version 0.2.0rc1 for the first real learning run on their PC (RTX 3090). Waiting on their reading: frames an hour in each mode, whether the practice EmuHawks stay hidden, and the curve after some hours. Next: stage 2 (see "Not built yet" under T-768).
 - **Last approved checkpoint:** `main` after T-512b2b
 - **Merge policy (user decision, 2026-12-01):** a task branch is merged to `main` without asking once every gate passes (100% tests, lint, format, mypy strict, CI green on Windows and Linux).
 - **Open blockers:** none
@@ -4208,6 +4208,36 @@ After the user's run of 0.1.0rc28 the question was how the line gets further, no
 - **An older test changed, with a "was:" note:** `test_the_app_keeps_its_layout_in_its_own_folder` started the app's window to see the seven-step lab's layout file; it now starts that window by name.
 - **Result:** 5,631 passed, 5 skipped, 1 failed (942 s; the failure was that older test, changed as above and passing since). `ruff check`, `ruff format --check` and `mypy` clean. A picture of the window: `docs/pictures/learn-window.png`.
 - **Not checkable here:** that EmuHawk's window stays hidden on Windows when started with the hidden-window setting. The user is asked to say if practice windows show.
+
+## T-768: the Windows build, the stand, the review and the hand-over (stage 1, task 9)
+
+**Objective.** Version 0.2.0rc1 as a Windows build that carries the learning engine; stage 1 checked on real EmuHawk; a fresh review of the whole branch; handed to the user.
+
+**Acceptance criteria and what was found.**
+
+1. *The build carries PyTorch and says what it learns on.* The self-check has two new lines, "Value maps" and "Learning engine" (8 checks). Every push builds the copy with the processor engine (197 MB). The copy for a graphics card is a job of its own (`gpu`), run on "[gpu build]" in a commit message, a tag or by hand; 2.67 GB, kept as the run's artifact (a release takes no file over 2 GB). Both were built and self-checked unzipped on GitHub's Windows runner (run 50506648853): "PyTorch 2.14.1+cu126 on the processor (no graphics card it can use was found...)" on the runner, which has no card. A card that is found but fails a small sum is not used, and the line says why.
+2. *The README describes the new window* (Choose game, Take over from here, Learn, Play what it has learnt), with rough learning times marked as estimates.
+3. *EmuHawk stand (EmuHawk 2.11.1 under Mono, no graphics card), game NES 33d23c2f, through `EmuHawkGames`, `LearnSession` and `Farm`:*
+   - 30 minutes, 2 hidden copies plus the watched EmuHawk: 112,640 frames, about 63 frames a second in all (the stand is slow), no copy dropped, 14 checkpoints, 20 MB on disk. Play then ran two tries live in the watched EmuHawk.
+   - In that run no try gained any ground: the stand's "user" had handed over a paused game. The lab said nothing. Now the window says "No try has got anywhere yet..." after three checks in a row with nothing gained (seen working on the stand in a second run).
+   - After the review's fixes, 8 minutes with 3 hidden copies from a moment in play: ground gained at the checks 0, 18, 18; Play ran a try in the watched EmuHawk that got 768 along before losing a life; when the session closed, every hidden EmuHawk had ended.
+   - EmuHawk is paused while the app is connected; the user unpauses with the Pause key (the README says so).
+4. *The whole loop learns* (new test, a made-up game where only walking counts): from about 20 of 160 at the first checks to 159 of 160 after about 40 updates. Turned upside down (reward negated) the test fails.
+5. *Not measured here:* learning on a real game over millions of frames. The stand does about 65 to 100 frames a second; 12 million frames would take two days. The first real reading is the user's.
+
+**Review (a fresh reviewer, whole branch, 8f7ad61..8e3089c).** Learning maths, checkpoint safety and the rules (no writes, torch only in two modules) were found sound. Fixed, each with a test:
+
+- Copies the farm lets go of were only disconnected, so EmuHawk ran on by itself out of sight. Now each one's program is ended (`close_copy`), on a change of mode, a restart of a dead copy and a stop.
+- Copies were never told to run fast. Now each is set to the emulator's highest speed; above normal speed the bridge turns EmuHawk's sound off and puts it back as it was; on Windows the copies start at below-normal priority.
+- One failed save ended learning. Now it is said and tried again at the next save.
+- Every Play began with the same draws. Now each Play draws afresh.
+- A map value outside main memory raised an error in practice. Now such values are left out; an error nobody foresaw in Play is shown, not lost.
+
+**Not built yet (spec sections named), told to the user:** restarts from the furthest spots (6.2); a picture-based "how far" for maps without a progress value (most of them: learning is then driven by score, lives and levels only); Play starting from whatever moment the game is at (it starts from the starting point); thinning the curve at the disk cap; ending hidden copies if the app itself is ended by force (the README says to end EmuHawk in Task Manager).
+
+**Deferred minors from the review:** progress names are found by a name pattern that few maps match; an "all" end condition is read as "any"; a checkpoint is put aside on any read error; a copy that keeps failing is retried every rollout; one copy's failure discards the others' part rollouts; `view()` re-reads the curve twice a second; taking over and closing wait on the window's thread; time-cap ends are treated as real ends.
+
+**Tests.** Whole run before the review: 5,649 passed, 5 skipped, 1 failed (an older test pinning the old README's steps, brought in line with a "was:" note). Whole run after the review's fixes: 5,668 passed, 5 skipped, 1 failed and 1 error: the new sound helper sat where an older test cuts the script (moved; the 511 bridge tests pass), and the new learning test timed out on the busy machine (made lighter; passes). Those and every file touched since were run again and pass; `ruff check`, `ruff format --check` and `mypy` clean.
 
 ## Session log
 

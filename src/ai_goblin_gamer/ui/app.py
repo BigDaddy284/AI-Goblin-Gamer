@@ -57,7 +57,11 @@ def run_window(
     launcher = Launcher(folder, ask_for_emuhawk)
     games = EmuHawkGames(launcher)
     session = LearnSession(
-        folder, games.open_game, games.make_copy, close_copies=games.close_copies
+        folder,
+        games.open_game,
+        games.make_copy,
+        close_copies=games.close_copies,
+        close_copy=games.close_copy,
     )
     window = LearnWindow(
         session,

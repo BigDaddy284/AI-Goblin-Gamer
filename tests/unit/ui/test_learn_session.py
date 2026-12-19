@@ -374,3 +374,54 @@ def test_learning_that_gets_somewhere_does_not_say_stuck(
     for _ in range(20):  # the words and the curve are of the same moment
         view = session.view()
         assert view.status.endswith(STUCK) == stuck(view.curve), view.status
+
+
+# --- found by the review of stage 1 (T-768) -------------------------------------------------
+
+
+def test_a_copy_let_go_of_while_learning_is_closed(
+    tmp_path: Path, maps: Path, game_file: Path
+) -> None:
+    maker = Maker()
+    closed: list[int] = []
+    session = LearnSession(
+        tmp_path / "data",
+        maker.open_game,
+        maker.make_copy,
+        close_copies=maker.close_copies,
+        close_copy=closed.append,
+        maps_folder=maps,
+        cpus=8,
+        device="cpu",
+        farm_settings={"rollout": 8, "checkpoint_seconds": 0.0, "max_steps": 5},
+    )
+    try:
+        opened(session, game_file)
+        session.take_over()
+        session.set_mode("away")  # 6 copies on 8 processors
+        session.learn()
+        wait_for(lambda: session.view().copies == 6)
+        session.set_mode("pc")  # 2 copies
+        wait_for(lambda: session.view().copies == 2)
+        assert sorted(closed) == [2, 3, 4, 5]
+    finally:
+        session.close()
+
+
+def test_play_that_breaks_in_a_way_nobody_foresaw_says_so(
+    session: LearnSession, game_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_goblin_gamer.player import live_play  # noqa: PLC0415
+
+    def broken(self: object, should_stop: object) -> None:
+        raise KeyError("score")
+
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: session.view().can_play)
+    session.pause()
+    monkeypatch.setattr(live_play.LivePlayer, "play", broken)
+    session.play()
+    wait_for(lambda: not session.view().playing and "Play stopped" in session.view().status)
+    assert session.view().status == "Play stopped: KeyError: 'score'"

@@ -156,18 +156,23 @@ class Policy:
             raise PolicyError(f"the policy can't be saved to {path.name}: {exc}") from None
 
     @classmethod
-    def load(cls, path: Path, device: str = "cpu", *, moves: int | None = None) -> Policy:
-        """The policy kept in ``path``; ``moves`` is the number of moves it must be for."""
-        return cls._from(read_file(path), path, device, moves)
+    def load(
+        cls, path: Path, device: str = "cpu", *, moves: int | None = None, seed: int = 0
+    ) -> Policy:
+        """The policy kept in ``path``; ``moves`` is the number of moves it must be for, and
+        ``seed`` is for the moves it draws."""
+        return cls._from(read_file(path), path, device, moves, seed)
 
     @classmethod
-    def _from(cls, content: dict[str, Any], path: Path, device: str, moves: int | None) -> Policy:
+    def _from(
+        cls, content: dict[str, Any], path: Path, device: str, moves: int | None, seed: int = 0
+    ) -> Policy:
         kept = content["moves"]
         if moves is not None and kept != moves:
             raise PolicyError(
                 f"{path.name} is a policy for {kept} moves, and this game has {moves}"
             )
-        policy = cls(kept, device)
+        policy = cls(kept, device, seed=seed)
         try:
             policy.net.load_state_dict(content["net"])
         except (RuntimeError, TypeError, AttributeError) as exc:

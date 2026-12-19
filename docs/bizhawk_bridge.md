@@ -49,7 +49,7 @@ The lab sends commands: `<id> <COMMAND> [args...] #<n>` (the check, above), wher
 | `FRAME` | – | frame number | `emu.framecount` |
 | `ADVANCE` | `n` | new frame number, then what changed (protocol 6, below); EmuHawk is paused again afterwards | `joypad.set`, `client.unpause`, `emu.frameadvance`, `client.pause` |
 | `BUTTONS` | `hex(name)` comma list (may be empty) | – | stored; applied each frame by `joypad.set` |
-| `SPEED` | percent | – | `client.speedmode` |
+| `SPEED` | percent | – | `client.speedmode`; above 100 the sound is turned off (`client.SetSoundOn`, where EmuHawk has it) and put back as it was at 100 or when the lab lets go (T-768) |
 | `READ` | `hex(domain) addr len` (len up to 65536 since protocol 3) | hex bytes | `memory.read_bytes_as_array`, at most 4096 bytes a call |
 | `HASH` | `hex(domain) addr len piece` (protocol 4) | EmuHawk's hash of each `piece`-sized part, comma list | `memory.hash_region` |
 | `WRITE` | `hex(domain) addr hexbytes` | frame number, then what changed | `memory.write_bytes_as_array` |

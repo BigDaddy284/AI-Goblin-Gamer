@@ -25,8 +25,8 @@ from typing import Any
 
 import numpy as np
 
-from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
-from ai_goblin_gamer.core import GoblinError, InvalidValueError
+from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.player.learner import Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
@@ -107,8 +107,10 @@ class Farm:
         idle_steps: int = 450,
         disk_cap: int = DISK_CAP,
         seed: int = 0,
+        close_copy: Callable[[int], None] | None = None,
     ) -> None:
         self._make = make_adapter
+        self._close_copy = close_copy
         self._wanted = _count(copies, "copies")
         self._store = store
         self._map = value_map
@@ -136,7 +138,7 @@ class Farm:
         self._frames = self._attempts = self._session_frames = 0
         self._seconds = self._session_seconds = 0.0
         self._last_point: CurvePoint | None = None
-        self._copy_note = self._event_note = ""
+        self._copy_note = self._event_note = self._save_note = ""
         self.updates = 0
 
     # --- what the window asks -----------------------------------------------------------------
@@ -149,7 +151,7 @@ class Farm:
         self._stopping.clear()
         self._running.set()
         self._session_frames, self._session_seconds = 0, 0.0
-        self._copy_note = self._event_note = ""
+        self._copy_note = self._event_note = self._save_note = ""
         self._state = "learning"
         self._thread = threading.Thread(target=self._run, name="practice farm", daemon=True)
         self._thread.start()
@@ -177,7 +179,9 @@ class Farm:
 
     def status(self) -> FarmStatus:
         rate = self._session_frames / self._session_seconds * 3600 if self._session_seconds else 0.0
-        message = " ".join(note for note in (self._copy_note, self._event_note) if note)
+        message = " ".join(
+            note for note in (self._copy_note, self._event_note, self._save_note) if note
+        )
         return FarmStatus(
             self._state,
             self._frames,
@@ -265,6 +269,8 @@ class Farm:
         adapter = None
         try:
             adapter = self._make(index)
+            if Capability.SPEED in adapter.capabilities.supported:
+                adapter.set_speed(MAX_SPEED_PERCENT)  # practice needs no one to watch it
             env = PracticeEnv(
                 adapter,
                 self._map,
@@ -278,6 +284,7 @@ class Farm:
             if adapter is not None:
                 with contextlib.suppress(GoblinError):
                     adapter.disconnect()
+            self._end_program(index)
             return f"copy {index} would not start ({exc})"
         return ""
 
@@ -285,6 +292,14 @@ class Farm:
         copy = self._copies.pop(index)
         with contextlib.suppress(GoblinError):
             copy.adapter.disconnect()
+        self._end_program(index)
+
+    def _end_program(self, index: int) -> None:
+        """A copy the farm lets go of is ended for good: an emulator only disconnected would
+        run on by itself, out of sight."""
+        if self._close_copy is not None:
+            with contextlib.suppress(Exception):
+                self._close_copy(index)
 
     def _ensure_learner(self, moves: int) -> None:
         if self._learner is not None:
@@ -385,6 +400,7 @@ class Farm:
                 self._store.append_curve(point)
                 self._last_point = point
             self._store.trim(self._disk_cap)
-        except GoblinError as exc:
-            self._event_note = f"The learning could not be saved: {exc}"
-            raise
+            self._save_note = ""
+        except (GoblinError, OSError) as exc:
+            # Another program may hold the file for a moment; the next save tries again.
+            self._save_note = f"The learning could not be saved just now ({exc})."

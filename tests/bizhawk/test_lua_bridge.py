@@ -748,3 +748,48 @@ def test_forget_stops_the_reports_and_takes_any_names(raw_lab: RawLab) -> None:
     assert ask(raw_lab, 6, "ADVANCE 1") == "2"
     assert ask(raw_lab, 7, "POWERON") == "0"
     assert raw_lab.emuhawk.hashed == hashed  # and costs EmuHawk nothing more
+
+
+# --- sound while running fast (T-768, from the review) --------------------------------------
+
+
+def test_above_normal_speed_the_sound_is_off_and_comes_back_as_it_was(
+    lua_pair: Callable[..., Pair],
+) -> None:
+    """Practice copies run as fast as they can, out of sight: their sound would be noise."""
+    adapter, emuhawk = lua_pair()
+    adapter.set_speed(6400)
+    assert (emuhawk.speed, emuhawk.sound) == (6400, False)
+    adapter.set_speed(400)  # still fast: nothing more to do
+    assert emuhawk.sound_calls == [False]
+    adapter.set_speed(100)
+    assert (emuhawk.speed, emuhawk.sound) == (100, True)
+    adapter.set_speed(100)
+    assert emuhawk.sound_calls == [False, True]
+
+
+def test_sound_the_user_had_off_stays_off(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    emuhawk.sound = False
+    adapter.set_speed(6400)
+    adapter.set_speed(100)
+    assert emuhawk.sound is False
+    assert True not in emuhawk.sound_calls
+
+
+def test_the_sound_is_put_back_when_the_lab_lets_go(lua_pair: Callable[..., Pair]) -> None:
+    adapter, emuhawk = lua_pair()
+    adapter.set_speed(6400)
+    adapter.disconnect()
+    for _ in range(200):
+        if emuhawk.sound:
+            break
+        time.sleep(0.01)
+    assert emuhawk.sound is True
+
+
+def test_an_emuhawk_without_the_sound_calls_still_changes_speed() -> None:
+    script = bridge_script()
+    speed = script[script.index("handlers.SPEED") : script.index("-- Save states live only")]
+    assert "if client.SetSoundOn and client.GetSoundOn then" in script
+    assert speed.index("client.speedmode") < speed.index("quiet(")

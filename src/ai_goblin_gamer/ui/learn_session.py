@@ -131,6 +131,7 @@ class LearnSession:
         make_copy: Callable[[Path, int], EmulatorAdapter],
         *,
         close_copies: Callable[[], None] = lambda: None,
+        close_copy: Callable[[int], None] | None = None,
         maps_folder: Path | None = None,
         cpus: int | None = None,
         device: str | None = None,
@@ -139,6 +140,7 @@ class LearnSession:
     ) -> None:
         self._folder = folder
         self._open_game, self._make_copy, self._close_copies = open_game, make_copy, close_copies
+        self._close_copy = close_copy
         self._maps_folder = maps_folder
         self._cpus = cpus or os.cpu_count() or 4
         self._device = device
@@ -218,6 +220,7 @@ class LearnSession:
             self._map,
             device=self._best_device(),
             rest=REST[self._mode],
+            close_copy=self._close_copy,
             **self._farm_settings,
         )
 
@@ -319,6 +322,8 @@ class LearnSession:
                 self._note = NO_ENGINE
             except GoblinError as exc:
                 self._note = f"Play stopped: {exc}"
+            except Exception as exc:  # nothing may end this thread without a word
+                self._note = f"Play stopped: {type(exc).__name__}: {exc}"
             finally:
                 self._doing = ""
 

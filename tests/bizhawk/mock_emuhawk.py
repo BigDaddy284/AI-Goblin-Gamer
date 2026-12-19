@@ -83,6 +83,8 @@ class MockEmuHawk:
         self.pressed: dict[str, bool] = {}
         self.paused = False
         self.speed = 100
+        self.sound = True  # EmuHawk's sound, as the user left it
+        self.sound_calls: list[bool] = []
         self.states: dict[str, bytes] = {}
         self.saved = 0
         self.system = "PRACTICE"  # "NULL" until a game is open, as in EmuHawk
@@ -294,6 +296,10 @@ class MockEmuHawk:
         self._drawn()
         return True
 
+    def _set_sound(self, on: bool) -> None:
+        self.sound = bool(on)
+        self.sound_calls.append(bool(on))
+
     def _api(self, lua: Any) -> dict[str, dict[str, Callable[..., Any]]]:
         def logged(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
             def wrapper(*args: Any) -> Any:
@@ -397,6 +403,8 @@ class MockEmuHawk:
                 "unpause": set_paused(False),
                 "ispaused": lambda: self.paused,
                 "speedmode": set_speed,
+                "SetSoundOn": self._set_sound,
+                "GetSoundOn": lambda: self.sound,
                 "reboot_core": reboot_core,
             },
             "memorysavestate": {

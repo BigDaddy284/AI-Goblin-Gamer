@@ -256,6 +256,23 @@ handlers.WRITE = function(args)
   return with_changes()
 end
 
+-- Above normal speed the sound is only noise (and practice copies run out of sight), so it
+-- is turned off; at normal speed, or when the lab lets go, it is put back as it was found.
+-- An EmuHawk without these calls just keeps its sound.
+local sound_was = nil
+
+local function quiet(percent)
+  if client.SetSoundOn and client.GetSoundOn then
+    if percent > 100 and sound_was == nil then
+      sound_was = client.GetSoundOn()
+      client.SetSoundOn(false)
+    elseif percent <= 100 and sound_was ~= nil then
+      client.SetSoundOn(sound_was)
+      sound_was = nil
+    end
+  end
+end
+
 -- EmuHawk runs frames only while unpaused, and wakes a script waiting in emu.frameadvance()
 -- right after each frame. So: unpause, let exactly the frames asked for run, and pause again
 -- straight after the last one (before EmuHawk decides whether to run another).
@@ -275,7 +292,9 @@ handlers.ADVANCE = function(args)
 end
 
 handlers.SPEED = function(args)
-  client.speedmode(tonumber(args[1]))
+  local percent = tonumber(args[1])
+  client.speedmode(percent)
+  quiet(percent)
   return ""
 end
 
@@ -434,7 +453,7 @@ learn_buttons()
 client.pause()
 comm.socketServerSetTimeout(10)
 send("HELLO goblin-bridge " .. PROTOCOL)
-event.onexit(function() client.unpause() end)
+event.onexit(function() quiet(100) client.unpause() end)
 
 -- The waiting loop. While EmuHawk is unpaused (the user playing to the moment to hand over) a
 -- script waiting in emu.yield() is woken twice for every frame, and each look for a message
@@ -461,4 +480,5 @@ while running do
   end
 end
 
+quiet(100)
 client.unpause()

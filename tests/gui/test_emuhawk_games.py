@@ -162,3 +162,43 @@ def test_the_hidden_window_setting_is_windows_own_or_nothing() -> None:
         assert made.wShowWindow == 0
     else:
         assert made is None
+
+
+# --- found by the review of stage 1 (T-768) -------------------------------------------------
+
+
+def test_one_copy_can_be_closed_and_its_program_is_ended(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    for index in range(2):
+        games.make_copy(tmp_path / "game.nes", index)
+    games.close_copy(1)
+    assert [program.ended for program in starter.started] == [False, True]
+    games.close_copy(1)  # already gone: nothing to do
+    games.close_copy(7)  # never made: nothing to do
+    assert [program.ended for program in starter.started] == [False, True]
+
+
+def test_copies_are_started_below_normal_priority_on_windows(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copies must not make the PC sluggish for the person using it."""
+    from ai_goblin_gamer.ui import emuhawk_games as module  # noqa: PLC0415
+
+    assert module.BELOW_NORMAL == 0x4000  # Windows' BELOW_NORMAL_PRIORITY_CLASS
+    monkeypatch.setattr(module, "ON_WINDOWS", True)
+    monkeypatch.setattr(module, "hidden_window", lambda: None)
+    games.make_copy(tmp_path / "game.nes", 0)
+    games.open_game(tmp_path / "game.nes")
+    assert starter.started[0].options["creationflags"] == 0x4000
+    assert "creationflags" not in starter.started[1].options  # the watched one runs as usual
+
+
+def test_elsewhere_no_priority_is_asked_for(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_goblin_gamer.ui import emuhawk_games as module  # noqa: PLC0415
+
+    monkeypatch.setattr(module, "ON_WINDOWS", False)
+    games.make_copy(tmp_path / "game.nes", 0)
+    assert "creationflags" not in starter.started[0].options

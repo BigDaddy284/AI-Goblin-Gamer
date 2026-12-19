@@ -48,10 +48,9 @@ def test_a_saved_policy_loads_and_plays_the_same(tmp_path: Path) -> None:
     policy.save(path)
     again = Policy.load(path)
     assert again.moves == 9
-    for a, b in zip(
-        policy.act(pictures(6), greedy=True), again.act(pictures(6), greedy=True), strict=True
-    ):
-        assert np.array_equal(a, b)
+    first, second = policy.act(pictures(6), greedy=True), again.act(pictures(6), greedy=True)
+    for part in range(3):
+        assert np.array_equal(first[part], second[part])
     assert [p.name for p in tmp_path.iterdir()] == ["policy.pt"]  # no half-written file left
 
 

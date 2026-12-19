@@ -33,9 +33,35 @@ class PolicyError(GoblinError):
     """A policy's file can't be read or saved, or is for another set of moves."""
 
 
+def _card_fault() -> str | None:
+    """Why the graphics card can't be used ("" when there is none), or None when it works:
+    a small sum is done on it, since a card can be found and still refuse the work."""
+    if not torch.cuda.is_available():
+        return ""
+    try:
+        torch.zeros(1, device="cuda") + 1
+    except Exception as exc:  # whatever the card's driver says, the processor is used
+        said = str(exc).strip()
+        return said.splitlines()[0] if said else type(exc).__name__
+    return None
+
+
 def best_device() -> str:
     """The graphics card if torch can use one, else the processor."""
-    return "cuda" if torch.cuda.is_available() else "cpu"
+    return "cuda" if _card_fault() is None else "cpu"
+
+
+def describe_engine() -> str:
+    """One line for the user: which PyTorch this is and what it learns on."""
+    fault = _card_fault()
+    if fault is None:
+        return f"PyTorch {torch.__version__} on the graphics card ({torch.cuda.get_device_name(0)})"
+    why = (
+        f"the graphics card was found but can't be used: {fault}; learning will be slow"
+        if fault
+        else "no graphics card it can use was found, so learning will be slow"
+    )
+    return f"PyTorch {torch.__version__} on the processor ({why})"
 
 
 class _Net(nn.Module):

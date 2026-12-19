@@ -2,7 +2,9 @@
 
 ``self_check`` tries each part the app depends on and says, in plain words, whether it works:
 the version, the offline guard, the window's toolkit, the JPEG encoder that videos use (a short
-video is written, read back and decoded), the EmuHawk script, and the data folder. Every check
+video is written, read back and decoded), the EmuHawk script, the value maps, the learning
+engine (which says whether it learns on the graphics card or the processor, T-768), and the
+data folder. Every check
 runs even when an earlier one fails, so one run shows everything that is missing. Nothing is
 sent anywhere, and the data folder is left exactly as it was found.
 """
@@ -25,14 +27,18 @@ from ai_goblin_gamer.adapters.bizhawk import GREETING, PROTOCOL_VERSION, bridge_
 from ai_goblin_gamer.core import InvalidValueError, offline
 from ai_goblin_gamer.ui.avi import AviWriter, jpeg_size, read_avi
 from ai_goblin_gamer.ui.show_recorder import jpeg_bytes
+from ai_goblin_gamer.understanding.value_maps import shipped
 
 VERSION = "Version"
 OFFLINE = "Offline guard"
 WINDOW = "Window toolkit"
 VIDEO = "Video encoder"
 SCRIPT = "EmuHawk script"
+MAPS = "Value maps"
+ENGINE = "Learning engine"
 DATA = "Data folder"
-NAMES = (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, DATA)
+NAMES = (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, DATA)
+MAP_SYSTEMS = ("nes",)  # the systems whose value maps come with the app
 
 TEST_SIZE = (160, 120)  # the test window and the test video's frames
 TEST_FRAMES = 3
@@ -155,6 +161,32 @@ def _check_script(script: Callable[[], str]) -> str:
     return f"inside the app, protocol {PROTOCOL_VERSION} ({len(text.splitlines())} lines)"
 
 
+def shipped_maps() -> int:
+    """How many games' value maps are inside this copy."""
+    return sum(len(shipped(system)) for system in MAP_SYSTEMS)
+
+
+def _check_maps(maps: Callable[[], int]) -> str:
+    count = maps()
+    if not isinstance(count, int) or count < 1:
+        raise _CheckFailedError("no value maps are inside this copy, so no game can be learnt")
+    return f"{count} games' value maps are inside the app"
+
+
+def engine_line() -> str:
+    """What the learning engine says of itself. It is loaded only here, when asked."""
+    from ai_goblin_gamer.player.policy import describe_engine  # noqa: PLC0415
+
+    return describe_engine()
+
+
+def _check_engine(engine: Callable[[], str]) -> str:
+    try:
+        return engine()
+    except ImportError as exc:
+        raise _CheckFailedError("the learning engine (PyTorch) is missing from this copy") from exc
+
+
 def _missing_folders(folder: Path) -> list[Path]:
     """``folder`` and any of its parents that aren't there yet, innermost first."""
     return [place for place in (folder, *folder.parents) if not place.exists()]
@@ -187,22 +219,27 @@ def self_check(
     version: str = __version__,
     encode: Callable[[QImage], bytes] = jpeg_bytes,
     script: Callable[[], str] = bridge_script,
+    maps: Callable[[], int] = shipped_maps,
+    engine: Callable[[], str] = engine_line,
 ) -> list[Check]:
     """Run every check, in order, and return each one's answer.
 
-    ``folder`` is the data folder the app keeps notebooks in. ``version``, ``encode`` and
-    ``script`` are the parts being checked; they are parameters so a test can make one fail.
+    ``folder`` is the data folder the app keeps notebooks in. ``version``, ``encode``,
+    ``script``, ``maps`` and ``engine`` are the parts being checked; they are parameters so a
+    test can make one fail.
     """
     if not isinstance(folder, Path):
         raise InvalidValueError(f"the data folder must be a Path, got {folder!r}")
-    if not callable(encode) or not callable(script):
-        raise InvalidValueError("encode and script must be callables")
+    if not all(callable(part) for part in (encode, script, maps, engine)):
+        raise InvalidValueError("encode, script, maps and engine must be callables")
     return [
         _run(VERSION, lambda: _check_version(version)),
         _run(OFFLINE, _check_offline),
         _run(WINDOW, _check_window),
         _run(VIDEO, lambda: _check_video(encode)),
         _run(SCRIPT, lambda: _check_script(script)),
+        _run(MAPS, lambda: _check_maps(maps)),
+        _run(ENGINE, lambda: _check_engine(engine)),
         _run(DATA, lambda: _check_data(folder)),
     ]
 

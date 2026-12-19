@@ -303,6 +303,62 @@ def test_paths_must_be_paths(tmp_path: Path, what: str) -> None:
 # --- versions and publishing (AC 6) ---------------------------------------------------------
 
 
+def test_a_flavour_is_part_of_the_name(tmp_path: Path) -> None:
+    # T-768: the graphics-card build sits beside the ordinary one under a name of its own.
+    assert release_name("1.0", "gpu") == "AI-Goblin-Gamer-1.0-gpu"
+    assert release_name("1.0", "") == "AI-Goblin-Gamer-1.0"
+    archive = assemble.assemble(fake_dist(tmp_path), tmp_path / "out", version="1.0", flavour="gpu")
+    assert archive.name == "AI-Goblin-Gamer-1.0-gpu.zip"
+    with zipfile.ZipFile(archive) as zipped:
+        assert {n.split("/")[0] for n in zipped.namelist()} == {"AI-Goblin-Gamer-1.0-gpu"}
+
+
+@pytest.mark.parametrize("flavour", ["GPU", "a b", "../x", "-gpu", "x" * 21, 3, None])
+def test_an_unusable_flavour_is_refused(flavour: object) -> None:
+    with pytest.raises(ReleaseError):
+        release_name("1.0", flavour)  # type: ignore[arg-type]
+
+
+def test_the_command_line_takes_a_flavour(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert assemble.main(["--print", "name", "--flavour", "gpu"]) == 0
+    assert capsys.readouterr().out == f"AI-Goblin-Gamer-{__version__}-gpu\n"
+    out = tmp_path / "out"
+    assert assemble.main([str(fake_dist(tmp_path)), "--out", str(out), "--flavour", "gpu"]) == 0
+    assert capsys.readouterr().out == f"{out / release_name(__version__, 'gpu')}.zip\n"
+    assert assemble.main(["--print", "name", "--flavour", "Bad One"]) == 1
+    assert "Release not made: " in capsys.readouterr().err
+
+
+def test_the_readme_describes_the_new_window() -> None:
+    readme = (PACKAGING / README).read_text(encoding="ascii")
+    for said in ('"Choose game"', '"Take over from here"', '"Learn"', '"Play what it has learnt"'):
+        assert said in readme, said
+    for gone in ("Challenges tab", "Game tab", "Sections menu", "Start attempt"):
+        assert gone not in readme, gone
+    assert "graphics card" in readme
+    assert max(len(line) for line in readme.splitlines()) <= 79
+
+
+def test_the_workflow_builds_with_the_learning_engine() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    ordinary, _, card = text.partition("\n  gpu:\n")
+    assert card, "the graphics-card build is a job of its own"
+    cpu = "pip install torch --index-url https://download.pytorch.org/whl/cpu"
+    assert cpu in ordinary
+    assert ordinary.index(cpu) < ordinary.index("pyinstaller ")
+    # The graphics-card build: only when asked for, checked unzipped, never published.
+    assert "https://download.pytorch.org/whl/cu" in card
+    assert "[gpu build]" in card.split("steps:")[0]
+    assert "workflow_dispatch" in card.split("steps:")[0]
+    assert card.count("--flavour gpu") >= 2
+    assert 'AIGoblinGamer.exe" --self-check' in card
+    assert "+cu" in card  # the self-check's engine line must name the graphics-card build
+    assert "actions/upload-artifact@v4" in card
+    assert "gh release" not in card
+
+
 def test_this_version_is_a_release_candidate() -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+rc\d+", __version__)
     assert is_prerelease(__version__)

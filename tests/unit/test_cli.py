@@ -121,10 +121,13 @@ def test_self_check_in_process(
         "PASS  Window toolkit",
         "PASS  Video encoder",
         "PASS  EmuHawk script",
+        "PASS  Value maps",
+        "PASS  Learning engine",
         "PASS  Data folder",
     ]
     assert str(folder) in lines[-2]
-    assert lines[-1] == "All 6 checks passed."
+    # was: "All 6 checks passed." (T-621a)
+    assert lines[-1] == "All 8 checks passed."
     assert tree(tmp_path) == []
 
 
@@ -140,8 +143,9 @@ def test_self_check_failing_exits_1(
         lines[-2]
         == f"FAIL  Data folder: {file} is a file, not a folder, so notebooks can't be kept there"
     )
-    assert sum(line.startswith("PASS  ") for line in lines) == 5
-    assert lines[-1] == "1 of 6 checks failed."
+    # was: 5 passes, "1 of 6 checks failed." (T-621a)
+    assert sum(line.startswith("PASS  ") for line in lines) == 7
+    assert lines[-1] == "1 of 8 checks failed."
     assert file.read_text(encoding="utf-8") == "not a folder"
 
 
@@ -171,10 +175,11 @@ def test_self_check_in_a_new_process(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     lines = result.stdout.splitlines()
-    assert len(lines) == 8
+    assert len(lines) == 10  # was: 8 (T-621a): the heading, six checks and the summary
     assert all(line.startswith("PASS  ") for line in lines[1:-1])
     assert str(tmp_path / "AIGoblinGamer" / "notebooks") in lines[-2]
-    assert lines[-1] == "All 6 checks passed."
+    # was: "All 6 checks passed." (T-621a)
+    assert lines[-1] == "All 8 checks passed."
     assert tree(tmp_path) == []
 
 

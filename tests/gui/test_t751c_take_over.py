@@ -430,21 +430,19 @@ def test_ac7_the_readme_steps(qapp: QApplication) -> None:
     seven = lines.index(next(line for line in lines if line.startswith("7. ")))
     steps = " ".join(line.strip() for line in lines[five:seven])
     assert "EmuHawk is paused while the app is connected." in steps
+    # was (T-751c, the old window): also "Pause there.", "goes back to your moment whenever a
+    # go ends", "can't steer the game there", "Emulation > Hard Reset", "Reboot Core breaks
+    # the connection", '"Start EmuHawk" again', "Your moment lasts while EmuHawk stays open.",
+    # "leave EmuHawk's window and menus alone" and "as fast as EmuHawk can go". The README now
+    # describes the learn-then-play window (T-768): the moment is kept as the game's starting
+    # point, so those steps are gone.
     for words in (
         '"Take over from here"',
         "unpause (the Pause key)",
-        "Pause there.",
         "past the title and menus",
         "where you can move the player",
         "leave the game alone",
         "every input comes from the lab",
-        "goes back to your moment whenever a go ends",
-        "can't steer the game there",
-        "Emulation > Hard Reset",
-        "Reboot Core breaks the connection",
-        '"Start EmuHawk" again',
-        "Your moment lasts while EmuHawk stays open.",
-        "leave EmuHawk's window and menus alone",
-        "as fast as EmuHawk can go",
+        "you only do this once for each game",
     ):
         assert words in steps, words

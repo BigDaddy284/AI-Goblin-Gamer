@@ -15,10 +15,13 @@ from PySide6.QtWidgets import QApplication, QLabel
 from ai_goblin_gamer import __version__
 from ai_goblin_gamer.adapters.bizhawk import PROTOCOL_VERSION, bridge_script
 from ai_goblin_gamer.core import InvalidValueError, offline
+from ai_goblin_gamer.player.policy import describe_engine
 from ai_goblin_gamer.ui import self_check as module
 from ai_goblin_gamer.ui.avi import AviFile, read_avi
 from ai_goblin_gamer.ui.self_check import (
     DATA,
+    ENGINE,
+    MAPS,
     NAMES,
     OFFLINE,
     SCRIPT,
@@ -69,7 +72,10 @@ def test_every_check_passes_on_this_copy(qapp: QApplication, tmp_path: Path) -> 
     assert f"{TEST_FRAMES}-frame" in named[VIDEO].why
     assert f"protocol {PROTOCOL_VERSION}" in named[SCRIPT].why
     assert QApplication.platformName() in named[WINDOW].why
-    assert summary(checks) == "All 6 checks passed."
+    assert named[MAPS].why == "301 games' value maps are inside the app"
+    assert named[ENGINE].why == describe_engine()
+    # was: "All 6 checks passed." (T-621a); T-768 added the value maps and the learning engine
+    assert summary(checks) == "All 8 checks passed."
     assert snapshot(tmp_path) == {}
 
 
@@ -347,8 +353,9 @@ def test_every_failure_at_once_still_runs_every_check(qapp: QApplication, tmp_pa
 
     checks = self_check(file, version="", encode=broken, script=missing)
     assert [c.name for c in checks] == list(NAMES)
-    assert [c.passed for c in checks] == [False, True, True, False, False, False]
-    assert summary(checks) == "4 of 6 checks failed."
+    # was: six checks, "4 of 6 checks failed." (T-621a)
+    assert [c.passed for c in checks] == [False, True, True, False, False, True, True, False]
+    assert summary(checks) == "4 of 8 checks failed."
 
 
 # --- nothing is sent anywhere ---------------------------------------------------------------
@@ -448,3 +455,39 @@ def test_the_test_picture_is_not_blank(qapp: QApplication) -> None:
     colours = {picture.pixelColor(x, TEST_SIZE[1] // 2).name() for x in range(TEST_SIZE[0])}
     assert len(colours) > 1
     assert QColor(picture.pixel(0, 0)).isValid()
+
+
+# --- the value maps and the learning engine (T-768) -----------------------------------------
+
+
+def test_the_new_checks_sit_before_the_data_folder() -> None:
+    assert NAMES == (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, DATA)
+    assert MAPS == "Value maps"
+    assert ENGINE == "Learning engine"
+
+
+def test_no_value_maps_is_a_failure(qapp: QApplication, tmp_path: Path) -> None:
+    failed = only_failure(self_check(tmp_path, maps=lambda: 0), MAPS)
+    assert failed.why == "no value maps are inside this copy, so no game can be learnt"
+
+
+def test_the_engine_line_is_whatever_the_engine_says(qapp: QApplication, tmp_path: Path) -> None:
+    checks = self_check(tmp_path, engine=lambda: "PyTorch 9 on the graphics card (a card)")
+    assert by_name(checks)[ENGINE].line() == (
+        "PASS  Learning engine: PyTorch 9 on the graphics card (a card)"
+    )
+
+
+def test_a_copy_without_the_engine_says_so(qapp: QApplication, tmp_path: Path) -> None:
+    def missing() -> str:
+        raise ModuleNotFoundError("No module named 'torch'")
+
+    failed = only_failure(self_check(tmp_path, engine=missing), ENGINE)
+    assert failed.why == "the learning engine (PyTorch) is missing from this copy"
+
+
+def test_maps_and_engine_must_be_callables(tmp_path: Path) -> None:
+    with pytest.raises(InvalidValueError):
+        self_check(tmp_path, maps=3)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        self_check(tmp_path, engine="cpu")  # type: ignore[arg-type]

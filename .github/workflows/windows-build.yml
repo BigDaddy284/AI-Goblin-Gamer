@@ -1,7 +1,10 @@
 name: Windows build
 
 # The Windows release (T-621b). Every push builds it and checks the unzipped copy with
-# --self-check, so packaging is checked with every task. A v* tag also publishes it on the
+# --self-check, so packaging is checked with every task. That copy carries the learning engine
+# for the processor (T-768). The copy for a graphics card is about 3 GB, so the "gpu" job
+# builds it only when asked for; it is kept as the run's artifact, never published (a release
+# takes no file over 2 GB). A v* tag also publishes it on the
 # repository's Releases page (as a pre-release while the version is a release candidate).
 on:
   push:
@@ -21,6 +24,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install the learning engine (processor)
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Install
         run: python -m pip install . pyinstaller
       - name: Build
@@ -71,3 +76,48 @@ jobs:
             gh release create $tag $zip --verify-tag --title "AI Goblin Gamer $tag" --notes "Unzip, then open README.txt inside. Windows 10 or 11, with BizHawk (EmuHawk) 2.9 or newer." @flags
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
+
+  gpu:
+    name: Windows build for the graphics card
+    # Only when asked for: "[gpu build]" in the commit message, a v* tag, or started by hand.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      contains(github.event.head_commit.message, '[gpu build]')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the learning engine (graphics card)
+        run: python -m pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu126
+      - name: Install
+        run: python -m pip install . pyinstaller
+      - name: Build
+        run: pyinstaller --noconfirm --onedir --name AIGoblinGamer --collect-data ai_goblin_gamer packaging/launch.py
+      - name: Assemble
+        run: python packaging/assemble.py dist/AIGoblinGamer --out release --flavour gpu
+      - name: Self-check the unzipped copy
+        shell: pwsh
+        run: |
+          $name = python packaging/assemble.py --print name --flavour gpu
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item -Recurse -Force dist, build  # room for the unzipped copy
+          Expand-Archive "release/$name.zip" -DestinationPath unzipped
+          $env:LOCALAPPDATA = "$PWD/check-data"
+          $said = & "unzipped/$name/AIGoblinGamer/AIGoblinGamer.exe" --self-check
+          $code = $LASTEXITCODE
+          $said
+          if ($code -ne 0) { exit 1 }
+          # The runner has no graphics card, so the engine falls back to the processor; the
+          # line must still name the graphics-card build of PyTorch.
+          if (-not ($said -match "Learning engine: PyTorch \S+\+cu")) {
+            Write-Error "this copy doesn't carry the graphics-card learning engine"; exit 1
+          }
+          "NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: release/${{ env.NAME }}.zip
+          compression-level: 0

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from ai_goblin_gamer.core import InvalidValueError
-from ai_goblin_gamer.player.policy import Policy, PolicyError, best_device
+from ai_goblin_gamer.player.policy import Policy, PolicyError, best_device, describe_engine
 
 SRC = Path(__file__).parents[3] / "src" / "ai_goblin_gamer"
 
@@ -136,3 +136,38 @@ def test_the_app_starts_without_loading_torch() -> None:
     code = "import sys, ai_goblin_gamer.player, ai_goblin_gamer.ui; print('torch' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+# --- saying which engine learns (T-768) -----------------------------------------------------
+
+
+def test_the_engine_says_its_version_and_where_it_runs() -> None:
+    import torch  # noqa: PLC0415
+
+    said = describe_engine()
+    assert said.startswith(f"PyTorch {torch.__version__} on the ")
+    if best_device() == "cpu":
+        assert said == (
+            f"PyTorch {torch.__version__} on the processor "
+            "(no graphics card it can use was found, so learning will be slow)"
+        )
+    else:
+        assert said == (
+            f"PyTorch {torch.__version__} on the graphics card ({torch.cuda.get_device_name(0)})"
+        )
+
+
+def test_a_graphics_card_that_fails_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch  # noqa: PLC0415
+
+    def broken(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("CUDA error: no kernel image is available")
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch, "zeros", broken)
+    assert best_device() == "cpu"
+    assert describe_engine() == (
+        f"PyTorch {torch.__version__} on the processor "
+        "(the graphics card was found but can't be used: CUDA error: no kernel image is "
+        "available; learning will be slow)"
+    )

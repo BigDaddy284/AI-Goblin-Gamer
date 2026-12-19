@@ -42,10 +42,14 @@ class ReleaseError(Exception):
     """The release can't be put together; the message says why."""
 
 
-def release_name(version: str) -> str:
+def release_name(version: str, flavour: str = "") -> str:
+    """The release's name. ``flavour`` (lower-case letters and digits, such as "gpu") names a
+    second build of the same version, so both can sit side by side."""
     if not isinstance(version, str) or not _VERSION.fullmatch(version):
         raise ReleaseError(f"{version!r} is not a version number")
-    return f"AI-Goblin-Gamer-{version}"
+    if not isinstance(flavour, str) or not re.fullmatch(r"[a-z0-9]{0,20}", flavour):
+        raise ReleaseError(f"{flavour!r} is not a flavour (lower-case letters and digits)")
+    return f"AI-Goblin-Gamer-{version}" + (f"-{flavour}" if flavour else "")
 
 
 def is_prerelease(version: str) -> bool:
@@ -70,15 +74,22 @@ def _expected(folder: str, dist: Path) -> set[str]:
     return names
 
 
-def assemble(dist: Path, out: Path, *, version: str = __version__, source: Path = HERE) -> Path:
-    """Build ``out/AI-Goblin-Gamer-<version>.zip`` from ``dist`` (PyInstaller's app folder).
+def assemble(
+    dist: Path,
+    out: Path,
+    *,
+    version: str = __version__,
+    source: Path = HERE,
+    flavour: str = "",
+) -> Path:
+    """Build ``out/AI-Goblin-Gamer-<version>[-<flavour>].zip`` from ``dist`` (the built app).
 
     ``source`` is where the start files and README are; it is a parameter for tests.
     """
     for value, what in ((dist, "dist"), (out, "out"), (source, "source")):
         if not isinstance(value, Path):
             raise ReleaseError(f"{what} must be a Path, got {value!r}")
-    name = release_name(version)
+    name = release_name(version, flavour)
     if not dist.is_dir():
         raise ReleaseError(f"there is no built app folder at {dist}")
     if not (dist / APP_EXE).is_file():
@@ -144,17 +155,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--print", choices=["name", "prerelease"], help="print the release's name or kind only"
     )
+    parser.add_argument("--flavour", default="", help='a second build\'s name, such as "gpu"')
     args = parser.parse_args(argv)
     try:
         if args.print == "name":
-            print(release_name(__version__))
+            print(release_name(__version__, args.flavour))
             return 0
         if args.print == "prerelease":
             print("true" if is_prerelease(__version__) else "false")
             return 0
         if args.dist is None:
             parser.error("the built app folder is needed")
-        print(assemble(args.dist, args.out))
+        print(assemble(args.dist, args.out, flavour=args.flavour))
     except ReleaseError as exc:
         print(f"Release not made: {exc}", file=sys.stderr)
         return 1

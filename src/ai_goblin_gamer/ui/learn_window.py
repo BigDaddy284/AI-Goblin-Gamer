@@ -8,11 +8,22 @@ and shows it, and each button calls one method of the session.
 
 from __future__ import annotations
 
+import contextlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QColor, QPainter, QPaintEvent, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -22,6 +33,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -34,6 +46,9 @@ from ai_goblin_gamer.ui.learn_session import LearnSession, SessionView
 __all__ = ["CurveView", "LearnWindow", "frames_text", "time_text"]
 
 TITLE = "AI Goblin Gamer"
+SMALLEST = (400, 280)  # the window can be made this small; the controls then scroll
+SIDE_WIDTH, SIDE_NARROWEST = 360, 220
+LAYOUT_FILE = "learn_window.json"
 BACK, PANEL, EDGE, LINE = "#12151A", "#1B2027", "#262B33", "#3A414C"
 TEXT, MUTED, GREEN, AMBER = "#E8ECF1", "#AEB6C2", "#8FE3A2", "#F2B45A"
 MODE_NOTES = {
@@ -159,8 +174,11 @@ class LearnWindow(QMainWindow):
         choose_folder: Callable[[], Path | None],
         before_open: Callable[[], bool] = lambda: True,
         poll_ms: int = 500,
+        layout_file: Path | None = None,
     ) -> None:
         super().__init__()
+        self._layout_file = layout_file
+        self._kept_sizes: list[int] | None = None
         self._session = session
         self._choose_file, self._choose_folder, self._before_open = (
             choose_file,
@@ -177,6 +195,8 @@ class LearnWindow(QMainWindow):
         self.pages.addWidget(self._main_page())
         self.pages.addWidget(self._knows_page())
         self.setCentralWidget(self.pages)
+        self.setMinimumSize(*SMALLEST)
+        self._restore_layout()
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh)
@@ -197,8 +217,10 @@ class LearnWindow(QMainWindow):
         self.picture = QLabel()
         self.picture.setObjectName("picture")
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.picture.setMinimumSize(512, 384)
-        self.picture.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # The picture takes what room there is and never asks for any: the picture drawn in
+        # it must not stop the window being made smaller.
+        self.picture.setMinimumSize(64, 48)
+        self.picture.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.picture.setPixmap(QPixmap())
         self._status = _label("", "status")
         left = QVBoxLayout()
@@ -214,19 +236,62 @@ class LearnWindow(QMainWindow):
         right.addWidget(curve, 1)
         right.addLayout(more)
         right.addWidget(self._disk)
-        side = QWidget()
-        side.setLayout(right)
-        side.setFixedWidth(360)
+        controls = QWidget()
+        controls.setLayout(right)
+        side = QScrollArea()  # the controls scroll when the window is too short for them
+        side.setObjectName("side")
+        side.setWidgetResizable(True)
+        side.setFrameShape(QFrame.Shape.NoFrame)
+        side.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side.setWidget(controls)
+        side.setMinimumWidth(SIDE_NARROWEST)
+        shown = QWidget()
+        shown.setLayout(left)
 
-        body = QHBoxLayout()
-        body.addLayout(left, 1)
-        body.addWidget(side)
+        self.divider = QSplitter(Qt.Orientation.Horizontal)  # dragged to share the room
+        self.divider.setObjectName("divider")
+        self.divider.addWidget(shown)
+        self.divider.addWidget(side)
+        self.divider.setChildrenCollapsible(False)
+        self.divider.setStretchFactor(0, 1)
+        self.divider.setStretchFactor(1, 0)
+        self.divider.setSizes([1040 - SIDE_WIDTH, SIDE_WIDTH])
         page = QWidget()
         whole = QVBoxLayout(page)
         whole.setContentsMargins(16, 14, 16, 14)
         whole.addLayout(top)
-        whole.addLayout(body, 1)
+        whole.addWidget(self.divider, 1)
         return page
+
+    # --- the window's size and divider, kept between runs -------------------------------------
+
+    def _restore_layout(self) -> None:
+        file = self._layout_file
+        if file is None or not file.is_file():
+            return
+        try:
+            kept = json.loads(file.read_text(encoding="utf-8"))
+            width, height = (int(n) for n in kept["size"])
+            sizes = [int(n) for n in kept["divider"]]
+        except (OSError, ValueError, TypeError, KeyError):
+            return  # a file that can't be read is written afresh at the close
+        self.resize(max(width, SMALLEST[0]), max(height, SMALLEST[1]))
+        if len(sizes) == self.divider.count() and all(n > 0 for n in sizes):
+            self._kept_sizes = sizes
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt's name
+        super().showEvent(event)
+        if self._kept_sizes is not None:  # a divider takes its sizes once it is laid out
+            self.divider.setSizes(self._kept_sizes)
+            self._kept_sizes = None
+
+    def _save_layout(self) -> None:
+        if self._layout_file is None:
+            return
+        kept = {"size": [self.width(), self.height()], "divider": self.divider.sizes()}
+        with contextlib.suppress(OSError):
+            self._layout_file.parent.mkdir(parents=True, exist_ok=True)
+            self._layout_file.write_text(json.dumps(kept), encoding="utf-8")
 
     def _steps(self) -> tuple[QFrame, QFrame, QFrame]:
         self._take_over = _button("Take over from here", "take_over")
@@ -428,5 +493,6 @@ class LearnWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt's name
         self._timer.stop()
+        self._save_layout()
         self._session.close()
         super().closeEvent(event)

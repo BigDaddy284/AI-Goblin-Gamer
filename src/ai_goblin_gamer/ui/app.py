@@ -14,6 +14,7 @@ from ai_goblin_gamer.storage import default_folder
 from ai_goblin_gamer.ui.emuhawk import EXE_NAME, Launcher, remember_game, remembered_game
 from ai_goblin_gamer.ui.emuhawk_games import EmuHawkGames
 from ai_goblin_gamer.ui.learn_session import LearnSession
+from ai_goblin_gamer.ui.learn_window import LAYOUT_FILE as LEARN_LAYOUT_FILE
 from ai_goblin_gamer.ui.learn_window import LearnWindow
 from ai_goblin_gamer.ui.main_window import MainWindow
 from ai_goblin_gamer.ui.sections import LAYOUT_FILE
@@ -68,6 +69,7 @@ def run_window(
         choose_file=lambda: ask_for_game(folder),
         choose_folder=ask_for_folder,
         before_open=lambda: launcher.exe() is not None,
+        layout_file=folder / LEARN_LAYOUT_FILE,
     )
     window.show()
     if close_after_ms is not None:

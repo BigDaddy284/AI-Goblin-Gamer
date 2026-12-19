@@ -3,11 +3,19 @@ to the session behind it (a stand-in here)."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QApplication,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+)
 
 from ai_goblin_gamer.adapters import ScreenImage
 from ai_goblin_gamer.storage.learning import CurvePoint
@@ -339,3 +347,91 @@ def test_time_in_words(seconds: float, text: str) -> None:
 )
 def test_frames_in_words(frames: int, text: str) -> None:
     assert frames_text(frames) == text
+
+
+# --- a window that fits where the user wants it (T-771, user request) -----------------------
+
+
+def test_the_window_can_be_made_small(window: LearnWindow, qapp: QApplication) -> None:
+    window.resize(420, 300)
+    qapp.processEvents()
+    assert (window.width(), window.height()) == (420, 300)
+
+
+def test_a_big_picture_does_not_stop_the_window_shrinking(
+    window: LearnWindow, session: Session, qapp: QApplication
+) -> None:
+    window.resize(1400, 900)
+    qapp.processEvents()
+    show(window, session, replace(LEARNING, picture=ScreenImage(4, 2, bytes(24))))
+    qapp.processEvents()
+    window.resize(420, 300)
+    qapp.processEvents()
+    assert (window.width(), window.height()) == (420, 300)
+
+
+def test_the_picture_and_the_controls_share_a_divider_that_can_be_dragged(
+    window: LearnWindow, qapp: QApplication
+) -> None:
+    divider = window.findChild(QSplitter, "divider")
+    assert divider is not None
+    assert divider.count() == 2
+    assert not divider.childrenCollapsible()
+    window.resize(1000, 600)
+    qapp.processEvents()
+    divider.setSizes([300, 700])
+    qapp.processEvents()
+    left, right = divider.sizes()
+    assert right > left
+    side = window.findChild(QScrollArea, "side")
+    assert side is not None  # the controls scroll when the window is short
+    assert side.widgetResizable()
+
+
+def test_the_window_remembers_its_size_and_divider(
+    qapp: QApplication, session: Session, tmp_path: Path
+) -> None:
+    file = tmp_path / "learn_window.json"
+
+    def make() -> LearnWindow:
+        made = LearnWindow(
+            session,  # type: ignore[arg-type]
+            choose_file=lambda: None,
+            choose_folder=lambda: None,
+            layout_file=file,
+        )
+        made.show()
+        qapp.processEvents()
+        return made
+
+    first = make()
+    first.resize(900, 520)
+    qapp.processEvents()
+    divider = first.findChild(QSplitter, "divider")
+    assert divider is not None
+    divider.setSizes([500, 400])
+    qapp.processEvents()
+    kept = divider.sizes()
+    first.close()
+    second = make()
+    assert (second.width(), second.height()) == (900, 520)
+    again = second.findChild(QSplitter, "divider")
+    assert again is not None
+    assert again.sizes() == kept
+    second.close()
+
+
+def test_a_layout_file_that_cannot_be_read_is_ignored(
+    qapp: QApplication, session: Session, tmp_path: Path
+) -> None:
+    file = tmp_path / "learn_window.json"
+    file.write_text("{not json", encoding="utf-8")
+    made = LearnWindow(
+        session,  # type: ignore[arg-type]
+        choose_file=lambda: None,
+        choose_folder=lambda: None,
+        layout_file=file,
+    )
+    made.show()
+    made.close()
+    assert json.loads(file.read_text(encoding="utf-8"))["size"] == [made.width(), made.height()]

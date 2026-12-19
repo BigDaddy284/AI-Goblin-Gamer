@@ -91,6 +91,10 @@ If something looks wrong
 - If the app is ended by force while it learns (Task Manager, a crash),
   hidden copies of EmuHawk may be left running: end every EmuHawk in Task
   Manager, on its Details tab.
+- If EmuHawk shows "Quick save failed" or the game reacts while you type
+  in another program, EmuHawk is listening to your keyboard in the
+  background. In EmuHawk: Config > Customize, untick "Accept background
+  input".
 - If the app says there is no value map for your game, that game can't be
   learnt yet. A game kept in a .zip is fine; one kept in a .7z or .rar is
   not recognised: unpack it and choose the game file itself.

@@ -4251,6 +4251,12 @@ On the user's PC, version 0.2.0rc1 opened game NES 33d23c2f in EmuHawk and saved
 
 The user: "i need to be able to resize the window and sections, currently the smallest the window will go is way too big." The picture no longer asks for room (it had a 512 by 384 minimum, and each picture drawn raised it); the picture and the controls sit either side of a divider that can be dragged; the controls scroll when the window is short; the window goes down to 400 by 280; its size and the divider are kept in `learn_window.json` in the app's folder and restored. Tests first (5 failed, then pass; the window, app and packaging tests pass); pictures at 520 by 380 and 760 by 520 looked at.
 
+## T-772: sections that pack down (user request, 19 December 2026)
+
+The user: "the text and button sections should be made resize with the window ... currently the sections are huge with loads of space." Padding, spacing and type sizes are smaller; the step panels keep their natural height and only the chart takes spare room; the time and the frames share a line, as do the headline's two parts; the Play note is the button's tooltip. The controls needed 838 pixels of height and now fit a 900 by 560 window without scrolling. Tests first (2 failed, then pass; 41 window and app tests pass); pictures at 520 by 380, 900 by 560 and 1300 by 900 looked at.
+
+**Reading from the user's PC (same evening):** with EmuHawk's "Accept background input" on, the user's typing in another program reached EmuHawk: its Quick Save key fired again and again ("Quick save failed ... being used by another process"). The user was told to untick it (README says so). Open item: the same setting would let the user's typing press buttons in the watched game and the practice copies; the lab cannot yet see or change that setting.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

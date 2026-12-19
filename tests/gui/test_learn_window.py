@@ -11,6 +11,7 @@ import pytest
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
+    QFrame,
     QLabel,
     QPushButton,
     QScrollArea,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
 from ai_goblin_gamer.adapters import ScreenImage
 from ai_goblin_gamer.storage.learning import CurvePoint
 from ai_goblin_gamer.ui.learn_session import Fact, RunRow, SessionView
-from ai_goblin_gamer.ui.learn_window import LearnWindow, frames_text, time_text
+from ai_goblin_gamer.ui.learn_window import CurveView, LearnWindow, frames_text, time_text
 
 EMPTY = SessionView(
     game="",
@@ -130,7 +131,8 @@ def test_the_window_carries_the_mock_ups_words(window: LearnWindow, session: Ses
         "I'm away",
         "3 · PLAY",
         "Play what it has learnt",
-        "Plays live in EmuHawk at normal speed. Works any time, even mid-learning.",
+        # was: "Plays live in EmuHawk at normal speed. Works any time, even mid-learning." as
+        # a line of its own; from T-772 it is the Play button's tooltip (see below).
         "SO FAR",
         "How far it gets",
         "What it knows",
@@ -435,3 +437,37 @@ def test_a_layout_file_that_cannot_be_read_is_ignored(
     made.show()
     made.close()
     assert json.loads(file.read_text(encoding="utf-8"))["size"] == [made.width(), made.height()]
+
+
+# --- sections that pack down (T-772, user request) ------------------------------------------
+
+
+def test_the_controls_fit_a_modest_window_without_scrolling(
+    window: LearnWindow, session: Session, qapp: QApplication
+) -> None:
+    """The user: "currently the sections are huge with loads of space"."""
+    show(window, session, LEARNING)
+    window.resize(900, 560)
+    qapp.processEvents()
+    side = window.findChild(QScrollArea, "side")
+    assert side is not None
+    assert not side.verticalScrollBar().isVisible()
+    play = window.findChild(QPushButton, "play")
+    assert play is not None
+    assert play.toolTip() == (
+        "Plays live in EmuHawk at normal speed. Works any time, even mid-learning."
+    )
+
+
+def test_in_a_tall_window_only_the_chart_takes_the_spare_room(
+    window: LearnWindow, session: Session, qapp: QApplication
+) -> None:
+    show(window, session, LEARNING)
+    window.resize(1000, 1000)
+    qapp.processEvents()
+    panels = [p for p in window.findChildren(QFrame, "panel") if p.isVisibleTo(window)]
+    chart = next(p for p in panels if p.findChild(CurveView) is not None)
+    for panel in panels:
+        if panel is not chart:
+            assert panel.height() <= panel.sizeHint().height() + 2, panel.height()
+    assert chart.height() > 300

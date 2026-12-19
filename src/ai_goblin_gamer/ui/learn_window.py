@@ -60,19 +60,19 @@ QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}
 QScrollBar::handle:vertical {{ background: #3a4150; border-radius: 4px; min-height: 24px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QSplitter::handle {{ background: transparent; width: 8px; }}
-QWidget {{ background: {BACK}; color: {TEXT}; font-size: 13px; }}
-QFrame#panel {{ background: {PANEL}; border: 1px solid {EDGE}; border-radius: 10px; }}
+QWidget {{ background: {BACK}; color: {TEXT}; font-size: 12px; }}
+QFrame#panel {{ background: {PANEL}; border: 1px solid {EDGE}; border-radius: 8px; }}
 QFrame#panel QLabel, QFrame#panel QWidget {{ background: {PANEL}; }}
-QLabel#title {{ font-size: 18px; font-weight: 600; }}
-QLabel[role="heading"] {{ color: {MUTED}; font-size: 11px; font-weight: 600; }}
+QLabel#title {{ font-size: 15px; font-weight: 600; }}
+QLabel[role="heading"] {{ color: {MUTED}; font-size: 10px; font-weight: 600; }}
 QLabel[role="note"], QLabel#game, QLabel#disk, QLabel#caption {{ color: {MUTED}; }}
 QLabel[role="source"] {{ color: {GREEN}; font-size: 11px; }}
-QLabel#time, QLabel#headline {{ font-size: 22px; font-weight: 600; }}
+QLabel#time, QLabel#headline {{ font-size: 16px; font-weight: 600; }}
 QLabel#status {{ color: {TEXT}; }}
 QLabel#picture {{ background: #000000; border: 1px solid {EDGE}; border-radius: 10px; }}
 QPushButton {{
-  background: {EDGE}; border: 1px solid {LINE}; border-radius: 8px; padding: 8px 14px;
-  min-height: 18px;
+  background: {EDGE}; border: 1px solid {LINE}; border-radius: 6px; padding: 4px 10px;
+  min-height: 16px;
 }}
 QPushButton:hover {{ border-color: {MUTED}; }}
 QPushButton:disabled {{ color: #6B7380; border-color: {EDGE}; }}
@@ -118,8 +118,8 @@ def _panel(*parts: QWidget | QLayout) -> QFrame:
     frame = QFrame()
     frame.setObjectName("panel")
     box = QVBoxLayout(frame)
-    box.setContentsMargins(14, 12, 14, 12)
-    box.setSpacing(8)
+    box.setContentsMargins(10, 7, 10, 7)
+    box.setSpacing(4)
     for part in parts:
         if isinstance(part, QLayout):
             box.addLayout(part)
@@ -134,7 +134,7 @@ class CurveView(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.points: tuple[CurvePoint, ...] = ()
-        self.setMinimumHeight(110)
+        self.setMinimumHeight(56)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def show_points(self, points: tuple[CurvePoint, ...]) -> None:
@@ -235,11 +235,25 @@ class LearnWindow(QMainWindow):
         steps = self._steps()
         so_far, curve, more = self._so_far()
         right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(6)
         for part in (*steps, so_far):
+            part.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
             right.addWidget(part)
         right.addWidget(curve, 1)
         right.addLayout(more)
         right.addWidget(self._disk)
+        self.divider = self._divided(left, right)
+        page = QWidget()
+        whole = QVBoxLayout(page)
+        whole.setContentsMargins(10, 8, 10, 8)
+        whole.setSpacing(6)
+        whole.addLayout(top)
+        whole.addWidget(self.divider, 1)
+        return page
+
+    def _divided(self, left: QLayout, right: QLayout) -> QSplitter:
+        """The picture's side and the controls' side, with a divider to drag between them."""
         controls = QWidget()
         controls.setLayout(right)
         side = QScrollArea()  # the controls scroll when the window is too short for them
@@ -252,20 +266,15 @@ class LearnWindow(QMainWindow):
         shown = QWidget()
         shown.setLayout(left)
 
-        self.divider = QSplitter(Qt.Orientation.Horizontal)  # dragged to share the room
-        self.divider.setObjectName("divider")
-        self.divider.addWidget(shown)
-        self.divider.addWidget(side)
-        self.divider.setChildrenCollapsible(False)
-        self.divider.setStretchFactor(0, 1)
-        self.divider.setStretchFactor(1, 0)
-        self.divider.setSizes([1040 - SIDE_WIDTH, SIDE_WIDTH])
-        page = QWidget()
-        whole = QVBoxLayout(page)
-        whole.setContentsMargins(16, 14, 16, 14)
-        whole.addLayout(top)
-        whole.addWidget(self.divider, 1)
-        return page
+        divider = QSplitter(Qt.Orientation.Horizontal)
+        divider.setObjectName("divider")
+        divider.addWidget(shown)
+        divider.addWidget(side)
+        divider.setChildrenCollapsible(False)
+        divider.setStretchFactor(0, 1)
+        divider.setStretchFactor(1, 0)
+        divider.setSizes([1040 - SIDE_WIDTH, SIDE_WIDTH])
+        return divider
 
     # --- the window's size and divider, kept between runs -------------------------------------
 
@@ -327,9 +336,8 @@ class LearnWindow(QMainWindow):
         self._play = _button("Play what it has learnt", "play")
         self._play.clicked.connect(self._on_play)
         play_note = "Plays live in EmuHawk at normal speed. Works any time, even mid-learning."
-        step3 = _panel(
-            _label("3 · PLAY", role="heading"), self._play, _label(play_note, role="note")
-        )
+        self._play.setToolTip(play_note)
+        step3 = _panel(_label("3 · PLAY", role="heading"), self._play)
         return step1, step2, step3
 
     def _so_far(self) -> tuple[QFrame, QFrame, QHBoxLayout]:
@@ -337,9 +345,15 @@ class LearnWindow(QMainWindow):
         self._frames = _label("", "frames", "note")
         self._lead = _label("", "headline_lead", "note")
         self._headline = _label("", "headline")
-        so_far = _panel(
-            _label("SO FAR", role="heading"), self._time, self._frames, self._lead, self._headline
-        )
+        practised = QHBoxLayout()  # "2 h 10 min" and the frames beside it, on one line
+        practised.addWidget(self._time)
+        practised.addWidget(self._frames, 1)
+        got = QHBoxLayout()
+        got.addWidget(self._lead)
+        got.addWidget(self._headline, 1)
+        for label in (self._time, self._lead):
+            label.setWordWrap(False)
+        so_far = _panel(_label("SO FAR", role="heading"), practised, got)
 
         self.curve = CurveView()
         curve = _panel(_label("How far it gets", role="heading"), self.curve)

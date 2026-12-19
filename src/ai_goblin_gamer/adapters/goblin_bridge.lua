@@ -296,6 +296,22 @@ handlers.LOAD = function(args)
 end
 
 -- Let go of a state the lab no longer needs (thinking ahead makes many).
+-- Protocol 8 (T-761): the moment saved to a file the lab names, and loaded from one, so that
+-- every copy of EmuHawk can start from the user's starting point. The bridge passes the path
+-- to EmuHawk; neither it nor the lab reads the file (the lab looks only whether it is there).
+handlers.SAVEFILE = function(args)
+  local path = fromhex(args[1])
+  savestate.save(path, true)
+  return ""
+end
+
+handlers.LOADFILE = function(args)
+  local path = fromhex(args[1])
+  if savestate.load(path, true) == false then error("the state file did not load") end
+  client.pause()
+  return with_changes()
+end
+
 handlers.DROP = function(args)
   local id = fromhex(args[1])
   if not states[id] then error("no such state") end

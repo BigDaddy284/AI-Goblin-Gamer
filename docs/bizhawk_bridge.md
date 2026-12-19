@@ -59,6 +59,8 @@ The lab sends commands: `<id> <COMMAND> [args...] #<n>` (the check, above), wher
 | `FORGET` | `hex(domain)` comma list (protocol 6) | – | none: the bridge stops reporting those domains |
 | `DROP` | id | – | `memorysavestate.removestate` (added in T-510a: frees a state the lab no longer needs) |
 | `PRACTICE` | hex button names joined by `,` or `-` for none; frames 1 to 60 (protocol 8, T-760) | `PNG`, the frame number and what changed, then a screenshot message | the play step in one request: `joypad.set` and `emu.frameadvance` for each frame, `client.pause`, `comm.socketServerScreenShot` |
+| `SAVEFILE` | hex path of a file (T-761) | `OK` | `savestate.save(path, true)`: EmuHawk writes the moment to that file; the adapter then checks the file is there |
+| `LOADFILE` | hex path of a file (T-761) | `OK`, the frame number and what changed | `savestate.load(path, true)`, `client.pause`; an error if EmuHawk says it could not |
 | `PAUSE` | – (protocol 7, T-751a) | frame number, then what changed | `client.pause`: the user's hand-over; EmuHawk stops where the user left the game |
 | `BYE` | – | – | bridge stops and unpauses |
 

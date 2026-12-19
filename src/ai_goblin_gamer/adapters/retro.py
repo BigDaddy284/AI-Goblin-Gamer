@@ -285,7 +285,7 @@ class RetroAdapter(EmulatorAdapter):
         if self._emu is None:
             self._start()
         self._states.clear()  # states of an earlier connection can't be vouched for
-        supported = frozenset(Capability) - {Capability.SPEED}
+        supported = frozenset(Capability) - {Capability.SPEED, Capability.STATE_FILES}
         regions = tuple(
             MemoryRegion(name, size, writable=True)
             for name, _, size in AREAS

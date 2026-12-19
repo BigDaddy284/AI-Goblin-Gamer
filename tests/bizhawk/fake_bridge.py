@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from png_encode import encode_png
 
@@ -351,6 +352,20 @@ class FakeBridge:
 
     def _cmd_load(self, args: list[str]) -> str:
         self.game.restore(self.states[bytes.fromhex(args[0]).decode()])
+        return self._with_changes()
+
+    def _cmd_savefile(self, args: list[str]) -> str:
+        path = Path(bytes.fromhex(args[0]).decode())
+        if not path.parent.is_dir():
+            raise ValueError("the state file was not written")
+        path.write_bytes(self.game.snapshot())
+        return ""
+
+    def _cmd_loadfile(self, args: list[str]) -> str:
+        path = Path(bytes.fromhex(args[0]).decode())
+        if not path.is_file():
+            raise ValueError("no such state file")
+        self.game.restore(path.read_bytes())
         return self._with_changes()
 
     def _cmd_drop(self, args: list[str]) -> str:

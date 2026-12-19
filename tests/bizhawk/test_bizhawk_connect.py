@@ -242,8 +242,16 @@ def test_bridge_script_ships_with_the_package() -> None:
     assert "HELLO goblin-bridge" in script
     for command in ("GAME", "FRAME", "BYE"):
         assert command in script
+    # was: no savestate.save at all. Since T-761 EmuHawk saves the starting point to a file
+    # the lab names (the user's decision of 19 December 2026: every practice copy starts from
+    # it), in SAVEFILE and nowhere else; the script itself still opens no file.
     on_disk_states = script.replace("memorysavestate.", "")
-    assert "savestate.save" not in on_disk_states
+    assert on_disk_states.count("savestate.save") == 1
+    assert on_disk_states.count("savestate.load") == 1
+    savefile = script[script.index("handlers.SAVEFILE") : script.index("handlers.LOADFILE")]
+    loadfile = script[script.index("handlers.LOADFILE") : script.index("handlers.DROP")]
+    assert "savestate.save(path, true)" in savefile
+    assert "savestate.load(path, true)" in loadfile
     for forbidden in ("io.open", "os.execute", "os.remove", "client.openrom"):
         assert forbidden not in script
 

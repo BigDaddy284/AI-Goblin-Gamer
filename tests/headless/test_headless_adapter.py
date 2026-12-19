@@ -95,7 +95,8 @@ def test_capabilities_ram_buttons_and_no_speed(adapter: EmulatorAdapter) -> None
         "P1 B",
         "P1 A",
     ]
-    assert caps.supported == frozenset(Capability) - {Capability.SPEED}
+    # was: only SPEED left out; a moment kept as a file is EmuHawk's alone (T-761)
+    assert caps.supported == frozenset(Capability) - {Capability.SPEED, Capability.STATE_FILES}
     with pytest.raises(CapabilityError):
         adapter.set_speed(100)
 

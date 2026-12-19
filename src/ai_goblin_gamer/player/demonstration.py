@@ -421,6 +421,10 @@ def _far_goes_on(state: _Run, step: Callable[[_Run], bool]) -> bool:
     return False
 
 
+# What the seven steps do without: a speed setting, and a moment kept as a file (T-761).
+_NOT_NEEDED = frozenset({Capability.SPEED, Capability.STATE_FILES})
+
+
 def _connect(state: _Run) -> bool:
     adapter = state.adapter
     state.now(NOW_CONNECTING)
@@ -431,7 +435,7 @@ def _connect(state: _Run) -> bool:
         game = adapter.game_id()
     except GoblinError as exc:
         return state.add(StepOutcome.NOT_DONE, f"couldn't connect: {exc}")
-    missing = [c.value for c in Capability if not caps.supports(c) and c is not Capability.SPEED]
+    missing = [c.value for c in Capability if not caps.supports(c) and c not in _NOT_NEEDED]
     if missing:
         return state.add(
             StepOutcome.NOT_DONE,

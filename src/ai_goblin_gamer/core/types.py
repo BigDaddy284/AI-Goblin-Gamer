@@ -156,6 +156,7 @@ class Capability(Enum):
     SPEED = "control speed"
     SAVE_STATES = "save and load states"
     POWER_ON = "power on (restart) the game"
+    STATE_FILES = "save a state to a file and load it"
 
 
 @dataclass(frozen=True, slots=True)

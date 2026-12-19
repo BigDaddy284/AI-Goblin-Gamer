@@ -13,6 +13,7 @@ import select
 import socket
 import time
 from importlib import resources
+from pathlib import Path
 
 from ai_goblin_gamer.adapters.base import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.png import decode_png, png_end
@@ -248,6 +249,7 @@ class BizHawkAdapter(EmulatorAdapter):
             Capability.SAVE_STATES,
             Capability.WRITE_MEMORY,
             Capability.POWER_ON,
+            Capability.STATE_FILES,
         }
     )
     write_chunk = WRITE_CHUNK
@@ -781,6 +783,18 @@ class BizHawkAdapter(EmulatorAdapter):
         if handle.id not in self._states:
             raise InvalidValueError(f"no save state {handle.id!r} in this EmuHawk session")
         self._changing("LOAD", handle.id.encode("utf-8").hex())
+
+    def _do_save_state_file(self, path: Path) -> None:
+        if not path.parent.is_dir():
+            raise AdapterError(f"no folder for the state file: {path.parent}")
+        self._request("SAVEFILE", str(path).encode("utf-8").hex())
+        if not path.is_file():  # EmuHawk says nothing when it can't write: look, don't read
+            raise AdapterError(f"EmuHawk did not write the state file: {path}")
+
+    def _do_load_state_file(self, path: Path) -> None:
+        if not path.is_file():
+            raise AdapterError(f"no such state file: {path}")
+        self._changing("LOADFILE", str(path).encode("utf-8").hex())
 
     def _do_release_state(self, handle: StateHandle) -> None:
         if self._bridge is None:

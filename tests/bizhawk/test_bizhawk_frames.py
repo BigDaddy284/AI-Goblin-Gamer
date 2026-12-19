@@ -152,4 +152,5 @@ def test_lua_frames_speed_states() -> None:
         "memorysavestate.removestate(id)",
     ):
         assert needed in script
-    assert "savestate.save" not in script.replace("memorysavestate.save", "")
+    # was: no savestate.save at all; since T-761 once, in SAVEFILE (the starting point's file).
+    assert script.replace("memorysavestate.save", "").count("savestate.save") == 1

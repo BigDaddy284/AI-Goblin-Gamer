@@ -82,7 +82,7 @@ This replaces "no outside game information, ever". The user's words: "i'm happy 
 ## 5. The game is touched only through the emulator
 
 - Read and write the game only through the emulator adapter.
-- Never open, read, patch or write ROM files or the emulator's save files on disk. The lab hands an emulator the path of a game file and may hash the file's bytes for the game's fingerprint where the emulator gives none; it reads nothing else of it. A test may make its own tiny test cartridge (a program of ours, no game's).
+- Never open, read, patch or write ROM files or the emulator's save files on disk. The lab hands an emulator the path of a game file and may hash the file's bytes for the game's fingerprint where the emulator gives none; it reads nothing else of it. A test may make its own tiny test cartridge (a program of ours, no game's). The emulator itself may be asked to keep a moment of the game as a file of its own, in the lab's own folder for that game, and to load it back (T-761); the lab hands over the path and never reads or changes what is in the file.
 - Memory writes happen only through the cheat system, and every write is logged.
 
 ## 6. Challenge runs must be honest

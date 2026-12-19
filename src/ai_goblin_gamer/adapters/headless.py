@@ -153,7 +153,7 @@ class HeadlessAdapter(EmulatorAdapter):
         if self._nes is None:
             self._start()
         self._states.clear()  # states of an earlier connection can't be vouched for
-        supported = frozenset(Capability) - {Capability.SPEED}
+        supported = frozenset(Capability) - {Capability.SPEED, Capability.STATE_FILES}
         return Capabilities(
             supported,
             (MemoryRegion(RAM, RAM_SIZE, writable=True),),

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -215,6 +216,58 @@ class AdapterContract(ABC):
             assert one.current_frame() == frame  # a refused step moved nothing
         finally:
             one.disconnect()
+
+    def test_a_state_file_brings_the_moment_back(
+        self, adapter: EmulatorAdapter, tmp_path: Path
+    ) -> None:
+        """T-761: the emulator saves a moment to a file the lab names and loads it again; the
+        lab hands over the path and reads nothing of the file."""
+        path = tmp_path / "start.state"
+
+        def behaviour() -> None:
+            caps = adapter.capabilities
+            if caps.supports(Capability.FRAME_ADVANCE):
+                adapter.advance_frames(3)
+            frame = adapter.current_frame()
+            memory = snapshot_memory(adapter)
+            loads = adapter.state_loads
+            adapter.save_state_file(path)
+            assert path.is_file()
+            assert path.stat().st_size > 0
+            if caps.supports(Capability.FRAME_ADVANCE):
+                adapter.advance_frames(ADVANCE)
+            adapter.load_state_file(path)
+            assert adapter.current_frame() == frame
+            assert snapshot_memory(adapter) == memory
+            assert adapter.state_loads == loads + 1
+            history = adapter.history
+            assert history.clean
+            assert history.clean_start
+            with pytest.raises(AdapterError):
+                adapter.load_state_file(tmp_path / "no-such.state")
+            with pytest.raises(AdapterError):
+                adapter.save_state_file(tmp_path / "no-such-folder" / "start.state")
+            for bad in ("start.state", None, 3):
+                with pytest.raises(InvalidValueError):
+                    adapter.save_state_file(bad)  # type: ignore[arg-type]
+                with pytest.raises(InvalidValueError):
+                    adapter.load_state_file(bad)  # type: ignore[arg-type]
+
+        self.check(adapter, Capability.STATE_FILES, behaviour)
+
+    def test_a_moment_with_a_write_behind_it_is_not_saved_to_a_file(
+        self, adapter: EmulatorAdapter, tmp_path: Path
+    ) -> None:
+        caps = adapter.capabilities
+        needed = (Capability.STATE_FILES, Capability.WRITE_MEMORY)
+        writable = [r for r in caps.regions if r.writable]
+        if not all(caps.supports(c) for c in needed) or not writable:
+            return
+        adapter.write_memory(writable[0].name, 0, b"\x01", source="contract")
+        path = tmp_path / "dirty.state"
+        with pytest.raises(InvalidValueError, match="written"):
+            adapter.save_state_file(path)
+        assert not path.exists()
 
     def test_speed(self, adapter: EmulatorAdapter) -> None:
         self.check(adapter, Capability.SPEED, lambda: adapter.set_speed(100))

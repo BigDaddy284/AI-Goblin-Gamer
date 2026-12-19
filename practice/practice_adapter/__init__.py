@@ -6,10 +6,12 @@ This is the only code that may import both the lab and the practice game.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.core import (
+    AdapterError,
     Button,
     Capabilities,
     Capability,
@@ -175,6 +177,18 @@ class PracticeAdapter(EmulatorAdapter):
         if snapshot is None:
             raise InvalidValueError(f"no save state {handle.id!r} in this emulator")
         self._game.restore(snapshot)
+
+    def _do_save_state_file(self, path: Path) -> None:
+        try:
+            path.write_bytes(self._game.snapshot())
+        except OSError as error:
+            raise AdapterError(f"the state file was not written: {error}") from error
+
+    def _do_load_state_file(self, path: Path) -> None:
+        try:
+            self._game.restore(path.read_bytes())
+        except (OSError, ValueError) as error:
+            raise AdapterError(f"the state file did not load: {error}") from error
 
     def _do_release_state(self, handle: StateHandle) -> None:
         self._fault("release_state")

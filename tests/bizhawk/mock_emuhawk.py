@@ -6,6 +6,7 @@ the way EmuHawk's built-in Lua socket does (outgoing messages length-prefixed).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import random
 import re
@@ -13,6 +14,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from lupa import lua54
@@ -280,6 +282,18 @@ class MockEmuHawk:
         if self.frame_delay:
             time.sleep(self.frame_delay)
 
+    def _save_file(self, path: str, quiet: bool = False) -> None:
+        with contextlib.suppress(OSError):  # EmuHawk says so on its screen and carries on
+            Path(path).write_bytes(self.game.snapshot())
+
+    def _load_file(self, path: str, quiet: bool = False) -> bool:
+        try:
+            self.game.restore(Path(path).read_bytes())
+        except (OSError, ValueError):
+            return False
+        self._drawn()
+        return True
+
     def _api(self, lua: Any) -> dict[str, dict[str, Callable[..., Any]]]:
         def logged(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
             def wrapper(*args: Any) -> Any:
@@ -390,6 +404,7 @@ class MockEmuHawk:
                 "loadcorestate": lambda i: self.game.restore(self.states[i]),
                 "removestate": self.states.pop,
             },
+            "savestate": {"save": self._save_file, "load": self._load_file},
             "event": {"onexit": lambda fn, name=None: None},
         }
         return {

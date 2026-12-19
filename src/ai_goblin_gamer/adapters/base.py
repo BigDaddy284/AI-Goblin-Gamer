@@ -12,6 +12,7 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeVar
 
 from ai_goblin_gamer.core import (
@@ -35,6 +36,12 @@ _T = TypeVar("_T")
 
 # Told (the frame reached, how many frames were played) after every frame advance.
 FrameWatcher = Callable[[Frame, int], object]
+
+
+def _require_path(value: object) -> Path:
+    if not isinstance(value, Path):
+        raise InvalidValueError(f"a state file's path must be a Path, got {value!r}")
+    return value
 
 
 def _require_positive_int(value: object, what: str) -> int:
@@ -565,6 +572,34 @@ class EmulatorAdapter(ABC):
         self._history = target
         self._state_loads += 1
 
+    def save_state_file(self, path: Path) -> None:
+        """Have the emulator save this moment to a file at ``path`` (T-761), so another copy
+        of the emulator can start from it. The lab names the path and reads nothing of the
+        file. Refused, with nothing asked of the emulator, when memory was written on the way
+        to this moment: a file is only ever a clean moment."""
+        self._require(Capability.STATE_FILES)
+        path = _require_path(path)
+        if self._history.writes:
+            raise InvalidValueError("memory was written on the way to this moment")
+        self._call(self._do_save_state_file, path)
+
+    def load_state_file(self, path: Path) -> None:
+        """Have the emulator load the moment it saved at ``path`` (``save_state_file``, this
+        connection or another). It counts as a state load. The moment is the user's starting
+        point brought here: a clean start, and from then on the lab does not power the game
+        on. If the emulator fails, the timeline claims no start (its writes are kept)."""
+        self._require(Capability.STATE_FILES)
+        path = _require_path(path)
+        self._known_frame = None
+        try:
+            self._call(self._do_load_state_file, path)
+        except BaseException:
+            self._history = History(from_power_on=False, writes=self._history.writes)
+            raise
+        self._history = History(from_power_on=False, handed_over=True)
+        self._handed_over = True
+        self._state_loads += 1
+
     @property
     def state_loads(self) -> int:
         """How many save states have been loaded on this connection (thinking ahead counts)."""
@@ -698,6 +733,12 @@ class EmulatorAdapter(ABC):
 
     @abstractmethod
     def _do_screen(self) -> ScreenImage: ...
+
+    def _do_save_state_file(self, path: Path) -> None:
+        raise AdapterError("this emulator adapter does not save states to files")
+
+    def _do_load_state_file(self, path: Path) -> None:
+        raise AdapterError("this emulator adapter does not load states from files")
 
     def _do_play_step(self, pressed: frozenset[Button], frames: int) -> ScreenImage:
         """The three requests one after another; an adapter with a quicker way overrides it."""

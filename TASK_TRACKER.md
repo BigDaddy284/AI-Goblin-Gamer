@@ -4247,6 +4247,10 @@ The user's unzip of `AI-Goblin-Gamer-0.2.0rc1-gpu` failed with "file name too lo
 
 On the user's PC, version 0.2.0rc1 opened game NES 33d23c2f in EmuHawk and saved the starting point, then said "This game has no value map". The same game finds its map here, by the fingerprint of the game file past its 16-byte header. EmuHawk gave the same fingerprint as here, so the game inside is the same; the likeliest cause is that the user's file is an archive (EmuHawk opens those; the lab hashed the archive itself). `file_keys` now also gives the fingerprints of each file inside a zip (first 16 files, 64 MB each at most; bytes hashed only, as CLAUDE.md §5 allows). A .7z or .rar is not opened; the README says so. Tests first: a zipped made-up game (failed, then passes), a broken zip is treated as a plain file. Not yet confirmed by the user that their file is a zip.
 
+## T-771: the window can be made small, with a divider (user request, 19 December 2026)
+
+The user: "i need to be able to resize the window and sections, currently the smallest the window will go is way too big." The picture no longer asks for room (it had a 512 by 384 minimum, and each picture drawn raised it); the picture and the controls sit either side of a divider that can be dragged; the controls scroll when the window is short; the window goes down to 400 by 280; its size and the divider are kept in `learn_window.json` in the app's folder and restored. Tests first (5 failed, then pass; the window, app and packaging tests pass); pictures at 520 by 380 and 760 by 520 looked at.
+
 ## Session log
 
 - **2026-12-01:** T-000 committed to `main` (9748467). T-001 built on `t-001-scaffold` (83015c0), all gates green locally and in CI. Blockers: none.

@@ -56,6 +56,10 @@ MODE_NOTES = {
     "away": "Full speed: uses most of the PC, learning is fastest.",
 }
 STYLE = f"""
+QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}
+QScrollBar::handle:vertical {{ background: #3a4150; border-radius: 4px; min-height: 24px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QSplitter::handle {{ background: transparent; width: 8px; }}
 QWidget {{ background: {BACK}; color: {TEXT}; font-size: 13px; }}
 QFrame#panel {{ background: {PANEL}; border: 1px solid {EDGE}; border-radius: 10px; }}
 QFrame#panel QLabel, QFrame#panel QWidget {{ background: {PANEL}; }}

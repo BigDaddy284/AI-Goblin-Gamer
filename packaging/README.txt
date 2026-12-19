@@ -58,6 +58,8 @@ Getting started
      keep using the computer.
    - "I'm away" uses most of the processor and learns much faster.
    - "Pause" stops the practice; "Learn" carries on from where it was.
+   The window can be made as small as you like, and the line between the
+   game picture and the controls can be dragged. Both are remembered.
    You can close the app at any time: what it has learnt is kept, and
    "Learn" carries on next time.
 7. Press "Play what it has learnt" at any time. The lab plays live in your

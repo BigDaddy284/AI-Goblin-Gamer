@@ -2,31 +2,49 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QFileDialog
 
 from ai_goblin_gamer.ui import app
-from ai_goblin_gamer.ui.learn_window import LearnWindow
+
+NEW_WINDOW = (
+    "import sys\n"
+    "from ai_goblin_gamer.ui import app\n"
+    "from ai_goblin_gamer.ui.learn_window import LearnWindow\n"
+    "show = LearnWindow.show\n"
+    "def seen(window):\n"
+    "    print('shown', type(window).__name__, window.windowTitle())\n"
+    "    show(window)\n"
+    "LearnWindow.show = seen\n"
+    "sys.exit(app.run_window(close_after_ms=300))\n"
+)
 
 
-def test_the_app_opens_the_new_window_and_closes_cleanly(
-    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    shown: list[object] = []
-    monkeypatch.setattr(app, "default_folder", lambda: tmp_path / "notebooks")
-    show = LearnWindow.show
-
-    def seen(window: LearnWindow) -> None:
-        shown.append(window)
-        show(window)
-
-    monkeypatch.setattr(LearnWindow, "show", seen)
-    assert app.run_window(close_after_ms=30) == 0
-    assert len(shown) == 1
-    assert isinstance(shown[0], LearnWindow)
-    assert shown[0].windowTitle() == "AI Goblin Gamer"
+def test_the_app_opens_the_new_window_and_closes_cleanly(tmp_path: Path) -> None:
+    """In a process of its own: the app runs until its last window closes, so in this one a
+    window another test left open would keep it running for ever (it did, on CI: was an
+    in-process call of ``app.run_window(close_after_ms=30)``)."""
+    env = dict(
+        os.environ,
+        QT_QPA_PLATFORM="offscreen",
+        XDG_DATA_HOME=str(tmp_path),
+        LOCALAPPDATA=str(tmp_path),
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", NEW_WINDOW],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["shown LearnWindow AI Goblin Gamer"]
 
 
 def test_the_game_dialog_starts_where_the_last_game_was(

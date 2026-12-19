@@ -44,7 +44,7 @@ version = { attr = "ai_goblin_gamer.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-ai_goblin_gamer = ["py.typed", "adapters/*.lua"]
+ai_goblin_gamer = ["py.typed", "adapters/*.lua", "value_maps/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

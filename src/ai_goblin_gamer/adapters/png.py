@@ -1,4 +1,4 @@
-"""A small PNG decoder for emulator screenshots (standard library only).
+"""A small PNG decoder for emulator screenshots (Qt unpicks the pixels where it is there).
 
 Supports what emulators produce: 8-bit RGB or RGBA, not interlaced. Output is packed RGB.
 """
@@ -99,6 +99,29 @@ def _unfilter_row(row: bytearray, previous: bytearray, filter_type: int, channel
         raise AdapterError(f"PNG row has unknown filter {filter_type}")
 
 
+def _quick_pixels(data: bytes, width: int, height: int) -> bytes | None:
+    """The picture's packed RGB bytes, unpicked by the Qt library in one go, or None if that
+    can't be done here (the rows are then unpicked below, a byte at a time).
+
+    A practice copy sends a picture with every move. Unpicking one in Python takes many
+    milliseconds and only one thread can do it at a time, so a dozen copies queued for it:
+    each gave a third of the frames it could (the user's PC, 20 December 2026). The checks
+    above (the chunks, their sums, the kind of picture, its size) are made either way."""
+    try:
+        from PySide6.QtGui import QImage  # noqa: PLC0415 - only for this, and may be absent
+    except ImportError:
+        return None
+    image = QImage.fromData(data)
+    if image.isNull() or image.width() != width or image.height() != height:
+        return None
+    image = image.convertToFormat(QImage.Format.Format_RGB888)  # alpha dropped, colours kept
+    line, row = image.bytesPerLine(), width * 3
+    pixels = bytes(image.constBits())
+    if line != row:  # rows are padded to four bytes
+        pixels = b"".join(pixels[y * line : y * line + row] for y in range(height))
+    return pixels if len(pixels) == row * height else None
+
+
 def decode_png(data: bytes) -> tuple[int, int, bytes]:
     """Decode a PNG into (width, height, packed RGB bytes)."""
     header, compressed = _read_chunks(data)
@@ -111,6 +134,9 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
         raise AdapterError("PNG has no pixels")
     channels = _CHANNELS[colour]
     stride = width * channels
+    quick = _quick_pixels(data, width, height)
+    if quick is not None:
+        return width, height, quick
     try:
         raw = zlib.decompress(compressed)
     except zlib.error as exc:

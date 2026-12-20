@@ -196,3 +196,28 @@ def test_a_file_that_goes_while_the_folder_is_sized_is_not_counted(
 
     monkeypatch.setattr(Path, "stat", stat)
     assert store.size_bytes() == 10
+
+
+def test_a_point_keeps_the_share_that_cleared_each_level(tmp_path: Path) -> None:
+    """T-776: the headline moves on level by level (the user, 20 December 2026)."""
+    store = LearningStore(tmp_path, GAME)
+    point = CurvePoint(10, 1.0, 2.0, 0.9, by_level=(0.9, 0.4))
+    store.append_curve(point)
+    assert store.curve() == [point]
+    assert store.curve()[0].by_level == (0.9, 0.4)
+
+
+def test_a_point_written_before_levels_were_kept_still_loads(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.curve_path.parent.mkdir(parents=True, exist_ok=True)
+    store.curve_path.write_text(
+        '{"frames": 5, "seconds": 1.0, "progress": 3.0, "cleared": 0.5}\n', encoding="utf-8"
+    )
+    assert store.curve() == [CurvePoint(5, 1.0, 3.0, 0.5)]
+    assert store.curve()[0].by_level == ()
+
+
+@pytest.mark.parametrize("by_level", [(1.5,), (-0.1,), ("a",), (0.5, 0.6)])
+def test_level_shares_that_make_no_sense_are_refused(by_level: tuple[object, ...]) -> None:
+    with pytest.raises(InvalidValueError):
+        CurvePoint(5, 1.0, 3.0, 0.5, by_level=by_level)  # type: ignore[arg-type]

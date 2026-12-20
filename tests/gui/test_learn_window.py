@@ -4,6 +4,7 @@ to the session behind it (a stand-in here)."""
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -83,14 +84,19 @@ def session() -> Session:
 
 
 @pytest.fixture
-def window(qapp: QApplication, session: Session, tmp_path: Path) -> LearnWindow:
+def window(qapp: QApplication, session: Session, tmp_path: Path) -> Iterator[LearnWindow]:
     made = LearnWindow(
         session,  # type: ignore[arg-type]
         choose_file=lambda: tmp_path / "game.nes",
         choose_folder=lambda: tmp_path / "mine",
     )
     made.show()
-    return made
+    yield made
+    # was: the window was left open. Its timer went on ticking through every later test, and
+    # on a busy Windows runner a later timing test (the old window's) then ran late.
+    made.close()
+    made.deleteLater()
+    qapp.processEvents()
 
 
 def show(window: LearnWindow, session: Session, view: SessionView) -> None:

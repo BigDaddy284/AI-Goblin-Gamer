@@ -4276,3 +4276,32 @@ The user's PC: "Quick save failed ... being used by another process" kept poppin
 - Not checked here: the real EmuHawk on Windows taking `--config` and the real window hiding. The user's PC gives that reading. Open: the watched EmuHawk still follows the user's own background-input setting.
 
 - CI reading (Windows, both Pythons): `test_the_controls_fit_a_modest_window_without_scrolling` failed: text is taller on Windows, so the controls needed a scroll bar at 900 by 560. Panel padding, spacing and the chart's smallest height (40) were cut; no test changed.
+
+## T-774: practice pace (user's first overnight reading, 20 December 2026)
+
+- Reading, the user's PC (RTX 3090, "I'm away", 12 hidden copies, game NES 33d23c2f): 9 h 37 min, 32.3 million frames (about 930 frames a second in all, about 80 a copy, where one copy alone gave about 250 in the speed test); headline "clears level one in 9 of 10 tries"; processor 33%, graphics card 14%, memory 21 of 32 GB, disk 19 MB. No pop-ups reported with 0.2.0rc2.
+- Cause found: every practice picture was unpicked a byte at a time in Python (`adapters/png.py`), and only one thread can do that at a time, so the copies queued. Timed here on a 256 by 240 picture with every kind of row: 60 ms before.
+- Change: the chunk and size checks stay; the pixels are unpicked by Qt (`_quick_pixels`), about 1 ms; the old way is the fallback. Tests first (1 failed, then 48 pass), including see-through pixels.
+- Each save now writes the pace in the log: "Practice pace: N frames a second with K copies: choosing moves a%, the games b%, learning c%." (test first).
+- EmuHawk stand (Mono, 3 hidden copies, 3 minutes): real pictures are 256 by 224 with row kinds 0, 1, 2 and 4; the quick way was used and gave the same pixels as the slow way; pace lines read 96 frames a second, choosing moves 27%, the games 64%, learning 9% (this stand has 4 processors and no graphics card: not the user's pace).
+- CI reading: `tests/gui/test_many_findings.py` timing failed on Windows in 4 of 5 runs since T-771. The learn-window tests left their windows open with timers ticking; the fixture now closes them (a "was:" note is in the test file). The farm save test had a race, fixed with a "was:" note.
+- Version 0.2.0rc3. The user's PC gives the real pace reading from app.log.
+- Asked for next (user, 20 December 2026): "let it pick spots near where it keeps dying", and "once at the end of each level it should replay it's self to prove to it's self it can make it to the end in 1 go".
+
+## T-775: practice near the deaths (user request, 20 December 2026)
+
+Design: `docs/superpowers/specs/2026-12-20-practice-near-deaths-design.md`; plan: `docs/superpowers/plans/2026-12-20-practice-near-deaths.md`. The user: "let it pick spots near where it keeps dying".
+
+- `PracticeEnv` keeps a moment every 40 moves (in the emulator's memory, the last 3 of a try); a try that ends with a life lost turns the oldest into a trouble spot; a copy keeps its 24 latest spots and lets the rest go. Half the tries start at the starting point, the rest at a random spot. `Attempt.from_start` says which. No spots without a lives value or save states; `spots=False` turns them off; `let_go()` frees them. Nothing is written to the game.
+- The made-up line game named a new state after a kept one once an older one was let go; fixed in the test helper with a "was:" note.
+- Tests first (failed at import, then 54 pass).
+
+## T-776: proof from the start, and a headline that moves on (user request, 20 December 2026)
+
+The user: "it should replay it's self to prove to it's self it can make it to the end in 1 go" and "once ... completes the first level 10/10, it moves on to Clearing level 2 9/10 then level at 10/10 it goes to level 3 etc".
+
+- `farm.point_of`: a curve point counts only tries from the starting point and keeps `by_level`, the share that cleared at least 1, 2, 3 ... levels. `CurvePoint.by_level` is optional, so older curve files load.
+- `learn_session.level_headline`: the first level not cleared 10 times in 10 ("Clears level 2 in 6 of 10 tries"); past every level seen, the next at 0 of 10; a point from before shows level 1 from `cleared`. The old "Clears level one in" test changed with a "was:" note.
+- Tests first (failed at import, then pass).
+
+- EmuHawk stand (Mono, 3 copies, 4 minutes, game NES 33d23c2f): spots were made after deaths (up to 5 in a copy), a try began at a spot and was marked not from the start, no errors; the curve read 25, 73, 88, 159; Play then ran "got 643". The real reading of whether it gets further is the user's PC.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -16,7 +17,7 @@ from ai_goblin_gamer.player.practice_env import Attempt, PracticeEnv, moves_for,
 from ai_goblin_gamer.understanding.value_maps import DoneRule, ValueMap, ValueSpec
 
 
-def env_at(x: int = 0, the_map: ValueMap = MAP, **settings: int) -> tuple[PracticeEnv, Line]:
+def env_at(x: int = 0, the_map: ValueMap = MAP, **settings: Any) -> tuple[PracticeEnv, Line]:
     game = Line()
     game.connect()
     game.take_over()
@@ -250,7 +251,7 @@ def test_a_map_with_only_score_and_lives_works() -> None:
     "settings",
     [{"hold": 0}, {"hold": 61}, {"max_steps": 0}, {"idle_steps": 0}, {"hold": True}, {"seed": -1}],
 )
-def test_settings_that_make_no_sense_are_refused(settings: dict[str, int]) -> None:
+def test_settings_that_make_no_sense_are_refused(settings: dict[str, Any]) -> None:
     game = Line()
     game.connect()
     game.take_over()
@@ -346,3 +347,123 @@ def test_a_map_value_outside_main_memory_is_left_out(tmp_path: Path) -> None:
     _, reward, ended, _ = env.step(right)
     assert reward == 1.0  # 8 along the line, as with the map without the odd values
     assert not ended
+
+
+# --- T-775: trouble spots (the user, 20 December 2026: "let it pick spots near where it keeps
+# dying"; only tries from the starting point prove anything) -----------------------------------
+
+from ai_goblin_gamer.player.practice_env import (  # noqa: E402
+    SPOT_EVERY,
+    SPOT_KEEP,
+    SPOTS_MOST,
+)
+
+
+def walk_then_die(env: PracticeEnv, walks: int) -> Attempt:
+    """Walk right ``walks`` moves, then lose a life; the attempt that ended."""
+    for _ in range(walks):
+        assert env.step(move(env, "Right"))[2] is False
+    _picture, _reward, done, attempt = env.step(move(env, "Down"))
+    assert done
+    assert attempt is not None
+    return attempt
+
+
+def test_a_try_that_dies_leaves_a_trouble_spot_a_little_before_the_death() -> None:
+    env, game = env_at(0, seed=3, idle_steps=10_000)
+    assert env.spots == 0
+    walk_then_die(env, 5 * SPOT_EVERY + 1)
+    assert env.spots == 1
+    # every try either starts at the starting point (x 0 after its idle steps) or at the
+    # spot: the oldest kept moment, SPOT_KEEP moments back from the death
+    seen = set()
+    for _ in range(40):
+        seen.add(game.ram[X])
+        walk_then_die(env, 0)
+    spot_x = (2 * (5 * SPOT_EVERY - (SPOT_KEEP - 1) * SPOT_EVERY) * 4) % 256
+    assert seen == {0, spot_x}
+
+
+def test_about_half_the_tries_start_at_the_starting_point_once_there_are_spots() -> None:
+    env, game = env_at(0, seed=11, idle_steps=10_000)
+    walk_then_die(env, 2 * SPOT_EVERY)
+    starts = []
+    for _ in range(200):
+        starts.append(game.ram[X] == 0)
+        walk_then_die(env, 0)
+    assert 70 <= sum(starts) <= 130
+
+
+def test_a_try_from_a_spot_is_marked_as_not_from_the_start() -> None:
+    env, game = env_at(0, seed=4, idle_steps=10_000)
+    first = walk_then_die(env, SPOT_EVERY + 1)
+    assert first.from_start is True
+    marks = []
+    for _ in range(30):
+        at_start = game.ram[X] == 0
+        marks.append((at_start, walk_then_die(env, 0).from_start))
+    assert {m for m in marks} == {(True, True), (False, False)}
+
+
+def test_a_short_life_leaves_no_spot() -> None:
+    env, _game = env_at(0, seed=1, idle_steps=10_000)
+    walk_then_die(env, SPOT_EVERY - 1)
+    assert env.spots == 0
+
+
+def test_a_try_that_ends_without_a_death_leaves_no_spot() -> None:
+    env, _game = env_at(0, seed=1, max_steps=3 * SPOT_EVERY)
+    for _ in range(3 * SPOT_EVERY):
+        env.step(move(env, "Right"))
+    assert env.spots == 0
+
+
+def test_at_most_spots_most_are_kept_and_the_rest_are_let_go() -> None:
+    env, game = env_at(0, seed=2, idle_steps=10_000)
+    for _ in range(SPOTS_MOST + 10):
+        walk_then_die(env, SPOT_EVERY + 1)
+        game.ram[LIVES] = 3  # the made-up game never runs out
+    assert env.spots == SPOTS_MOST
+    # the starting point, the spots, and at most SPOT_KEEP moments of the try under way
+    assert len(game.states) <= 1 + SPOTS_MOST + SPOT_KEEP
+
+
+def test_without_a_lives_value_there_are_no_spots_and_nothing_is_kept() -> None:
+    values = {k: v for k, v in MAP.values.items() if k != "lives"}
+    no_lives = ValueMap(values=values, reward=MAP.reward, done=MAP.done)
+    env, game = env_at(0, no_lives, seed=1, max_steps=3 * SPOT_EVERY)
+    for _ in range(3 * SPOT_EVERY):
+        env.step(move(env, "Right"))
+    assert env.spots == 0
+    assert len(game.states) == 1
+
+
+def test_spots_can_be_turned_off() -> None:
+    game = Line()
+    game.connect()
+    game.take_over()
+    env = PracticeEnv(game, MAP, game.save_state(), spots=False, idle_steps=10_000)
+    env.reset()
+    walk_then_die(env, 3 * SPOT_EVERY)
+    assert env.spots == 0
+    assert len(game.states) == 1
+
+
+def test_practising_from_spots_never_writes_memory() -> None:
+    env, game = env_at(0, seed=9, idle_steps=10_000)
+    for _ in range(12):
+        walk_then_die(env, SPOT_EVERY + 3)
+        game.ram[LIVES] = 3
+    assert env.spots > 0
+    assert game.history.writes == ()
+    assert game.wrote is False
+
+
+def test_letting_go_of_the_moments_frees_them_all() -> None:
+    env, game = env_at(0, seed=9, idle_steps=10_000)
+    for _ in range(5):
+        walk_then_die(env, SPOT_EVERY + 3)
+    env.step(move(env, "Right"))
+    env.let_go()
+    assert env.spots == 0
+    assert len(game.states) == 1  # only the starting point, which is not the env's to free

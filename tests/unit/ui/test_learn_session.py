@@ -200,7 +200,8 @@ def test_learning_fills_the_curve_and_unlocks_play(session: LearnSession, game_f
     view = session.view()
     assert view.can_play is True
     assert view.seconds > 0
-    assert view.headline[0] == "Clears level one in"
+    # was: == "Clears level one in"; the headline now names the level it is working on (T-776)
+    assert view.headline[0].startswith("Clears level ")
     assert view.headline[1].endswith("of 10 tries")
     assert view.picture is not None
     assert view.disk.startswith("Disk used: ")
@@ -425,3 +426,26 @@ def test_play_that_breaks_in_a_way_nobody_foresaw_says_so(
     session.play()
     wait_for(lambda: not session.view().playing and "Play stopped" in session.view().status)
     assert session.view().status == "Play stopped: KeyError: 'score'"
+
+
+# --- T-776: the headline moves on level by level ------------------------------------------
+
+from ai_goblin_gamer.ui.learn_session import level_headline  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("by_level", "cleared", "said"),
+    [
+        ((0.9,), 0.9, ("Clears level 1 in", "9 of 10 tries")),
+        ((1.0, 0.6), 1.0, ("Clears level 2 in", "6 of 10 tries")),
+        ((1.0,), 1.0, ("Clears level 2 in", "0 of 10 tries")),
+        ((0.96, 0.94), 0.96, ("Clears level 2 in", "9 of 10 tries")),
+        ((), 0.0, ("Clears level 1 in", "0 of 10 tries")),
+        ((), 0.7, ("Clears level 1 in", "7 of 10 tries")),  # a point from before T-776
+    ],
+)
+def test_the_headline_names_the_first_level_not_cleared_ten_times_in_ten(
+    by_level: tuple[float, ...], cleared: float, said: tuple[str, str]
+) -> None:
+    point = CurvePoint(100, 2.0, 5.0, cleared, by_level=by_level)
+    assert level_headline(point) == said

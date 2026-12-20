@@ -91,7 +91,10 @@ class Line(EmulatorAdapter):
         self.held = pressed
 
     def _do_save_state(self) -> StateHandle:
-        handle = StateHandle(f"s{len(self.states)}")
+        # was: f"s{len(self.states)}", which gave a new state the name of a kept one once an
+        # older one had been let go (trouble spots, T-775)
+        self._made = getattr(self, "_made", 0) + 1
+        handle = StateHandle(f"s{self._made - 1}")
         self.states[handle.id] = (bytes(self.ram), self.frame)
         return handle
 

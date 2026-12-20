@@ -14,6 +14,7 @@ deleted. Storage knows nothing about emulators or learners: paths and plain reco
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import math
 import re
@@ -45,12 +46,14 @@ def _amount(value: object, name: str, most: float = math.inf) -> None:
 @dataclass(frozen=True)
 class CurvePoint:
     """After ``frames`` frames and ``seconds`` of practice: the mean ground gained in the
-    latest attempts, and the share of them that cleared a level."""
+    latest attempts, and the share of them that cleared a level. ``by_level`` (T-776): the
+    share that cleared at least 1, 2, 3 ... levels; empty in points kept before it."""
 
     frames: int
     seconds: float
     progress: float
     cleared: float
+    by_level: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         _whole(self.frames, "frames")
@@ -59,6 +62,16 @@ class CurvePoint:
         _amount(self.cleared, "cleared", 1.0)
         if self.seconds < 0 or self.cleared < 0:
             raise InvalidValueError("seconds and cleared must not be below 0")
+        if not isinstance(self.by_level, tuple | list):
+            raise InvalidValueError("by_level must be a list of shares")
+        shares = tuple(self.by_level)
+        for share in shares:
+            _amount(share, "a level's share", 1.0)
+            if share < 0:
+                raise InvalidValueError("a level's share must not be below 0")
+        if any(later > earlier for earlier, later in itertools.pairwise(shares)):
+            raise InvalidValueError("no more tries can clear a level than the one before it")
+        object.__setattr__(self, "by_level", shares)  # a list read back from the file
 
 
 @dataclass(frozen=True)

@@ -100,3 +100,54 @@ def test_reader_rejects_bad_binary() -> None:
     reader.feed(b"1234567890123456")
     with pytest.raises(AdapterError):
         reader.next_binary()
+
+
+def test_a_game_sized_picture_is_not_unpicked_byte_by_byte_in_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The user's PC, 20 December 2026: twelve practice copies gave about 80 frames a second
+    each where one alone gave 250. Every picture was unpicked a byte at a time in Python, one
+    copy at a time. A picture with every kind of row must come out the same without that."""
+    import ai_goblin_gamer.adapters.png as module  # noqa: PLC0415
+
+    width, height = 256, 240
+    rgb = image(width, height, 7)
+    for alpha in (False, True):
+        png = encode_png(width, height, rgb, alpha=alpha, filters=[0, 1, 2, 3, 4])
+        slow = decode_png(png)
+
+        def never(*_args: object) -> None:
+            raise AssertionError("the slow way was used")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "_unfilter_row", never)
+            assert decode_png(png) == slow == (width, height, rgb)
+
+
+def test_see_through_pixels_keep_their_colours() -> None:
+    width, height = 9, 4
+    rgb = image(width, height, 3)
+    body = bytearray(encode_png(width, height, rgb, alpha=True, filters=[0]))
+    # rebuild the picture data with alpha 0 and 128 instead of 255
+    rows = b""
+    for y in range(height):
+        row = bytearray(width * 4)
+        line = rgb[y * width * 3 : (y + 1) * width * 3]
+        row[0::4], row[1::4], row[2::4] = line[0::3], line[1::3], line[2::3]
+        row[3::4] = bytes([0, 128] * width)[:width]
+        rows += b"\x00" + bytes(row)
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    png = (
+        SIGNATURE
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+    del body
+    assert decode_png(png) == (width, height, rgb)

@@ -13,6 +13,7 @@ then begins at once, so the picture given back with an ending is the new attempt
 
 from __future__ import annotations
 
+import contextlib
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -22,13 +23,33 @@ import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.base import PLAY_STEP_MOST
-from ai_goblin_gamer.core import Button, InvalidValueError
+from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.understanding.value_maps import DoneRule, ValueMap
 
-__all__ = ["SIDE", "STACK", "Attempt", "Picture", "PracticeEnv", "moves_for", "shrink"]
+__all__ = [
+    "SIDE",
+    "SPOTS_MOST",
+    "SPOT_EVERY",
+    "SPOT_KEEP",
+    "STACK",
+    "START_SHARE",
+    "Attempt",
+    "Picture",
+    "PracticeEnv",
+    "moves_for",
+    "shrink",
+]
 
 Picture = npt.NDArray[np.uint8]
 
+# Trouble spots (T-775): every SPOT_EVERY moves the emulator keeps the moment, in memory; the
+# last SPOT_KEEP are held, and when a life is lost the oldest of them (a few seconds before the
+# death) becomes a trouble spot. A copy keeps its SPOTS_MOST latest spots; a new try begins at
+# one of them, picked at random, unless it is one of the START_SHARE that begin at the start.
+SPOT_EVERY = 40
+SPOT_KEEP = 3
+SPOTS_MOST = 24
+START_SHARE = 0.5
 SIDE = 84  # the picture the learner sees is SIDE x SIDE, grey
 STACK = 4  # and it sees the last STACK of them, so that movement shows
 FURTHEST_STEP = 64  # ground gained in one step beyond this is the game's doing: a new screen
@@ -49,6 +70,7 @@ class Attempt:
     steps: int
     levels: int
     lost_life: bool
+    from_start: bool = True  # False for a try begun at a trouble spot: it proves nothing
 
 
 def _word(button: Button) -> str:
@@ -125,6 +147,7 @@ class PracticeEnv:
         max_steps: int = 6000,
         idle_steps: int = 450,
         seed: int = 0,
+        spots: bool = True,
     ) -> None:
         if not isinstance(value_map, ValueMap):
             raise InvalidValueError("practice needs the game's value map")
@@ -159,6 +182,45 @@ class PracticeEnv:
         self._rules: dict[str, DoneRule] = {}
         self._steps = self._idle = self._levels = 0
         self._progress = self._score = 0.0
+        # Trouble spots need a way to keep a moment, and a lives count to see a death by.
+        self._spotting = (
+            bool(spots)
+            and Capability.SAVE_STATES in adapter.capabilities.supported
+            and self._map.lives_name is not None
+        )
+        self._moments: list[StateHandle] = []  # this try's latest moments, oldest first
+        self._spots: list[StateHandle] = []  # trouble spots, oldest first
+        self._from_start = True
+
+    @property
+    def spots(self) -> int:
+        """How many trouble spots this copy keeps."""
+        return len(self._spots)
+
+    def let_go(self) -> None:
+        """Free every moment and spot this practice kept (not the starting point)."""
+        kept, self._moments, self._spots = [*self._moments, *self._spots], [], []
+        for handle in kept:
+            self._release(handle)
+
+    def _release(self, handle: StateHandle) -> None:
+        with contextlib.suppress(GoblinError):  # a copy that is gone has freed it already
+            self._adapter.release_state(handle)
+
+    def _keep_moment(self) -> None:
+        self._moments.append(self._adapter.save_state())
+        while len(self._moments) > SPOT_KEEP:
+            self._release(self._moments.pop(0))
+
+    def _end_try(self, lost: bool) -> None:
+        """At the end of a try: on a death, its oldest kept moment becomes a trouble spot."""
+        moments, self._moments = self._moments, []
+        if lost and moments:
+            self._spots.append(moments.pop(0))
+            while len(self._spots) > SPOTS_MOST:
+                self._release(self._spots.pop(0))
+        for handle in moments:
+            self._release(handle)
 
     @property
     def progress(self) -> float:
@@ -166,8 +228,12 @@ class PracticeEnv:
         return self._progress
 
     def reset(self) -> Picture:
-        """Begin an attempt at the starting point; its first picture, (STACK, SIDE, SIDE)."""
-        if isinstance(self._start, Path):
+        """Begin an attempt, at the starting point or at a trouble spot; its first picture,
+        (STACK, SIDE, SIDE)."""
+        self._from_start = not self._spots or self._rng.random() < START_SHARE
+        if not self._from_start:
+            self._adapter.load_state(self._spots[int(self._rng.integers(len(self._spots)))])
+        elif isinstance(self._start, Path):
             self._adapter.load_state_file(self._start)
         else:
             self._adapter.load_state(self._start)
@@ -205,8 +271,14 @@ class PracticeEnv:
         self._idle = 0 if reward > 0 else self._idle + 1
         over = any(_true(rule, now[name]) for name, rule in self._rules.items())
         if lost or over or self._idle >= self._idle_steps or self._steps >= self._max_steps:
-            attempt = Attempt(self._progress, self._score, self._steps, self._levels, lost)
+            attempt = Attempt(
+                self._progress, self._score, self._steps, self._levels, lost, self._from_start
+            )
+            if self._spotting:
+                self._end_try(lost)
             return self.reset(), reward, True, attempt
+        if self._spotting and self._steps % SPOT_EVERY == 0:
+            self._keep_moment()
         self._frames = [*self._frames[1:], shrink(screen)]
         return np.stack(self._frames), reward, False, None
 

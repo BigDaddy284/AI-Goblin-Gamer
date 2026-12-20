@@ -414,3 +414,60 @@ def test_a_save_that_fails_is_said_and_learning_carries_on(
     assert status.state == "learning"
     assert "could not be saved" not in status.message
     farm.stop()
+
+
+def test_each_save_writes_where_the_time_went_in_the_log(
+    store: LearningStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The user's PC (20 December 2026) used a sixth of its graphics card: the log must say
+    whether the time goes on choosing moves, on the games, or on learning."""
+    import logging  # noqa: PLC0415
+    import re  # noqa: PLC0415
+
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer.player.farm")
+    farm = farm_of(store, Copies())
+    farm.start()
+    wait_for(lambda: farm.status().frames >= 3 * ROLLOUT * 2 * HOLD)
+    farm.stop()
+    lines = [r.getMessage() for r in caplog.records if "frames a second" in r.getMessage()]
+    assert lines
+    found = re.fullmatch(
+        r"Practice pace: (\d+) frames a second with 2 copies: "
+        r"choosing moves (\d+)%, the games (\d+)%, learning (\d+)%\.",
+        lines[-1],
+    )
+    assert found, lines[-1]
+    assert int(found.group(1)) > 0
+    assert 98 <= sum(int(found.group(n)) for n in (2, 3, 4)) <= 102
+
+
+# --- T-776: only tries from the starting point count (the user: "prove to it's self it can
+# make it to the end in 1 go") --------------------------------------------------------------
+
+from ai_goblin_gamer.player.farm import point_of  # noqa: E402
+from ai_goblin_gamer.player.practice_env import Attempt  # noqa: E402
+
+
+def tried(levels: int, progress: float = 10.0, *, from_start: bool = True) -> Attempt:
+    return Attempt(progress, 0.0, 50, levels, lost_life=True, from_start=from_start)
+
+
+def test_a_curve_point_counts_only_tries_from_the_starting_point() -> None:
+    tries = [tried(0, 10.0), tried(1, 30.0), tried(5, 999.0, from_start=False)]
+    point = point_of(100, 2.0, tries, by_score=False)
+    assert point is not None
+    assert point.progress == 20.0
+    assert point.cleared == 0.5
+    assert point.by_level == (0.5,)
+
+
+def test_a_curve_point_keeps_the_share_that_cleared_at_least_each_level() -> None:
+    point = point_of(100, 2.0, [tried(0), tried(1), tried(2), tried(2)], by_score=False)
+    assert point is not None
+    assert point.by_level == (0.75, 0.5)
+    assert point.cleared == 0.75
+
+
+def test_with_no_try_from_the_start_there_is_no_point() -> None:
+    assert point_of(100, 2.0, [tried(3, from_start=False)], by_score=False) is None
+    assert point_of(100, 2.0, [], by_score=False) is None

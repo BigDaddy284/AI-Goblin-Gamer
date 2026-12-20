@@ -15,10 +15,11 @@ stays the user's.
 from __future__ import annotations
 
 import contextlib
+import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -33,7 +34,17 @@ from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
-__all__ = ["COPIES_MOST", "Farm", "FarmError", "FarmStatus", "copies_for", "rest_seconds"]
+_LOG = logging.getLogger(__name__)
+
+__all__ = [
+    "COPIES_MOST",
+    "Farm",
+    "FarmError",
+    "FarmStatus",
+    "copies_for",
+    "point_of",
+    "rest_seconds",
+]
 
 COPIES_MOST = 12
 RECENT = 100  # a curve point is the mean of this many of the latest attempts
@@ -74,6 +85,23 @@ class _Copy:
     adapter: EmulatorAdapter
     env: PracticeEnv
     seen: Picture
+
+
+def point_of(
+    frames: int, seconds: float, attempts: Iterable[Attempt], *, by_score: bool
+) -> CurvePoint | None:
+    """The curve point for these tries; only tries from the starting point count (a try from a
+    trouble spot teaches but proves nothing, T-776). None if there is none."""
+    counted = [a for a in attempts if a.from_start]
+    if not counted:
+        return None
+    gained = [a.score if by_score else a.progress for a in counted]
+    most = max(a.levels for a in counted)
+    by_level = tuple(
+        sum(1 for a in counted if a.levels >= level) / len(counted) for level in range(1, most + 1)
+    )
+    cleared = by_level[0] if by_level else 0.0
+    return CurvePoint(frames, seconds, float(np.mean(gained)), cleared, by_level)
 
 
 def _number(value: object, name: str, least: float, below: float | None = None) -> None:
@@ -130,6 +158,7 @@ class Farm:
         self._tried: dict[int, float] = {}  # when a copy that would not start was last tried
         self._learner: Learner | None = None
         self._thread: threading.Thread | None = None
+        self._spent = [0.0, 0.0, 0.0, 0]  # seconds choosing moves, in the games, learning; frames
         self._stopping = threading.Event()
         self._running = threading.Event()  # clear while paused
         self._running.set()
@@ -218,7 +247,10 @@ class Farm:
                         continue
                     rollout, paused = played
                     assert self._learner is not None
+                    learning = time.monotonic()
                     self._learner.update(rollout)
+                    self._spent[2] += time.monotonic() - learning
+                    self._spent[3] += rollout.moves.size * self._hold
                     self.updates = self._learner.updates
                     frames = rollout.moves.size * self._hold
                     busy = time.monotonic() - began - paused
@@ -276,7 +308,9 @@ class Farm:
                 self._map,
                 self._store.start_path,
                 seed=self._seed + index,
-                **self._env_settings,
+                hold=self._env_settings["hold"],
+                max_steps=self._env_settings["max_steps"],
+                idle_steps=self._env_settings["idle_steps"],
             )
             self._ensure_learner(len(env.moves))
             self._copies[index] = _Copy(adapter, env, env.reset())
@@ -353,8 +387,12 @@ class Farm:
             if self._stopping.is_set():
                 return None
             seen[t] = np.stack([copy.seen for copy in copies])
+            choosing = time.monotonic()
             moves[t], log_probs[t], values[t] = policy.act(seen[t])
+            playing = time.monotonic()
             results = list(pool.map(self._step, copies, moves[t]))
+            self._spent[0] += playing - choosing
+            self._spent[1] += time.monotonic() - playing
             failed = [index for index, result in zip(order, results, strict=True) if result is None]
             if failed:
                 for index in failed:
@@ -384,6 +422,23 @@ class Farm:
         except GoblinError:
             return None
 
+    def _say_pace(self) -> None:
+        """Write in the log how fast practice went since the last time, and on what."""
+        choosing, games, learning, frames = self._spent
+        whole = choosing + games + learning
+        if whole <= 0 or not frames:
+            return
+        _LOG.info(
+            "Practice pace: %d frames a second with %d copies: "
+            "choosing moves %d%%, the games %d%%, learning %d%%.",
+            round(frames / whole),
+            len(self._copies),
+            round(100 * choosing / whole),
+            round(100 * games / whole),
+            round(100 * learning / whole),
+        )
+        self._spent = [0.0, 0.0, 0.0, 0]
+
     def _save(self) -> None:
         """Save the learning, add a point to the curve, and keep the folder under its cap."""
         if self._learner is None:
@@ -392,15 +447,15 @@ class Farm:
             kept = {"frames": self._frames, "seconds": self._seconds, "attempts": self._attempts}
             self._learner.save(self._store.checkpoint_path, {"farm": kept})
             before = self._last_point.frames if self._last_point else -1
-            if self._recent and self._frames > before:
-                by_score = not self._map.progress_names
-                gained = [a.score if by_score else a.progress for a in self._recent]
-                cleared = sum(1 for a in self._recent if a.levels) / len(self._recent)
-                point = CurvePoint(self._frames, self._seconds, float(np.mean(gained)), cleared)
+            point = point_of(
+                self._frames, self._seconds, self._recent, by_score=not self._map.progress_names
+            )
+            if point is not None and self._frames > before:
                 self._store.append_curve(point)
                 self._last_point = point
             self._store.trim(self._disk_cap)
             self._save_note = ""
+            self._say_pace()
         except (GoblinError, OSError) as exc:
             # Another program may hold the file for a moment; the next save tries again.
             self._save_note = f"The learning could not be saved just now ({exc})."

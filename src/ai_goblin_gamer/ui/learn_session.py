@@ -28,7 +28,15 @@ from ai_goblin_gamer.understanding.value_maps import ValueMap, file_keys, find
 if TYPE_CHECKING:
     from ai_goblin_gamer.player.farm import Farm
 
-__all__ = ["MODES", "SOURCE_MAP", "Fact", "LearnSession", "RunRow", "SessionView"]
+__all__ = [
+    "MODES",
+    "SOURCE_MAP",
+    "Fact",
+    "LearnSession",
+    "RunRow",
+    "SessionView",
+    "level_headline",
+]
 
 SOURCE_MAP = "From a value map"
 MODES = ("pc", "away")
@@ -83,6 +91,17 @@ class SessionView:
     runs: tuple[RunRow, ...]
     disk: str
     picture: ScreenImage | None
+
+
+def level_headline(point: CurvePoint) -> tuple[str, str]:
+    """The first level not yet cleared 10 times in 10, counted from the starting point, and how
+    often it is cleared (T-776; the user: "once ... completes the first level 10/10, it moves on
+    to Clearing level 2")."""
+    shares = point.by_level or (point.cleared,)
+    for level, share in enumerate(shares, start=1):
+        if round(share * 10) < 10:
+            return (f"Clears level {level} in", f"{round(share * 10)} of 10 tries")
+    return (f"Clears level {len(shares) + 1} in", "0 of 10 tries")
 
 
 def stuck(curve: Sequence[CurvePoint]) -> bool:
@@ -385,7 +404,7 @@ class LearnSession:
         if point is None or self._map is None:
             return ("", "Nothing yet")
         if self._map.level_names:
-            return ("Clears level one in", f"{round(point.cleared * 10)} of 10 tries")
+            return level_headline(point)
         unit = "far" if self._map.progress_names else "points"
         return ("Gets on average", f"{point.progress:,.0f} {unit}")
 

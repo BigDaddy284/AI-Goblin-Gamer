@@ -4315,3 +4315,7 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 
 - The user: "as the files are only small can we up it to keep the last 100 runs". `RUNS_KEPT` is 100; the button reads "Last 100 runs" (from the constant); README and the 19 December design say so. The runs page already scrolls. The 5 GB cap is unchanged.
 - Tests first: the kept-runs and window-words tests changed with "was:" notes (2 failed, then pass); packaging tests pass (README kept in Windows line endings).
+
+## T-779: the start point's note says what is true now (user request, 20 December 2026)
+
+- The user: "the Start Point still say it will start from here every time, as this shouldn't be tru anymore ... note it for the next build". Now: "Saved. Play and the counted tries start here; practice also starts near hard spots." Test first (1 failed, then the window and app tests pass); picture at 900 by 560 looked at. Goes out in the next build.

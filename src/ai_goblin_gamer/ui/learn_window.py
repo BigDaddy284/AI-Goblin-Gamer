@@ -327,7 +327,9 @@ class LearnWindow(QMainWindow):
         self._take_over = _button("Take over from here", "take_over")
         self._take_over.clicked.connect(self._session.take_over)
         self._saved = _label(
-            "Saved. The lab starts every try from this moment.", "start_saved", "note"
+            "Saved. Play and the counted tries start here; practice also starts near hard spots.",
+            "start_saved",
+            "note",
         )
         step1 = _panel(_label("1 · START POINT", role="heading"), self._take_over, self._saved)
 

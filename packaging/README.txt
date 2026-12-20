@@ -73,8 +73,8 @@ day or more in "I'm at the PC", with the graphics card. These are estimates:
 the chart in the window is the real answer for your game.
 
 Runs it keeps
-The app keeps the last 5 runs it played for you and deletes older ones by
-itself. "Watch" plays one again; "Keep" copies it to a folder you choose.
+The app keeps the last 100 runs it played for you and deletes older ones
+by itself. "Watch" plays one again; "Keep" copies it to a folder you choose.
 Everything it stores for a game stays under 5 GB.
 
 Where things are kept

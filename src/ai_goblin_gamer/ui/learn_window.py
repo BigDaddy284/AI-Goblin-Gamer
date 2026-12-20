@@ -1,6 +1,6 @@
 """The learn-then-play window (T-767), as in the mock-up the user approved on 19 December 2026:
 one screen with the three steps (start point, learn, play), the picture, how far the lab has
-got, and a second page with what it knows and the last five runs.
+got, and a second page with what it knows and the last runs.
 
 The window holds no state of its own: a few times a second it asks the session for its view
 and shows it, and each button calls one method of the session.
@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ai_goblin_gamer.storage.learning import CurvePoint
+from ai_goblin_gamer.storage.learning import RUNS_KEPT, CurvePoint
 from ai_goblin_gamer.ui.game_view import to_qimage
 from ai_goblin_gamer.ui.learn_session import LearnSession, SessionView
 
@@ -377,7 +377,7 @@ class LearnWindow(QMainWindow):
         curve = _panel(_label("How far it gets", role="heading"), self.curve)
 
         knows = _button("What it knows", "knows")
-        runs = _button("Last 5 runs", "runs")
+        runs = _button(f"Last {RUNS_KEPT} runs", "runs")
         for made in (knows, runs):
             made.clicked.connect(lambda: self.pages.setCurrentIndex(1))
         more = QHBoxLayout()

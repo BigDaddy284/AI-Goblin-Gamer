@@ -26,7 +26,7 @@ from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
 
 __all__ = ["DISK_CAP", "RUNS_KEPT", "CurvePoint", "LearningStore", "Run"]
 
-RUNS_KEPT = 5
+RUNS_KEPT = 100  # was 5; the user asked for 100 (20 December 2026)
 DISK_CAP = 5 * 2**30
 _RUN_ID = re.compile(r"\d{6}")
 

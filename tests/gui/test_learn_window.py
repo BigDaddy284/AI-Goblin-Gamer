@@ -142,7 +142,7 @@ def test_the_window_carries_the_mock_ups_words(window: LearnWindow, session: Ses
         "SO FAR",
         "How far it gets",
         "What it knows",
-        "Last 5 runs",
+        "Last 100 runs",  # was: "Last 5 runs" (the user asked for 100, 20 December 2026)
         "Showing the practice copy that is furthest along",
     ):
         assert text in shown, text

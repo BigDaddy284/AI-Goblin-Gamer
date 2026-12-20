@@ -16,7 +16,7 @@ The lab up to 0.1.0rc30 does something else. It searches with save states for on
 4. **Several hidden EmuHawks practise at once**, with one learner on their graphics card (RTX 3090, 32 GB memory).
 5. **Boss uses the PC about 15 hours a day.** Video and light programs must stay smooth while the lab learns.
 6. **The lab may use ready-made value maps.** These are files that say where a game's score, lives and progress sit in its memory. What it may never do is copy someone else's button presses, routes or timings and play them back.
-7. **Keep only the last 5 runs per game**, deleted automatically.
+7. **Keep only the last 5 runs per game**, deleted automatically. (Changed to 100 at the user's request, 20 December 2026: "as the files are only small".)
 8. **A much simpler window.**
 
 ## 3. Goals, non-goals, anti-goals

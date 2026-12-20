@@ -4310,3 +4310,8 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 
 - Reading, the user's PC with 0.2.0rc3: at 11 h 40 min (39.0 million frames) "Clears level 2 in 0 of 10 tries"; at 12 h 14 min (40.8 million) back to "Clears level 1 in 9 of 10 tries". The pace between the two is about 880 frames a second, no faster than 0.2.0rc2: the picture decoding was not what held the user's PC back. The "Practice pace" log lines are asked for.
 - The user: "yes please or all i'll ever see is Level one". `level_headline(point, curve)` names the furthest level any point of the curve has reached, with the latest point's share for it. Test first (1 failed, then pass). Version 0.2.0rc4.
+
+## T-778: keep the last 100 runs (user request, 20 December 2026)
+
+- The user: "as the files are only small can we up it to keep the last 100 runs". `RUNS_KEPT` is 100; the button reads "Last 100 runs" (from the constant); README and the 19 December design say so. The runs page already scrolls. The 5 GB cap is unchanged.
+- Tests first: the kept-runs and window-words tests changed with "was:" notes (2 failed, then pass); packaging tests pass (README kept in Windows line endings).

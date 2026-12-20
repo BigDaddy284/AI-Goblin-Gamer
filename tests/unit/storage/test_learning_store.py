@@ -82,12 +82,14 @@ def test_a_run_is_saved_and_read_back_newest_first(tmp_path: Path) -> None:
     assert runs[0][1] == a_run(2.0, moves=(1, 2, 3))
 
 
-def test_only_the_last_five_runs_are_kept(tmp_path: Path) -> None:
+def test_only_the_last_hundred_runs_are_kept(tmp_path: Path) -> None:
+    # was: the last five (RUNS_KEPT == 5, 8 saved, ids[:2:-1]); the user, 20 December 2026:
+    # "as the files are only small can we up it to keep the last 100 runs"
     store = LearningStore(tmp_path, GAME)
-    ids = [store.save_run(a_run(float(n))) for n in range(8)]
-    assert RUNS_KEPT == 5
+    ids = [store.save_run(a_run(float(n))) for n in range(103)]
+    assert RUNS_KEPT == 100
     assert [run_id for run_id, _ in store.runs()] == ids[:2:-1]
-    assert len(list(store.runs_folder.iterdir())) == 5
+    assert len(list(store.runs_folder.iterdir())) == 100
 
 
 def test_a_kept_run_is_copied_out_and_stays(tmp_path: Path) -> None:

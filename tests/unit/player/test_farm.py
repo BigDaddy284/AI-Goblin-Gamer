@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from line_game import MAP, PAD, Line, X
 
@@ -530,3 +531,78 @@ def test_a_copy_takes_its_next_step_without_waiting_for_the_slowest(
     # steps): about 2.8 s. Each on its own: about half its steps, a little more for the
     # unluckiest of the four: about 1.8 s.
     assert min(gathering) < 0.8 * steps * Wobbly.SLOW, gathering
+
+
+def test_the_copies_moves_are_chosen_together(
+    store: LearningStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-783, the user's log with 0.2.0rc5: "choosing moves" 24 to 36% of the time, twelve
+    copies asking the policy one at a time. Copies waiting at the same moment are answered
+    in one call."""
+    from ai_goblin_gamer.player.policy import Policy  # noqa: PLC0415
+
+    real, sizes = Policy.act, []
+
+    def slow_act(self: Policy, pictures: Any, **options: Any) -> Any:
+        sizes.append(len(pictures))
+        time.sleep(0.02)  # long enough for the others to be waiting by now
+        return real(self, pictures, **options)
+
+    monkeypatch.setattr(Policy, "act", slow_act)
+    farm = farm_of(store, Copies(), count=4, rollout=10, max_steps=10_000)
+    farm.start()
+    wait_for(lambda: farm.updates >= 2)
+    farm.stop()
+    # Copies that ask while a call is running are answered together by the next one (the
+    # lab does not hold a copy back to wait for others: on our stand that cost 8%).
+    assert max(sizes) >= 3, sizes
+    assert sum(sizes) / len(sizes) >= 1.8, sizes
+
+
+def test_a_policy_that_breaks_while_choosing_for_several_copies_stops_the_farm_cleanly(
+    store: LearningStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-783: when one call answers for several copies and breaks, every copy waiting on it
+    # hears so (none is left waiting for ever), and the farm reports the failure.
+    from ai_goblin_gamer.player.policy import Policy  # noqa: PLC0415
+
+    calls: list[int] = []
+
+    def broken_act(self: Policy, pictures: Any, **options: Any) -> Any:
+        calls.append(len(pictures))
+        time.sleep(0.01)
+        raise RuntimeError("the policy broke")
+
+    monkeypatch.setattr(Policy, "act", broken_act)
+    farm = farm_of(store, Copies(), count=4, rollout=10, max_steps=10_000)
+    farm.start()
+    wait_for(lambda: farm.status().state == "failed", seconds=30)
+    assert calls, "the policy was never asked"
+    assert "the policy broke" in farm.status().message
+
+
+def test_every_copy_waiting_on_a_broken_choice_hears_the_policys_own_error() -> None:
+    # T-783: the copies answered by one broken call each get the policy's error, not a
+    # puzzling one of their own.
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    from ai_goblin_gamer.player.farm import _Chooser  # noqa: PLC0415
+
+    class Broken:
+        def act(self, pictures: Any) -> Any:
+            time.sleep(0.05)
+            raise RuntimeError("the policy broke")
+
+    chooser = _Chooser(Broken(), 3)  # type: ignore[arg-type]
+    chooser.GATHER_WAIT = 0.2
+
+    def ask(_: int) -> str:
+        try:
+            chooser.choose(np.zeros((84, 84, 4), dtype=np.uint8))
+        except Exception as error:
+            return str(error)
+        return "answered"
+
+    with ThreadPoolExecutor(3) as pool:
+        heard = list(pool.map(ask, range(3)))
+    assert heard == ["the policy broke"] * 3

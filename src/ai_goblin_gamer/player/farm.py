@@ -118,6 +118,64 @@ def _count(value: object, name: str) -> int:
     return value
 
 
+class _Chooser:
+    """Answers the copies' "which move?" together (T-783). A copy that asks while no answer is
+    being worked out becomes the one that works it out: it waits a moment (at most
+    ``GATHER_WAIT``, or until every copy still at work has asked), then asks the policy once
+    for all the pictures waiting. One call for many costs the graphics card hardly more than
+    one call for one. Waiting is off by default: copies that ask while a call runs are
+    answered together by the next one, and holding a copy back cost 8% on our stand."""
+
+    GATHER_WAIT = 0.0
+
+    def __init__(self, policy: Policy, copies: int) -> None:
+        self._policy = policy
+        self._ready = threading.Condition()
+        self._waiting: list[tuple[Picture, list[Any]]] = []
+        self._busy = False
+        self.at_work = copies  # copies still gathering this rollout
+
+    def done(self) -> None:
+        """A copy has finished its part of the rollout: no more asks from it."""
+        with self._ready:
+            self.at_work -= 1
+            self._ready.notify_all()
+
+    def choose(self, picture: Picture) -> tuple[int, float, float]:
+        answer: list[Any] = []
+        with self._ready:
+            self._waiting.append((picture, answer))
+            self._ready.notify_all()
+            while not answer and self._busy:
+                self._ready.wait()
+            if answer:
+                return self._answer(answer)
+            self._busy = True  # this copy works out the answers for all waiting
+            end = time.monotonic() + self.GATHER_WAIT
+            while len(self._waiting) < self.at_work and time.monotonic() < end:
+                self._ready.wait(max(0.0, end - time.monotonic()))
+            batch, self._waiting = self._waiting, []
+        try:
+            moves, log_probs, values = self._policy.act(np.stack([seen for seen, _ in batch]))
+            for k, (_, slot) in enumerate(batch):
+                slot.extend((int(moves[k]), float(log_probs[k]), float(values[k])))
+        except BaseException as broke:  # every copy in the batch hears of it, not only this one
+            for _, slot in batch:
+                slot[:] = [broke]
+            raise
+        finally:
+            with self._ready:
+                self._busy = False
+                self._ready.notify_all()
+        return self._answer(answer)
+
+    @staticmethod
+    def _answer(answer: list[Any]) -> tuple[int, float, float]:
+        if isinstance(answer[0], BaseException):
+            raise answer[0]
+        return answer[0], answer[1], answer[2]
+
+
 @dataclass
 class _Gathered:
     """A rollout's arrays, (steps, copies, ...), filled in by the copies side by side."""
@@ -396,11 +454,12 @@ class Farm:
             np.zeros(shape, bool),
         )
         abandon = threading.Event()
+        chooser = _Chooser(self._learner.policy, len(copies))
         choosing = [0.0] * len(copies)  # each copy's seconds asking the policy
         began = time.monotonic()
         results = list(
             pool.map(
-                lambda n: self._gather(n, copies[n], out, abandon, choosing),
+                lambda n: self._gather(n, copies[n], out, abandon, choosing, chooser),
                 range(len(copies)),
             )
         )
@@ -435,12 +494,25 @@ class Farm:
         out: _Gathered,
         abandon: threading.Event,
         choosing: list[float],
+        chooser: _Chooser,
     ) -> float | None:
         """Copy ``n``'s steps of the rollout, written into column ``n`` of ``out``; the seconds
         it waited while paused, None if it failed, or -1 if it stopped because another copy
         failed or the farm is stopping."""
-        assert self._learner is not None
-        policy = self._learner.policy
+        try:
+            return self._gather_steps(n, copy, out, abandon, choosing, chooser)
+        finally:
+            chooser.done()
+
+    def _gather_steps(
+        self,
+        n: int,
+        copy: _Copy,
+        out: _Gathered,
+        abandon: threading.Event,
+        choosing: list[float],
+        chooser: _Chooser,
+    ) -> float | None:
         paused = 0.0
         for t in range(self._rollout):
             if not self._running.is_set():
@@ -453,11 +525,10 @@ class Farm:
                 return -1.0
             out.seen[t, n] = copy.seen
             asked = time.monotonic()
-            with self._acting:  # one copy at a time asks the policy: its draws are not shared
-                move, log_prob, value = policy.act(copy.seen[None])
-            out.moves[t, n], out.log_probs[t, n], out.values[t, n] = move[0], log_prob[0], value[0]
+            move, log_prob, value = chooser.choose(copy.seen)
+            out.moves[t, n], out.log_probs[t, n], out.values[t, n] = move, log_prob, value
             choosing[n] += time.monotonic() - asked
-            result = self._step(copy, int(move[0]))
+            result = self._step(copy, move)
             if result is None:
                 abandon.set()
                 return None

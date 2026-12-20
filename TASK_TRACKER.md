@@ -4339,3 +4339,11 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - The user: "can you delete old no longer needed actions from Github, you're taking all my free space". 71 workflow downloads were kept, 35.4 GB. With the user's request as approval, every one was deleted except the 0.2.0rc5 build they are using (69 deleted; one was already gone; a duplicate rc5 graphics-card copy built again when main caught up was deleted too). Two old releases (test-build-1 and test-build-3, 42 MB each) were left.
 - Every upload now has `retention-days: 14` (first 5; the user then asked to keep "the last 2 working builds + the latest", done by hand), and the graphics-card copy is not built again when main is moved up to a branch's commit. Tests first (2 failed, then 52 packaging tests pass).
 - Reading, the user's app.log with 0.2.0rc5 (12 copies, "I'm away"): 949 to 1,182 frames a second (about 1,080), up from about 650 with rc3/rc4; "choosing moves" is now 24 to 36% (copies queue one at a time for the policy), "the games" 62 to 73%.
+
+## T-783: the copies' moves are chosen together (20 December 2026)
+
+- Why: the user's log with 0.2.0rc5 showed "choosing moves" at 24 to 36% of the time, because the twelve copies asked the policy one at a time.
+- What: a copy that asks for a move while no answer is being worked out asks the policy once for every picture waiting; copies that ask while a call is running are answered together by the next call. If that call breaks, every copy in it hears the policy's own error.
+- Ruling: no waiting for other copies (`GATHER_WAIT` = 0). Reading on the stand (3 copies, NES 33d23c2f): with a 2 ms wait 117 to 120 frames a second, choosing 8 to 9%; with none 130 to 136, choosing 6%. The first test asked for one call of all 4 copies; it now asks for calls of at least 3 and at least 1.8 a call on average (it saw 1, 3, 1, 3 ...); before the change every call was 1.
+- Tests first: `test_the_copies_moves_are_chosen_together` failed (largest call 1, wanted 4), then passed; `test_every_copy_waiting_on_a_broken_choice_hears_the_policys_own_error` failed without the hand-on ("need at least one array to stack"), then passed; `test_a_policy_that_breaks_while_choosing_for_several_copies_stops_the_farm_cleanly` guards the farm stopping with the policy's message.
+- Version 0.2.0rc6.

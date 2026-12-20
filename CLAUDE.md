@@ -138,7 +138,7 @@ No stage may be skipped. Continue to the next task automatically when every gate
 - Commit only fully tested work, and record the commit and test results in the tracker.
 - Never build on an untested or failing checkpoint.
 - If a task fails repeatedly, stop and report the blocker rather than letting it spread.
-- **Tidy GitHub as you go (user decision, 20 December 2026).** The user's GitHub space is limited. Once a new build is handed over, delete the older workflow downloads (artifacts) and cancel superseded runs; keep only the build the user is using. Uploads expire after 5 days by themselves.
+- **Tidy GitHub as you go (user decision, 20 December 2026).** The user's GitHub space is limited. Once a new build is handed over, delete older workflow downloads (artifacts) and cancel superseded runs. Keep "the last 2 working builds + the latest" (the user's words): three builds, each both its copies. Uploads expire after 14 days by themselves as a safety net.
 
 ## 11. When to stop and ask
 

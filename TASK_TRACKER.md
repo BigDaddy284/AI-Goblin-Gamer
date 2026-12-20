@@ -4337,5 +4337,5 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 ## T-782: builds don't pile up on GitHub (user request, 20 December 2026)
 
 - The user: "can you delete old no longer needed actions from Github, you're taking all my free space". 71 workflow downloads were kept, 35.4 GB. With the user's request as approval, every one was deleted except the 0.2.0rc5 build they are using (69 deleted; one was already gone; a duplicate rc5 graphics-card copy built again when main caught up was deleted too). Two old releases (test-build-1 and test-build-3, 42 MB each) were left.
-- Every upload now has `retention-days: 5`, and the graphics-card copy is not built again when main is moved up to a branch's commit. Tests first (2 failed, then 52 packaging tests pass).
+- Every upload now has `retention-days: 14` (first 5; the user then asked to keep "the last 2 working builds + the latest", done by hand), and the graphics-card copy is not built again when main is moved up to a branch's commit. Tests first (2 failed, then 52 packaging tests pass).
 - Reading, the user's app.log with 0.2.0rc5 (12 copies, "I'm away"): 949 to 1,182 frames a second (about 1,080), up from about 650 with rc3/rc4; "choosing moves" is now 24 to 36% (copies queue one at a time for the policy), "the games" 62 to 73%.

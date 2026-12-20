@@ -456,7 +456,9 @@ def test_builds_delete_themselves_after_a_few_days() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     uploads = text.count("actions/upload-artifact@")
     assert uploads >= 2
-    assert text.count("retention-days: 5") == uploads
+    # was: "retention-days: 5"; the user then asked to "keep only like the last 2 working builds
+    # + the latest", which the threads do by hand; 14 days is the safety net
+    assert text.count("retention-days: 14") == uploads
 
 
 def test_the_graphics_card_copy_is_not_built_again_when_main_catches_up() -> None:

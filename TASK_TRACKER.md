@@ -4274,3 +4274,5 @@ The user's PC: "Quick save failed ... being used by another process" kept poppin
 - Every button inside a panel was drawn blank (the panel's "everything in me is panel coloured" rule beat the button rules). Button rules are now also said for inside a panel. Learn is an ordinary button that shows green, like the chosen way of working, while the lab learns.
 - Tests first: 4 failed then pass (copies), 1 failed then passes (button); picture `design/learn-window-rc2.png` looked at.
 - Not checked here: the real EmuHawk on Windows taking `--config` and the real window hiding. The user's PC gives that reading. Open: the watched EmuHawk still follows the user's own background-input setting.
+
+- CI reading (Windows, both Pythons): `test_the_controls_fit_a_modest_window_without_scrolling` failed: text is taller on Windows, so the controls needed a scroll bar at 900 by 560. Panel padding, spacing and the chart's smallest height (40) were cut; no test changed.

@@ -135,8 +135,8 @@ def _panel(*parts: QWidget | QLayout) -> QFrame:
     frame = QFrame()
     frame.setObjectName("panel")
     box = QVBoxLayout(frame)
-    box.setContentsMargins(10, 7, 10, 7)
-    box.setSpacing(4)
+    box.setContentsMargins(10, 5, 10, 5)
+    box.setSpacing(3)
     for part in parts:
         if isinstance(part, QLayout):
             box.addLayout(part)
@@ -151,7 +151,7 @@ class CurveView(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.points: tuple[CurvePoint, ...] = ()
-        self.setMinimumHeight(56)
+        self.setMinimumHeight(40)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def show_points(self, points: tuple[CurvePoint, ...]) -> None:
@@ -253,7 +253,7 @@ class LearnWindow(QMainWindow):
         so_far, curve, more = self._so_far()
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(6)
+        right.setSpacing(4)
         for part in (*steps, so_far):
             part.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
             right.addWidget(part)

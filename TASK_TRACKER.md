@@ -4333,3 +4333,9 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - Tests first: `test_a_copy_takes_its_next_step_without_waiting_for_the_slowest` (4 copies slow half their steps at random: in step 2.9 to 3.2 s a rollout, failing the bound of 2.4 s; each on its own it passes). The test copy that breaks once could break twice when two copies checked it at the same moment: locked, with a "was:" note. 867 player and session tests pass.
 - EmuHawk stand (3 copies, 3 minutes): 125 to 135 frames a second, up from 90 to 98 with the copies in step; Play then ran 5 tries. Expected to gain more with 12 copies, since the slowest of 12 is further from the average than the slowest of 3. Version 0.2.0rc5.
 - CI reading for T-779 (both Windows jobs): `test_the_controls_fit_a_modest_window_without_scrolling` failed: the new start-point note wrapped to two lines on Windows and the controls needed a scroll bar. The note is now "Saved. Play and counted tries start here." (shorter than the old one).
+
+## T-782: builds don't pile up on GitHub (user request, 20 December 2026)
+
+- The user: "can you delete old no longer needed actions from Github, you're taking all my free space". 71 workflow downloads were kept, 35.4 GB. With the user's request as approval, every one was deleted except the 0.2.0rc5 build they are using (69 deleted; one was already gone; a duplicate rc5 graphics-card copy built again when main caught up was deleted too). Two old releases (test-build-1 and test-build-3, 42 MB each) were left.
+- Every upload now has `retention-days: 5`, and the graphics-card copy is not built again when main is moved up to a branch's commit. Tests first (2 failed, then 52 packaging tests pass).
+- Reading, the user's app.log with 0.2.0rc5 (12 copies, "I'm away"): 949 to 1,182 frames a second (about 1,080), up from about 650 with rc3/rc4; "choosing moves" is now 24 to 36% (copies queue one at a time for the policy), "the games" 62 to 73%.

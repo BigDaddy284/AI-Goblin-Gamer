@@ -448,3 +448,20 @@ def test_the_workflow_publishes_into_a_release_made_on_github() -> None:
         after = publish[publish.index(command) :]
         line_end = after.index("\n")
         assert after[line_end:].lstrip().startswith("if ($LASTEXITCODE -ne 0) { exit 1 }"), command
+
+
+def test_builds_delete_themselves_after_a_few_days() -> None:
+    """The user (20 December 2026): "can you delete old no longer needed actions from Github,
+    you're taking all my free space"; 71 builds had piled up to 35 GB."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    uploads = text.count("actions/upload-artifact@")
+    assert uploads >= 2
+    assert text.count("retention-days: 5") == uploads
+
+
+def test_the_graphics_card_copy_is_not_built_again_when_main_catches_up() -> None:
+    """main is moved up to a branch's commit once it has passed; the branch built it already."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    gpu = text[text.index("\n  gpu:") :]
+    condition = gpu[: gpu.index("runs-on:")]
+    assert "github.ref != 'refs/heads/main'" in condition

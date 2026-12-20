@@ -3,13 +3,15 @@ The copies here are a made-up game (``line_game``)."""
 
 from __future__ import annotations
 
+import random
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from line_game import MAP, Line, X
+from line_game import MAP, PAD, Line, X
 
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, ScreenImage
 from ai_goblin_gamer.core import AdapterError, Button, GameId, InvalidValueError
@@ -40,6 +42,9 @@ class Copies:
         return [game for i, game in self.made if i == index]
 
 
+_BREAKING = threading.Lock()
+
+
 class Brittle(Line):
     """A copy whose emulator is closed after 100 frames of work, the first time only."""
 
@@ -48,8 +53,12 @@ class Brittle(Line):
 
     def _do_advance_frames(self, count: int) -> None:
         self.worked += count
-        if self.worked > 100 and not Brittle.broke:
-            Brittle.broke = True
+        # was: checked and set without a lock; two copies at work side by side (T-781) could
+        # both see it unbroken and both break
+        with _BREAKING:
+            breaks = self.worked > 100 and not Brittle.broke
+            Brittle.broke = Brittle.broke or breaks
+        if breaks:
             raise AdapterError("lost the emulator")
         super()._do_advance_frames(count)
 
@@ -471,3 +480,53 @@ def test_a_curve_point_keeps_the_share_that_cleared_at_least_each_level() -> Non
 def test_with_no_try_from_the_start_there_is_no_point() -> None:
     assert point_of(100, 2.0, [tried(3, from_start=False)], by_score=False) is None
     assert point_of(100, 2.0, [], by_score=False) is None
+
+
+# --- T-781: copies don't wait for each other at every step (the user's PC, 20 December 2026:
+# "the games 93%" of the time, a step lasting as long as the slowest of 12 copies) -----------
+
+
+class Wobbly(Line):
+    """A copy whose step is slow half the time, at random, its own random."""
+
+    SLOW = 0.1  # long beside the time a step takes on a busy machine
+    made = 0
+
+    def __init__(self) -> None:
+        # no Down on its pad: no life is lost, so no try ends (and no extra idle steps begin
+        # one) within the rollouts measured
+        super().__init__(pad=tuple(name for name in PAD if name != "P1 Down"))
+        Wobbly.made += 1
+        self.draws = random.Random(Wobbly.made)
+
+    def _do_advance_frames(self, count: int) -> None:
+        if self.draws.random() < 0.5:
+            time.sleep(Wobbly.SLOW)
+        super()._do_advance_frames(count)
+
+
+def test_a_copy_takes_its_next_step_without_waiting_for_the_slowest(
+    store: LearningStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_goblin_gamer.player.learner import Learner  # noqa: PLC0415
+
+    real, spans = Learner.update, []
+
+    def timed(self: Learner, rollout: Any) -> Any:
+        began = time.monotonic()
+        try:
+            return real(self, rollout)
+        finally:
+            spans.append((began, time.monotonic()))
+
+    monkeypatch.setattr(Learner, "update", timed)
+    steps = 30
+    farm = farm_of(store, Copies(Wobbly), count=4, rollout=steps, max_steps=10_000)
+    farm.start()
+    wait_for(lambda: len(spans) >= 5)
+    farm.stop()
+    gathering = [spans[k][0] - spans[k - 1][1] for k in range(2, 5)]
+    # In step with each other, a step is slow unless all four copies are quick (15 of 16
+    # steps): about 2.8 s. Each on its own: about half its steps, a little more for the
+    # unluckiest of the four: about 1.8 s.
+    assert min(gathering) < 0.8 * steps * Wobbly.SLOW, gathering

@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
@@ -117,6 +118,18 @@ def _count(value: object, name: str) -> int:
     return value
 
 
+@dataclass
+class _Gathered:
+    """A rollout's arrays, (steps, copies, ...), filled in by the copies side by side."""
+
+    seen: npt.NDArray[np.uint8]
+    moves: npt.NDArray[np.int64]
+    log_probs: npt.NDArray[np.float32]
+    values: npt.NDArray[np.float32]
+    rewards: npt.NDArray[np.float32]
+    ends: npt.NDArray[np.bool_]
+
+
 class Farm:
     def __init__(  # noqa: PLR0913
         self,
@@ -158,7 +171,8 @@ class Farm:
         self._tried: dict[int, float] = {}  # when a copy that would not start was last tried
         self._learner: Learner | None = None
         self._thread: threading.Thread | None = None
-        self._spent = [0.0, 0.0, 0.0, 0]  # seconds choosing moves, in the games, learning; frames
+        self._spent = [0.0, 0.0, 0.0, 0]
+        self._acting = threading.Lock()  # seconds choosing moves, in the games, learning; frames
         self._stopping = threading.Event()
         self._running = threading.Event()  # clear while paused
         self._running.set()
@@ -364,18 +378,69 @@ class Farm:
 
     def _play(self, pool: ThreadPoolExecutor) -> tuple[Rollout, float] | None:
         """One rollout from every copy, and the seconds spent paused; None if it was cut
-        short (the farm is stopping, or a copy failed and was made again)."""
+        short (the farm is stopping, or a copy failed and was made again).
+
+        Each copy plays its own steps one after another, without waiting for the others at
+        every step (T-781): a step then lasts as long as that copy takes, not as long as the
+        slowest copy that step. They meet again only at the end of the rollout."""
         assert self._learner is not None
-        policy = self._learner.policy
         order = sorted(self._copies)
         copies = [self._copies[index] for index in order]
         shape = (self._rollout, len(copies))
-        seen = np.zeros((*shape, *copies[0].seen.shape), np.uint8)
-        moves = np.zeros(shape, np.int64)
-        log_probs = np.zeros(shape, np.float32)
-        values = np.zeros(shape, np.float32)
-        rewards = np.zeros(shape, np.float32)
-        ends = np.zeros(shape, bool)
+        out = _Gathered(
+            np.zeros((*shape, *copies[0].seen.shape), np.uint8),
+            np.zeros(shape, np.int64),
+            np.zeros(shape, np.float32),
+            np.zeros(shape, np.float32),
+            np.zeros(shape, np.float32),
+            np.zeros(shape, bool),
+        )
+        abandon = threading.Event()
+        choosing = [0.0] * len(copies)  # each copy's seconds asking the policy
+        began = time.monotonic()
+        results = list(
+            pool.map(
+                lambda n: self._gather(n, copies[n], out, abandon, choosing),
+                range(len(copies)),
+            )
+        )
+        failed = [index for index, result in zip(order, results, strict=True) if result is None]
+        paused = max((r for r in results if r is not None), default=0.0)  # gave up: -1
+        if self._stopping.is_set():
+            return None
+        if failed:
+            for index in failed:
+                self._close(index)
+                problem = self._open(index)
+                self._event_note = (
+                    f"Copy {index} stopped and was started again."
+                    if not problem
+                    else f"Copy {index} stopped and would not start again."
+                )
+                if problem:
+                    self._tried[index] = time.monotonic()
+            return None
+        chose = float(np.mean(choosing))  # the copies chose side by side: a copy's share
+        self._spent[0] += chose
+        self._spent[1] += time.monotonic() - began - paused - chose
+        last = np.stack([copy.seen for copy in copies])
+        return Rollout(
+            out.seen, out.moves, out.log_probs, out.values, out.rewards, out.ends, last
+        ), paused
+
+    def _gather(
+        self,
+        n: int,
+        copy: _Copy,
+        out: _Gathered,
+        abandon: threading.Event,
+        choosing: list[float],
+    ) -> float | None:
+        """Copy ``n``'s steps of the rollout, written into column ``n`` of ``out``; the seconds
+        it waited while paused, None if it failed, or -1 if it stopped because another copy
+        failed or the farm is stopping."""
+        assert self._learner is not None
+        policy = self._learner.policy
         paused = 0.0
         for t in range(self._rollout):
             if not self._running.is_set():
@@ -384,36 +449,24 @@ class Farm:
                 self._running.wait()
                 self._state = "learning"
                 paused += time.monotonic() - waited
-            if self._stopping.is_set():
+            if self._stopping.is_set() or abandon.is_set():
+                return -1.0
+            out.seen[t, n] = copy.seen
+            asked = time.monotonic()
+            with self._acting:  # one copy at a time asks the policy: its draws are not shared
+                move, log_prob, value = policy.act(copy.seen[None])
+            out.moves[t, n], out.log_probs[t, n], out.values[t, n] = move[0], log_prob[0], value[0]
+            choosing[n] += time.monotonic() - asked
+            result = self._step(copy, int(move[0]))
+            if result is None:
+                abandon.set()
                 return None
-            seen[t] = np.stack([copy.seen for copy in copies])
-            choosing = time.monotonic()
-            moves[t], log_probs[t], values[t] = policy.act(seen[t])
-            playing = time.monotonic()
-            results = list(pool.map(self._step, copies, moves[t]))
-            self._spent[0] += playing - choosing
-            self._spent[1] += time.monotonic() - playing
-            failed = [index for index, result in zip(order, results, strict=True) if result is None]
-            if failed:
-                for index in failed:
-                    self._close(index)
-                    problem = self._open(index)
-                    self._event_note = (
-                        f"Copy {index} stopped and was started again."
-                        if not problem
-                        else f"Copy {index} stopped and would not start again."
-                    )
-                    if problem:
-                        self._tried[index] = time.monotonic()
-                return None
-            for n, result in enumerate(results):
-                assert result is not None
-                copies[n].seen, rewards[t, n], ends[t, n], attempt = result
-                if attempt is not None:
-                    self._recent.append(attempt)
+            copy.seen, out.rewards[t, n], out.ends[t, n], attempt = result
+            if attempt is not None:
+                self._recent.append(attempt)
+                with self._acting:
                     self._attempts += 1
-        last = np.stack([copy.seen for copy in copies])
-        return Rollout(seen, moves, log_probs, values, rewards, ends, last), paused
+        return paused
 
     @staticmethod
     def _step(copy: _Copy, move: int) -> tuple[Picture, float, bool, Attempt | None] | None:

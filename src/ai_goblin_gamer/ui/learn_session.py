@@ -93,15 +93,24 @@ class SessionView:
     picture: ScreenImage | None
 
 
-def level_headline(point: CurvePoint) -> tuple[str, str]:
-    """The first level not yet cleared 10 times in 10, counted from the starting point, and how
-    often it is cleared (T-776; the user: "once ... completes the first level 10/10, it moves on
-    to Clearing level 2")."""
+def _working_on(point: CurvePoint) -> int:
+    """The first level this point has not cleared 10 times in 10."""
     shares = point.by_level or (point.cleared,)
     for level, share in enumerate(shares, start=1):
         if round(share * 10) < 10:
-            return (f"Clears level {level} in", f"{round(share * 10)} of 10 tries")
-    return (f"Clears level {len(shares) + 1} in", "0 of 10 tries")
+            return level
+    return len(shares) + 1
+
+
+def level_headline(point: CurvePoint, curve: Sequence[CurvePoint] = ()) -> tuple[str, str]:
+    """The level it is working on, counted from the starting point, and how often the latest
+    point clears it (T-776; the user: "once ... completes the first level 10/10, it moves on
+    to Clearing level 2"). Once a level is reached the headline stays on it, though the share
+    before it wobbles below 10 of 10 (the user: "or all i'll ever see is Level one")."""
+    level = max([_working_on(point), *(_working_on(p) for p in curve)])
+    shares = point.by_level or (point.cleared,)
+    share = shares[level - 1] if level <= len(shares) else 0.0
+    return (f"Clears level {level} in", f"{round(share * 10)} of 10 tries")
 
 
 def stuck(curve: Sequence[CurvePoint]) -> bool:
@@ -400,11 +409,13 @@ class LearnSession:
             return "Ready. Press Learn to learn more, or Play to watch what it has learnt."
         return "Starting point saved. Press Learn."
 
-    def _headline(self, point: CurvePoint | None) -> tuple[str, str]:
+    def _headline(
+        self, point: CurvePoint | None, curve: Sequence[CurvePoint] = ()
+    ) -> tuple[str, str]:
         if point is None or self._map is None:
             return ("", "Nothing yet")
         if self._map.level_names:
-            return level_headline(point)
+            return level_headline(point, curve)
         unit = "far" if self._map.progress_names else "points"
         return ("Gets on average", f"{point.progress:,.0f} {unit}")
 
@@ -436,7 +447,7 @@ class LearnSession:
             copies=status.copies if status is not None else 0,
             seconds=max(status.seconds if status else 0.0, last.seconds if last else 0.0),
             frames=max(status.frames if status else 0, last.frames if last else 0),
-            headline=self._headline(last),
+            headline=self._headline(last, curve),
             curve=curve,
             facts=_facts(self._map) if self._map is not None and ready else (),
             runs=runs,

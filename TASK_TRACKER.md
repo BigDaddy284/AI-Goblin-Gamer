@@ -4305,3 +4305,8 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - Tests first (failed at import, then pass).
 
 - EmuHawk stand (Mono, 3 copies, 4 minutes, game NES 33d23c2f): spots were made after deaths (up to 5 in a copy), a try began at a spot and was marked not from the start, no errors; the curve read 25, 73, 88, 159; Play then ran "got 643". The real reading of whether it gets further is the user's PC.
+
+## T-777: the headline stays on the level reached (user request, 20 December 2026)
+
+- Reading, the user's PC with 0.2.0rc3: at 11 h 40 min (39.0 million frames) "Clears level 2 in 0 of 10 tries"; at 12 h 14 min (40.8 million) back to "Clears level 1 in 9 of 10 tries". The pace between the two is about 880 frames a second, no faster than 0.2.0rc2: the picture decoding was not what held the user's PC back. The "Practice pace" log lines are asked for.
+- The user: "yes please or all i'll ever see is Level one". `level_headline(point, curve)` names the furthest level any point of the curve has reached, with the latest point's share for it. Test first (1 failed, then pass). Version 0.2.0rc4.

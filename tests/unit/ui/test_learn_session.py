@@ -449,3 +449,14 @@ def test_the_headline_names_the_first_level_not_cleared_ten_times_in_ten(
 ) -> None:
     point = CurvePoint(100, 2.0, 5.0, cleared, by_level=by_level)
     assert level_headline(point) == said
+
+
+def test_once_a_level_is_reached_the_headline_stays_on_it() -> None:
+    """The user (20 December 2026), seeing it go back from level 2 to level 1 at 9 of 10:
+    "yes please or all i'll ever see is Level one"."""
+    mastered = CurvePoint(100, 2.0, 5.0, 1.0, by_level=(1.0, 0.1))
+    wobble = CurvePoint(200, 4.0, 5.0, 0.9, by_level=(0.9, 0.2))
+    assert level_headline(wobble) == ("Clears level 1 in", "9 of 10 tries")
+    assert level_headline(wobble, [mastered, wobble]) == ("Clears level 2 in", "2 of 10 tries")
+    beyond = CurvePoint(300, 6.0, 5.0, 1.0, by_level=(1.0, 1.0))
+    assert level_headline(wobble, [beyond, wobble]) == ("Clears level 3 in", "0 of 10 tries")

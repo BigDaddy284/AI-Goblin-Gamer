@@ -69,14 +69,16 @@ def test_a_pad_with_no_direction_still_has_moves() -> None:
     assert [sorted(b.name for b in m) for m in moves] == [[], ["Fire"]]
 
 
-def test_the_first_picture_is_four_small_grey_frames() -> None:
+def test_the_first_picture_is_four_small_colour_frames() -> None:
+    # was: four grey frames, (4, 84, 84). T-784: the user's video showed the lab jumping
+    # where there was no ground; in grey the tops of platforms were the sky's own shade.
     game = Line()
     game.connect()
     game.take_over()
     game.ram[X] = 77
     env = PracticeEnv(game, MAP, game.save_state())
     picture = env.reset()
-    assert picture.shape == (4, 84, 84)
+    assert picture.shape == (12, 84, 84)  # four frames, each red, green and blue
     assert picture.dtype == np.uint8
     assert (picture == 77).all()
 
@@ -85,7 +87,8 @@ def test_the_picture_keeps_the_last_four_frames_newest_last() -> None:
     env, _ = env_at(0)
     for _ in range(3):
         picture, *_ = env.step(move(env, "Right"))
-    assert [int(frame[0, 0]) for frame in picture] == [0, 8, 16, 24]
+    # was: one grey frame each; T-784: each frame is three layers, red, green and blue.
+    assert [int(layer[0, 0]) for layer in picture] == [0] * 3 + [8] * 3 + [16] * 3 + [24] * 3
 
 
 def test_getting_further_is_rewarded_an_eighth_a_step_of_the_line() -> None:
@@ -277,31 +280,42 @@ def test_what_is_not_a_map_or_a_start_or_a_move_is_refused() -> None:
             env.step(bad)  # type: ignore[arg-type]
 
 
-def test_shrinking_a_picture_averages_it_down_to_grey() -> None:
+def test_shrinking_a_picture_averages_it_down() -> None:
+    # was: "...down_to_grey", shape (84, 84); T-784 keeps the colours, (3, 84, 84).
     half = (bytes([255] * 3) * 84 + bytes(3) * 84) * 168  # left half white, right half black
     small = shrink(ScreenImage(168, 168, half))
-    assert small.shape == (84, 84)
+    assert small.shape == (3, 84, 84)
     assert small.dtype == np.uint8
-    assert (small[:, :42] == 255).all()
-    assert (small[:, 42:] == 0).all()
+    assert (small[:, :, :42] == 255).all()
+    assert (small[:, :, 42:] == 0).all()
 
 
-def test_shrinking_weighs_red_green_and_blue_as_the_eye_does() -> None:
-    for colour, grey in (((255, 0, 0), 76), ((0, 255, 0), 150), ((0, 0, 255), 29)):
-        assert (shrink(ScreenImage(256, 240, bytes(colour) * (256 * 240))) == grey).all()
+def test_shrinking_keeps_red_green_and_blue_apart() -> None:
+    # was: test_shrinking_weighs_red_green_and_blue_as_the_eye_does (one grey from all three).
+    for colour in ((255, 0, 0), (0, 255, 0), (0, 0, 255), (146, 142, 253)):
+        small = shrink(ScreenImage(256, 240, bytes(colour) * (256 * 240)))
+        for layer, amount in enumerate(colour):
+            assert (small[layer] == amount).all()
+
+
+def test_two_colours_grey_would_make_the_same_are_told_apart() -> None:
+    # T-784: a red and a green that the old grey made 76 both.
+    red, green = ((255, 0, 0), (0, 130, 0))
+    seen = [shrink(ScreenImage(4, 4, bytes(colour) * 16)) for colour in (red, green)]
+    assert not (seen[0] == seen[1]).all()
 
 
 def test_shrinking_a_size_that_does_not_divide_keeps_the_mean() -> None:
     rows = b"".join(bytes([y] * 3) * 256 for y in range(240))
     small = shrink(ScreenImage(256, 240, rows))
     assert abs(float(small.mean()) - 119.5) < 1.0
-    assert (np.diff(small[:, 0].astype(int)) >= 0).all()
+    assert (np.diff(small[0, :, 0].astype(int)) >= 0).all()
 
 
 def test_a_picture_smaller_than_84_is_stretched() -> None:
     small = shrink(ScreenImage(2, 1, bytes([10] * 3 + [200] * 3)))
-    assert (small[:, :42] == 10).all()
-    assert (small[:, 42:] == 200).all()
+    assert (small[:, :, :42] == 10).all()
+    assert (small[:, :, 42:] == 200).all()
 
 
 def test_the_latest_screen_and_the_ground_gained_so_far_can_be_asked() -> None:

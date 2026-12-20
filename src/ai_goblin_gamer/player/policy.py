@@ -1,5 +1,5 @@
-"""The network that plays (T-764): the last four small grey pictures in; for each, a move,
-how likely it was, and how good the moment looks.
+"""The network that plays (T-764): the last four small colour pictures in (T-784; grey
+before); for each, a move, how likely it was, and how good the moment looks.
 
 This and ``player.learner`` are the only modules that import torch, which is installed with
 the ``learn`` extra; the rest of the app starts without it. A policy is kept in one file,
@@ -22,11 +22,14 @@ from torch import nn
 
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 
-__all__ = ["SIDE", "STACK", "Policy", "PolicyError", "best_device"]
+__all__ = ["LAYERS", "SIDE", "STACK", "Policy", "PolicyError", "best_device"]
 
 SIDE = 84
 STACK = 4
-FORMAT = 1
+COLOURS = 3  # red, green, blue
+LAYERS = STACK * COLOURS  # what the network sees: each frame's red, green and blue in turn
+FORMAT = 2  # was 1 before T-784: four grey frames in
+GREY = (0.299, 0.587, 0.114)  # how format 1 made grey of red, green and blue
 
 
 class PolicyError(GoblinError):
@@ -68,7 +71,7 @@ class _Net(nn.Module):
     def __init__(self, moves: int) -> None:
         super().__init__()
         self.seeing = nn.Sequential(
-            nn.Conv2d(STACK, 32, 8, 4),
+            nn.Conv2d(LAYERS, 32, 8, 4),
             nn.ReLU(),
             nn.Conv2d(32, 64, 4, 2),
             nn.ReLU(),
@@ -92,10 +95,10 @@ def _pictures(pictures: object) -> npt.NDArray[np.uint8]:
         or pictures.dtype != np.uint8
         or pictures.ndim != 4
         or pictures.shape[0] < 1
-        or pictures.shape[1:] != (STACK, SIDE, SIDE)
+        or pictures.shape[1:] != (LAYERS, SIDE, SIDE)
     ):
         raise InvalidValueError(
-            f"pictures must be (n, {STACK}, {SIDE}, {SIDE}) bytes, n at least 1"
+            f"pictures must be (n, {LAYERS}, {SIDE}, {SIDE}) bytes, n at least 1"
         )
     return pictures
 
@@ -189,11 +192,38 @@ def read_file(path: Path) -> dict[str, Any]:
         raise PolicyError(f"the policy in {path.name} can't be read: {exc}") from None
     if (
         not isinstance(content, dict)
-        or content.get("format") != FORMAT
+        or content.get("format") not in (1, FORMAT)
         or isinstance(content.get("moves"), bool)
         or not isinstance(content.get("moves"), int)
         or content["moves"] < 1
         or not isinstance(content.get("net"), dict)
     ):
         raise PolicyError(f"the policy in {path.name} can't be read: it is not a policy's file")
+    if content["format"] == 1:
+        _to_colour(content, path)
     return content
+
+
+def _widen(grey: torch.Tensor, power: int = 1) -> torch.Tensor:
+    """A first layer's weights for four grey frames, made into the same for four colour ones:
+    each grey weight shared out to red, green and blue as grey was made of them."""
+    share = torch.tensor(GREY, dtype=grey.dtype) ** power
+    return (grey.unsqueeze(2) * share.reshape(1, 1, COLOURS, 1, 1)).flatten(1, 2)
+
+
+def _to_colour(content: dict[str, Any], path: Path) -> None:
+    """A file kept before T-784 (grey) made into one that sees colour, so that what was learnt
+    is kept: at first the network judges a colour picture just as it judged it in grey. The
+    learner's running averages for that layer are shared out the same way."""
+    try:
+        net = content["net"]
+        net["seeing.0.weight"] = _widen(net["seeing.0.weight"])
+        kept = content.get("learner")
+        if isinstance(kept, dict):
+            first = kept["optimiser"]["state"].get(0, {})
+            if "exp_avg" in first:
+                first["exp_avg"] = _widen(first["exp_avg"])
+                first["exp_avg_sq"] = _widen(first["exp_avg_sq"], 2)
+    except (KeyError, TypeError, AttributeError, RuntimeError, IndexError) as exc:
+        raise PolicyError(f"the policy in {path.name} can't be read: {exc}") from None
+    content["format"] = FORMAT

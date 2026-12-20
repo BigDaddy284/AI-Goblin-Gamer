@@ -17,20 +17,20 @@ COPIES, STEPS = 4, 32
 def play(policy: Policy, rng: np.random.Generator, reward_for: int, scale: float = 1.0) -> Rollout:
     """A made-up game: every picture is noise, and one move is the right one every time."""
     shape = (STEPS, COPIES)
-    seen = rng.integers(0, 256, (*shape, 4, 84, 84), dtype=np.uint8)
+    seen = rng.integers(0, 256, (*shape, 12, 84, 84), dtype=np.uint8)
     moves = np.zeros(shape, np.int64)
     log_probs = np.zeros(shape, np.float32)
     values = np.zeros(shape, np.float32)
     for t in range(STEPS):
         moves[t], log_probs[t], values[t] = policy.act(seen[t])
     rewards = (moves == reward_for).astype(np.float32) * scale
-    last = rng.integers(0, 256, (COPIES, 4, 84, 84), dtype=np.uint8)
+    last = rng.integers(0, 256, (COPIES, 12, 84, 84), dtype=np.uint8)
     return Rollout(seen, moves, log_probs, values, rewards, np.zeros(shape, bool), last)
 
 
 def share(policy: Policy, move: int) -> float:
     rng = np.random.default_rng(99)
-    drawn = policy.act(rng.integers(0, 256, (256, 4, 84, 84), dtype=np.uint8))[0]
+    drawn = policy.act(rng.integers(0, 256, (256, 12, 84, 84), dtype=np.uint8))[0]
     return float((drawn == move).mean())
 
 
@@ -66,7 +66,7 @@ def test_enormous_rewards_do_not_break_the_weights() -> None:
     for _ in range(2):
         stats = learner.update(play(policy, rng, reward_for=0, scale=1e9))
     assert np.isfinite(stats.loss)
-    assert np.isfinite(policy.act(rng.integers(0, 256, (4, 4, 84, 84), dtype=np.uint8))[2]).all()
+    assert np.isfinite(policy.act(rng.integers(0, 256, (4, 12, 84, 84), dtype=np.uint8))[2]).all()
 
 
 def test_a_saved_learner_carries_on_exactly_as_it_would_have(tmp_path: Path) -> None:
@@ -83,7 +83,7 @@ def test_a_saved_learner_carries_on_exactly_as_it_would_have(tmp_path: Path) -> 
             policy = learner.policy
             assert learner.updates == 1
         learner.update(batch)
-        return policy.act(np.full((2, 4, 84, 84), 7, np.uint8), greedy=True)[2]
+        return policy.act(np.full((2, 12, 84, 84), 7, np.uint8), greedy=True)[2]
 
     assert np.array_equal(trained(False), trained(True))
 
@@ -93,7 +93,7 @@ def test_a_learners_file_also_loads_as_a_policy_to_play_with(tmp_path: Path) -> 
     learner = Learner(policy, seed=6)
     path = tmp_path / "learning.pt"
     learner.save(path)
-    seen = np.full((3, 4, 84, 84), 9, np.uint8)
+    seen = np.full((3, 12, 84, 84), 9, np.uint8)
     assert np.array_equal(
         Policy.load(path).act(seen, greedy=True)[0], policy.act(seen, greedy=True)[0]
     )
@@ -147,3 +147,28 @@ def test_copies_coming_and_going_between_updates_is_fine() -> None:
     )
     assert np.isfinite(learner.update(whole).loss)
     assert np.isfinite(learner.update(fewer).loss)
+
+
+def test_a_learner_that_learnt_in_grey_carries_on_in_colour(tmp_path: Path) -> None:
+    # T-784: a learner's file from before colour (format 1) loads, keeps its count of
+    # updates, and goes on learning from colour pictures.
+    import torch  # noqa: PLC0415
+
+    rng = np.random.default_rng(4)
+    learner = Learner(Policy(5))
+    learner.update(play(learner.policy, rng, 2))
+    learner.save(tmp_path / "l.pt")
+    content = torch.load(tmp_path / "l.pt", weights_only=True)
+    content["format"] = 1
+    content["net"]["seeing.0.weight"] = content["net"]["seeing.0.weight"][:, :4].clone()
+    first = content["learner"]["optimiser"]["state"][0]
+    for name in ("exp_avg", "exp_avg_sq"):
+        first[name] = first[name][:, :4].clone()
+    torch.save(content, tmp_path / "l.pt")
+    again = Learner.load(tmp_path / "l.pt")
+    assert again.updates == 1
+    assert again.policy.net.seeing[0].in_channels == 12
+    later = play(again.policy, rng, 2)
+    again.update(later)
+    assert again.updates == 2
+    assert np.isfinite(again.policy.act(later.last_observations)[2]).all()

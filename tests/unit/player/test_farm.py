@@ -598,7 +598,7 @@ def test_every_copy_waiting_on_a_broken_choice_hears_the_policys_own_error() -> 
 
     def ask(_: int) -> str:
         try:
-            chooser.choose(np.zeros((84, 84, 4), dtype=np.uint8))
+            chooser.choose(np.zeros((12, 84, 84), dtype=np.uint8))
         except Exception as error:
             return str(error)
         return "answered"

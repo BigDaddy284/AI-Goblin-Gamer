@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.policy import Policy, PolicyError, best_device, describe_engine
@@ -16,7 +18,7 @@ SRC = Path(__file__).parents[3] / "src" / "ai_goblin_gamer"
 
 
 def pictures(count: int, seed: int = 0) -> np.ndarray:
-    return np.random.default_rng(seed).integers(0, 256, (count, 4, 84, 84), dtype=np.uint8)
+    return np.random.default_rng(seed).integers(0, 256, (count, 12, 84, 84), dtype=np.uint8)
 
 
 def test_act_gives_a_move_its_log_chance_and_a_value_for_each_picture() -> None:
@@ -101,11 +103,12 @@ def test_a_number_of_moves_that_makes_no_sense_is_refused(moves: object) -> None
 @pytest.mark.parametrize(
     "bad",
     [
-        np.zeros((4, 84, 84), np.uint8),
+        np.zeros((12, 84, 84), np.uint8),
         np.zeros((2, 3, 84, 84), np.uint8),
-        np.zeros((2, 4, 84, 80), np.uint8),
-        np.zeros((2, 4, 84, 84), np.float32),
-        np.zeros((0, 4, 84, 84), np.uint8),
+        np.zeros((2, 4, 84, 84), np.uint8),  # four grey frames, as before T-784
+        np.zeros((2, 12, 84, 80), np.uint8),
+        np.zeros((2, 12, 84, 84), np.float32),
+        np.zeros((0, 12, 84, 84), np.uint8),
         [[1]],
     ],
 )
@@ -171,3 +174,41 @@ def test_a_graphics_card_that_fails_is_not_used(monkeypatch: pytest.MonkeyPatch)
         "(the graphics card was found but can't be used: CUDA error: no kernel image is "
         "available; learning will be slow)"
     )
+
+
+def grey_file(path: Path, moves: int = 9, seed: int = 5) -> torch.nn.Conv2d:
+    """A policy's file as the app kept them before T-784 (format 1: four grey frames in), and
+    the first layer it had."""
+    net = dict(Policy(moves).net.state_dict())
+    torch.manual_seed(seed)
+    first = torch.nn.Conv2d(4, 32, 8, 4)
+    net["seeing.0.weight"] = first.weight.detach().clone()
+    net["seeing.0.bias"] = first.state_dict()["bias"].clone()
+    torch.save({"format": 1, "moves": moves, "net": net}, path)
+    return first
+
+
+def test_a_policy_that_learnt_in_grey_sees_colour_as_it_saw_grey(tmp_path: Path) -> None:
+    # T-784: what the lab learnt in grey is kept. Loaded, it judges a colour picture as it
+    # judged the same picture in grey (grey = 0.299 red + 0.587 green + 0.114 blue).
+    first = grey_file(tmp_path / "grey.pt")
+    policy = Policy.load(tmp_path / "grey.pt")
+    colour = pictures(6, seed=2)
+    grey = (
+        colour.reshape(6, 4, 3, 84, 84).astype(np.float64)
+        * np.array([0.299, 0.587, 0.114]).reshape(1, 1, 3, 1, 1)
+    ).sum(axis=2)
+    old = copy.deepcopy(policy.net)
+    old.seeing[0] = first
+    with torch.no_grad():
+        scores, values = old(torch.from_numpy(grey).float())
+    new_values = policy.values(colour)
+    assert np.allclose(new_values, values.numpy(), atol=1e-3)
+    _, log_probs, _ = policy.act(colour, greedy=True)
+    assert np.allclose(log_probs, torch.log_softmax(scores, -1).max(-1).values.numpy(), atol=1e-3)
+
+
+def test_a_policy_kept_now_is_kept_in_colour(tmp_path: Path) -> None:
+    Policy(5).save(tmp_path / "p.pt")
+    assert torch.load(tmp_path / "p.pt", weights_only=True)["format"] == 2
+    assert Policy.load(tmp_path / "p.pt").net.seeing[0].in_channels == 12

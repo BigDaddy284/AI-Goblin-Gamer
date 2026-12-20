@@ -1,8 +1,8 @@
 """T-729 Part G, moved on by T-731 (AC 7), by T-734 (Part G), by T-736 (AC 8), by T-739
 (AC 5), by T-741 (AC 7), by T-743 (AC 8), by T-746 (AC 7), by T-748d6 (AC 9), by T-748d7
 (AC 9), by T-751c (AC 8), by T-751d (AC 12), by T-751e (AC 6), by T-752b (AC 13), by
-T-753e (AC 7), by T-755b, by T-756b (AC 10), by T-756c (AC 7), by T-768, by T-770 and by
-T-783: the version is 0.2.0rc6,
+T-753e (AC 7), by T-755b, by T-756b (AC 10), by T-756c (AC 7), by T-768, by T-770, by
+T-783 and by T-784: the version is 0.2.0rc7,
 and the Windows build's zip is named for it (G1)."""
 
 from __future__ import annotations
@@ -16,12 +16,12 @@ from assemble import release_name
 from ai_goblin_gamer import __version__
 
 
-def test_g1_the_version_is_0_2_0rc6() -> None:
-    # was: "0.2.0rc5" (T-781); rc6 asks for every copy's move in one go (T-783)
-    assert __version__ == "0.2.0rc6"
+def test_g1_the_version_is_0_2_0rc7() -> None:
+    # was: "0.2.0rc6" (T-783); rc7 lets the lab see in colour (T-784)
+    assert __version__ == "0.2.0rc7"
     # was: "AI-Goblin-Gamer-0.2.0rc2"; the user asked for the short name "AIGG" (19 December
     # 2026): the long one ran into the limit on path lengths when unzipped.
-    assert release_name(__version__) == "AIGG-0.2.0rc6"
+    assert release_name(__version__) == "AIGG-0.2.0rc7"
     said = subprocess.run(
         [sys.executable, "-m", "ai_goblin_gamer", "--version"],
         capture_output=True,
@@ -29,8 +29,8 @@ def test_g1_the_version_is_0_2_0rc6() -> None:
         check=True,
         timeout=60,
     )
-    assert said.stdout.strip() == "ai-goblin-gamer 0.2.0rc6"
+    assert said.stdout.strip() == "ai-goblin-gamer 0.2.0rc7"
 
 
 def test_g1_the_installed_metadata_says_so_too() -> None:
-    assert version("ai-goblin-gamer") == "0.2.0rc6"
+    assert version("ai-goblin-gamer") == "0.2.0rc7"

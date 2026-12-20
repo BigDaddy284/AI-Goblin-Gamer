@@ -18,7 +18,7 @@ import torch
 from torch import nn
 
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
-from ai_goblin_gamer.player.policy import SIDE, STACK, Policy, PolicyError, read_file
+from ai_goblin_gamer.player.policy import LAYERS, SIDE, Policy, PolicyError, read_file
 
 __all__ = ["LearnStats", "Learner", "Rollout", "advantages"]
 
@@ -84,8 +84,8 @@ def _check(rollout: object) -> Rollout:
         len(shape) == 2
         and shape[0] >= 1
         and shape[1] >= 1
-        and rollout.observations.shape == (*shape, STACK, SIDE, SIDE)
-        and rollout.last_observations.shape == (shape[1], STACK, SIDE, SIDE)
+        and rollout.observations.shape == (*shape, LAYERS, SIDE, SIDE)
+        and rollout.last_observations.shape == (shape[1], LAYERS, SIDE, SIDE)
         and all(
             getattr(rollout, name).shape == shape
             for name in ("log_probs", "values", "rewards", "ends")
@@ -162,7 +162,7 @@ class Learner:
         better, returns = advantages(
             rewards, rollout.values, last, rollout.ends, gamma=self.gamma, lam=self.lam
         )
-        seen = torch.from_numpy(rollout.observations.reshape(-1, STACK, SIDE, SIDE))
+        seen = torch.from_numpy(rollout.observations.reshape(-1, LAYERS, SIDE, SIDE))
         moves = torch.from_numpy(rollout.moves.reshape(-1))
         before = torch.from_numpy(rollout.log_probs.reshape(-1))
         better_flat = torch.from_numpy(better.reshape(-1))

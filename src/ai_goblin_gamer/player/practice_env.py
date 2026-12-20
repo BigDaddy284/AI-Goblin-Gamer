@@ -1,4 +1,4 @@
-"""One copy of the game being practised on (T-763): a move in; a small grey picture, a reward
+"""One copy of the game being practised on (T-763): a move in; a small colour picture, a reward
 and whether the attempt is over out.
 
 The reward comes from the game's value map (``understanding.value_maps``) by rules that are
@@ -50,7 +50,7 @@ SPOT_EVERY = 40
 SPOT_KEEP = 3
 SPOTS_MOST = 24
 START_SHARE = 0.5
-SIDE = 84  # the picture the learner sees is SIDE x SIDE, grey
+SIDE = 84  # the picture the learner sees is SIDE x SIDE, in colour (T-784)
 STACK = 4  # and it sees the last STACK of them, so that movement shows
 FURTHEST_STEP = 64  # ground gained in one step beyond this is the game's doing: a new screen
 LEVEL_REWARD = 5.0
@@ -58,7 +58,6 @@ LIFE_REWARD = -3.0
 MAIN_MEMORY = "RAM"
 _DIRECTIONS = ("Up", "Down", "Left", "Right")
 _NOT_PLAY = frozenset({"Start", "Select", "Reset", "Power"})
-_RED, _GREEN, _BLUE = 0.299, 0.587, 0.114
 
 
 @dataclass(frozen=True)
@@ -99,18 +98,20 @@ def _edges(size: int) -> npt.NDArray[np.intp]:
 
 
 def shrink(screen: ScreenImage) -> Picture:
-    """The screen as a SIDE x SIDE grey picture: each small square is the mean of the part of
-    the screen it covers (a screen smaller than that is stretched)."""
+    """The screen as a SIDE x SIDE colour picture, (3, SIDE, SIDE): red, green and blue, each
+    small square the mean of the part of the screen it covers (a screen smaller than that is
+    stretched). Grey before T-784, which made some colours one shade: the user's video showed
+    the lab jumping for ground it could not see."""
     rgb = np.frombuffer(screen.pixels, dtype=np.uint8).reshape(screen.height, screen.width, 3)
-    grey = rgb[:, :, 0] * _RED + rgb[:, :, 1] * _GREEN + rgb[:, :, 2] * _BLUE
-    for axis, size in ((0, screen.height), (1, screen.width)):
+    colour = rgb.transpose(2, 0, 1).astype(np.float64)
+    for axis, size in ((1, screen.height), (2, screen.width)):
         edges = _edges(size)
         if size < SIDE:
-            grey = np.take(grey, edges[:-1], axis=axis)
+            colour = np.take(colour, edges[:-1], axis=axis)
             continue
-        counts = np.diff(edges).reshape((-1, 1) if axis == 0 else (1, -1))
-        grey = np.add.reduceat(grey, edges[:-1], axis=axis) / counts
-    small: Picture = np.rint(grey).astype(np.uint8)
+        counts = np.diff(edges).reshape((-1, 1) if axis == 1 else (1, -1))
+        colour = np.add.reduceat(colour, edges[:-1], axis=axis) / counts
+    small: Picture = np.rint(colour).astype(np.uint8)
     return small
 
 
@@ -229,7 +230,7 @@ class PracticeEnv:
 
     def reset(self) -> Picture:
         """Begin an attempt, at the starting point or at a trouble spot; its first picture,
-        (STACK, SIDE, SIDE)."""
+        (STACK * 3, SIDE, SIDE): each frame's red, green and blue in turn."""
         self._from_start = not self._spots or self._rng.random() < START_SHARE
         if not self._from_start:
             self._adapter.load_state(self._spots[int(self._rng.integers(len(self._spots)))])
@@ -252,7 +253,7 @@ class PracticeEnv:
         self._progress = self._score = 0.0
         self.screen = screen
         self._frames = [shrink(screen)] * STACK
-        return np.stack(self._frames)
+        return np.concatenate(self._frames)
 
     def step(self, move: int) -> tuple[Picture, float, bool, Attempt | None]:
         """Hold ``move`` (an index into ``moves``) for the hold: the picture after it, the
@@ -280,7 +281,7 @@ class PracticeEnv:
         if self._spotting and self._steps % SPOT_EVERY == 0:
             self._keep_moment()
         self._frames = [*self._frames[1:], shrink(screen)]
-        return np.stack(self._frames), reward, False, None
+        return np.concatenate(self._frames), reward, False, None
 
     def _read(self) -> dict[str, int]:
         return self._map.read(self._adapter.read_memory(self._region.name, 0, self._region.size))

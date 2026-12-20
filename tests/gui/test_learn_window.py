@@ -130,8 +130,8 @@ def test_the_window_carries_the_mock_ups_words(window: LearnWindow, session: Ses
         "1 · START POINT",
         "Take over from here",
         # was: "Saved. The lab starts every try from this moment." (untrue since T-775; the
-        # user, 20 December 2026)
-        "Saved. Play and the counted tries start here; practice also starts near hard spots.",
+        # user, 20 December 2026); a longer note wrapped and made the controls scroll on Windows
+        "Saved. Play and counted tries start here.",
         "2 · LEARN",
         "Learning…",
         "Pause",

@@ -326,11 +326,7 @@ class LearnWindow(QMainWindow):
     def _steps(self) -> tuple[QFrame, QFrame, QFrame]:
         self._take_over = _button("Take over from here", "take_over")
         self._take_over.clicked.connect(self._session.take_over)
-        self._saved = _label(
-            "Saved. Play and the counted tries start here; practice also starts near hard spots.",
-            "start_saved",
-            "note",
-        )
+        self._saved = _label("Saved. Play and counted tries start here.", "start_saved", "note")
         step1 = _panel(_label("1 · START POINT", role="heading"), self._take_over, self._saved)
 
         self._learn = _button("Learn", "learn")

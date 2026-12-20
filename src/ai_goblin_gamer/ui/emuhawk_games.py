@@ -10,9 +10,11 @@ everything is closed.
 from __future__ import annotations
 
 import contextlib
+import json
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,60 @@ def hidden_window() -> Any:
     return _HIDDEN
 
 
+COPIES_CONFIG = "copies_config.ini"
+_DEAF = {"AcceptBackgroundInput": False, "AcceptBackgroundInputControllerOnly": False}
+
+
+def copies_config(exe: Path, folder: Path) -> Path | None:
+    """A config file for the practice copies, in the app's own folder: the user's EmuHawk
+    settings (the same cores, so the starting point loads), except that a copy never takes
+    keys or a controller while another window is in front. The user's own file is only read.
+    None if their file can't be understood: the copies then share it as before."""
+    theirs = exe.parent / "config.ini"
+    settings: dict[str, Any] = {}
+    if theirs.is_file():
+        try:
+            read = json.loads(theirs.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(read, dict):
+            return None
+        settings = read
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / COPIES_CONFIG
+        path.write_text(json.dumps({**settings, **_DEAF}), encoding="utf-8")
+    except OSError:
+        return None
+    return path
+
+
+def hide_windows(pid: int) -> int:
+    """Hide every window of the program ``pid`` (Windows only); how many were hidden. A
+    copy's own window starts hidden, but the windows it opens afterwards (its Lua Console)
+    do not."""
+    if not ON_WINDOWS:
+        return 0
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    user32 = getattr(ctypes, "windll").user32  # noqa: B009 - not there off Windows
+    callback = getattr(ctypes, "WINFUNCTYPE")(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)  # noqa: B009
+    hidden = 0
+
+    def each(window: Any, _unused: Any) -> bool:
+        nonlocal hidden
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(window):
+            user32.ShowWindow(window, 0)  # SW_HIDE
+            hidden += 1
+        return True
+
+    user32.EnumWindows(callback(each), 0)
+    return hidden
+
+
 class EmuHawkGames:
     def __init__(
         self,
@@ -48,7 +104,9 @@ class EmuHawkGames:
         starter: Starter = subprocess.Popen,
         accept_timeout: float = 90.0,
         reply_timeout: float = 30.0,
+        hide: Callable[[int], object] = hide_windows,
     ) -> None:
+        self._hide = hide
         self._launcher = launcher
         self._starter = starter
         self._accept_timeout, self._reply_timeout = accept_timeout, reply_timeout
@@ -79,6 +137,9 @@ class EmuHawkGames:
         try:
             port = adapter.start_listening()
             line = command(exe, port, write_script(self._launcher.folder), path)
+            config = copies_config(exe, self._launcher.folder) if hidden else None
+            if config is not None:
+                line.insert(len(line) - 1, f"--config={config}")  # the game stays last
             program = self._starter(line, **options)
         except OSError as exc:
             adapter.close()
@@ -90,6 +151,9 @@ class EmuHawkGames:
         except GoblinError:
             self._end(place)
             raise
+        if hidden:
+            with contextlib.suppress(Exception):  # hiding is a nicety: never a reason to stop
+                self._hide(program.pid)
         return adapter
 
     def _end(self, place: int) -> None:

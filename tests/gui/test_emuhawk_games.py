@@ -3,6 +3,8 @@ EmuHawk here is the tests' stand-in bridge, "started" by a stand-in for the prog
 
 from __future__ import annotations
 
+import itertools
+import json
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,6 +17,8 @@ from ai_goblin_gamer.core import AdapterError
 from ai_goblin_gamer.ui.emuhawk import Launcher
 from ai_goblin_gamer.ui.emuhawk_games import EmuHawkGames, hidden_window
 
+_PIDS = itertools.count(4000)
+
 
 class Program:
     """A started EmuHawk: remembers how it was started and whether it was ended."""
@@ -22,6 +26,7 @@ class Program:
     def __init__(self, line: list[str], options: dict[str, Any], *, dial: bool) -> None:
         self.line, self.options = line, options
         self.ended = False
+        self.pid = next(_PIDS)
         port = int(next(part for part in line if part.startswith("--socket_port=")).split("=")[1])
         self.bridge = FakeBridge(port).start() if dial else None
 
@@ -202,3 +207,74 @@ def test_elsewhere_no_priority_is_asked_for(
     monkeypatch.setattr(module, "ON_WINDOWS", False)
     games.make_copy(tmp_path / "game.nes", 0)
     assert "creationflags" not in starter.started[0].options
+
+
+# --- copies that stay out of sight and out of reach (T-773, the user's first evening) -------
+
+
+def test_a_copy_gets_a_config_of_its_own_that_ignores_the_keyboard(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path, exe: Path
+) -> None:
+    """The user's EmuHawk had "Accept background input" on: their typing reached every copy."""
+    theirs = {"AcceptBackgroundInput": True, "PreferredCores": {"NES": "quickerNES"}, "X": 1}
+    (exe.parent / "config.ini").write_text(json.dumps(theirs), encoding="utf-8")
+    game = tmp_path / "game.nes"
+    games.make_copy(game, 0)
+    games.open_game(game)
+    copy, shown = starter.started
+    option = next(part for part in copy.line if part.startswith("--config="))
+    assert copy.line[-1] == str(game)  # the game stays last
+    made = json.loads(Path(option.split("=", 1)[1]).read_text(encoding="utf-8"))
+    assert made == {
+        "AcceptBackgroundInput": False,
+        "AcceptBackgroundInputControllerOnly": False,
+        "PreferredCores": {"NES": "quickerNES"},  # everything else is as the user has it
+        "X": 1,
+    }
+    assert Path(option.split("=", 1)[1]).parent == tmp_path  # in the app's folder, not theirs
+    assert json.loads((exe.parent / "config.ini").read_text(encoding="utf-8")) == theirs
+    assert not any(part.startswith("--config=") for part in shown.line)  # the watched one is theirs
+
+
+def test_with_no_config_yet_a_copy_still_ignores_the_keyboard(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path
+) -> None:
+    games.make_copy(tmp_path / "game.nes", 0)
+    option = next(part for part in starter.started[0].line if part.startswith("--config="))
+    made = json.loads(Path(option.split("=", 1)[1]).read_text(encoding="utf-8"))
+    assert made == {"AcceptBackgroundInput": False, "AcceptBackgroundInputControllerOnly": False}
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]", ""])
+def test_a_config_that_cannot_be_read_is_left_alone(
+    games: EmuHawkGames, starter: Starter, tmp_path: Path, exe: Path, content: str
+) -> None:
+    (exe.parent / "config.ini").write_text(content, encoding="utf-8")
+    games.make_copy(tmp_path / "game.nes", 0)
+    assert not any(part.startswith("--config=") for part in starter.started[0].line)
+
+
+def test_every_window_of_a_copy_is_hidden_once_it_has_dialled_in(
+    tmp_path: Path, exe: Path, starter: Starter
+) -> None:
+    """A copy's own window starts hidden, but its Lua Console did not: the user saw one for
+    every copy."""
+    hidden: list[int] = []
+    launcher = Launcher(tmp_path, lambda: exe, starter)
+    games = EmuHawkGames(
+        launcher, starter=starter, accept_timeout=1.0, reply_timeout=2.0, hide=hidden.append
+    )
+    try:
+        games.make_copy(tmp_path / "game.nes", 0)
+        games.open_game(tmp_path / "game.nes")
+        games.make_copy(tmp_path / "game.nes", 1)
+        assert hidden == [starter.started[0].pid, starter.started[2].pid]  # never the watched one
+    finally:
+        games.close_all()
+
+
+def test_hiding_windows_does_nothing_off_windows() -> None:
+    from ai_goblin_gamer.ui import emuhawk_games as module  # noqa: PLC0415
+
+    if sys.platform != "win32":
+        assert module.hide_windows(1) == 0

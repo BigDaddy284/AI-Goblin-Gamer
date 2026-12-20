@@ -471,3 +471,46 @@ def test_in_a_tall_window_only_the_chart_takes_the_spare_room(
         if panel is not chart:
             assert panel.height() <= panel.sizeHint().height() + 2, panel.height()
     assert chart.height() > 300
+
+
+def _middle_colour(widget: QAbstractButton) -> tuple[int, int, int]:
+    """The colour of a button's background, just inside its top left corner."""
+    picture = widget.grab().toImage()
+    colour = picture.pixelColor(4, picture.height() // 2)
+    return colour.red(), colour.green(), colour.blue()
+
+
+def _colours(widget: QAbstractButton) -> tuple[str, str]:
+    """A button's edge colour and its background colour, as drawn."""
+    picture = widget.grab().toImage()
+    middle = picture.height() // 2
+    return picture.pixelColor(0, middle).name(), picture.pixelColor(4, middle).name()
+
+
+def test_learn_goes_green_once_pressed_like_the_way_of_working_buttons(
+    window: LearnWindow, session: Session
+) -> None:
+    """The user (19 December 2026): "the learn button is almost impossible to see" and "make
+    the learn button the same as the I'm at my PC button so once i click it it goes green"."""
+    window.resize(900, 560)
+    ready = READY
+    show(window, session, ready)
+    learn = button(window, "learn")
+    chosen = next(
+        b for b in (button(window, "mode_pc"), button(window, "mode_away")) if b.isChecked()
+    )
+    other = next(
+        b for b in (button(window, "mode_pc"), button(window, "mode_away")) if not b.isChecked()
+    )
+    assert learn.isEnabled()
+    assert not learn.isChecked()
+    assert _colours(learn) == _colours(other)  # an ordinary button, filled in, not blank
+    assert _colours(learn)[1] != "#1b2027"  # was: the panel's colour showed through every button
+
+    show(window, session, LEARNING)
+    assert learn.isChecked()
+    assert _colours(learn) == _colours(chosen)  # green edge, like the chosen way of working
+    assert _colours(learn)[0] == "#8fe3a2"
+
+    show(window, session, ready)
+    assert not learn.isChecked()

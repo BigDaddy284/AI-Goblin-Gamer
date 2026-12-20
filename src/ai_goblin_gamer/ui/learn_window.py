@@ -51,6 +51,7 @@ SIDE_WIDTH, SIDE_NARROWEST = 360, 220
 LAYOUT_FILE = "learn_window.json"
 BACK, PANEL, EDGE, LINE = "#12151A", "#1B2027", "#262B33", "#3A414C"
 TEXT, MUTED, GREEN, AMBER = "#E8ECF1", "#AEB6C2", "#8FE3A2", "#F2B45A"
+GREEN_DIM = "#1F4A2C"  # the main button while it cannot be pressed: still green
 MODE_NOTES = {
     "pc": "Gentle mode: video stays smooth, learning is slower.",
     "away": "Full speed: uses most of the PC, learning is fastest.",
@@ -63,6 +64,7 @@ QSplitter::handle {{ background: transparent; width: 8px; }}
 QWidget {{ background: {BACK}; color: {TEXT}; font-size: 12px; }}
 QFrame#panel {{ background: {PANEL}; border: 1px solid {EDGE}; border-radius: 8px; }}
 QFrame#panel QLabel, QFrame#panel QWidget {{ background: {PANEL}; }}
+/* each button rule below is repeated for inside a panel, or the line above blanks the button */
 QLabel#title {{ font-size: 15px; font-weight: 600; }}
 QLabel[role="heading"] {{ color: {MUTED}; font-size: 10px; font-weight: 600; }}
 QLabel[role="note"], QLabel#game, QLabel#disk, QLabel#caption {{ color: {MUTED}; }}
@@ -70,15 +72,30 @@ QLabel[role="source"] {{ color: {GREEN}; font-size: 11px; }}
 QLabel#time, QLabel#headline {{ font-size: 16px; font-weight: 600; }}
 QLabel#status {{ color: {TEXT}; }}
 QLabel#picture {{ background: #000000; border: 1px solid {EDGE}; border-radius: 10px; }}
-QPushButton {{
+QPushButton, QFrame#panel QPushButton {{
   background: {EDGE}; border: 1px solid {LINE}; border-radius: 6px; padding: 4px 10px;
   min-height: 16px;
 }}
-QPushButton:hover {{ border-color: {MUTED}; }}
-QPushButton:disabled {{ color: #6B7380; border-color: {EDGE}; }}
-QPushButton[role="main"] {{ background: {GREEN}; color: {BACK}; font-weight: 600; border: none; }}
-QPushButton[role="main"]:disabled {{ background: {LINE}; color: {MUTED}; }}
-QPushButton:checked {{ background: {LINE}; border-color: {GREEN}; color: {GREEN}; }}
+QPushButton:hover, QFrame#panel QPushButton:hover {{ border-color: {MUTED}; }}
+QPushButton:disabled, QFrame#panel QPushButton:disabled {{ color: #6B7380; border-color: {EDGE}; }}
+QPushButton[role="main"], QFrame#panel QPushButton[role="main"] {{
+  background: {GREEN}; color: {BACK}; font-weight: 700; font-size: 14px;
+  border: 1px solid {GREEN}; min-height: 24px;
+}}
+QPushButton[role="main"]:hover,
+QFrame#panel QPushButton[role="main"]:hover {{
+  background: #A6EDB6; border-color: #A6EDB6;
+}}
+QPushButton[role="main"]:disabled,
+QFrame#panel QPushButton[role="main"]:disabled {{
+  background: {GREEN_DIM}; color: {GREEN}; border-color: {GREEN};
+}}
+QPushButton:checked,
+QFrame#panel QPushButton:checked,
+QPushButton:checked:disabled,
+QFrame#panel QPushButton:checked:disabled {{
+  background: {LINE}; border-color: {GREEN}; color: {GREEN};
+}}
 """
 
 
@@ -314,7 +331,8 @@ class LearnWindow(QMainWindow):
         )
         step1 = _panel(_label("1 · START POINT", role="heading"), self._take_over, self._saved)
 
-        self._learn = _button("Learn", "learn", "main")
+        self._learn = _button("Learn", "learn")
+        self._learn.setCheckable(True)  # green while it learns, like the way of working
         self._learn.clicked.connect(self._on_learn)
         self._pause = _button("Pause", "pause")
         self._pause.clicked.connect(self._session.pause)
@@ -443,6 +461,7 @@ class LearnWindow(QMainWindow):
         active = view.learning and not view.paused
         self._learn.setText("Learning…" if active else "Learn")
         self._learn.setEnabled(view.can_learn and not active)
+        self._learn.setChecked(active)
         self._pause.setEnabled(active)
         for mode, made in self._modes.items():
             made.setChecked(mode == view.mode)

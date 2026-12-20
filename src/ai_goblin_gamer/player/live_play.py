@@ -89,7 +89,12 @@ class LivePlayer:
         if not store.checkpoint_path.is_file():
             raise NothingLearntError("the lab has learnt nothing about this game yet: press Learn")
         env = PracticeEnv(
-            self._adapter, self._map, store.start_path, hold=self._hold, seed=self._seed
+            self._adapter,
+            self._map,
+            store.start_path,
+            hold=self._hold,
+            seed=self._seed,
+            spots=False,  # every Play try starts at the starting point, so its run plays back
         )
         policy = self._policy(len(env.moves), 0)
         pace = _Pace(self._step_seconds, self._sleep, self._clock)

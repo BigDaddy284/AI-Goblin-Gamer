@@ -185,3 +185,36 @@ def test_two_plays_of_the_same_learning_are_not_the_same_presses(tmp_path: Path)
         player(watched(), store).play(lambda s=store: len(s.runs()) >= 3)  # type: ignore[misc]
         kept.append([run.moves for _, run in store.runs()])
     assert kept[0] != kept[1]
+
+
+def test_every_play_try_starts_at_the_starting_point_so_its_run_plays_back(
+    store: LearningStore,
+) -> None:
+    """T-775 gave practice trouble spots; Play must not use them: a kept run is played back
+    from the starting point, so a try begun anywhere else would play back wrong."""
+    game = watched()
+    starts = []
+    real = game._do_load_state_file
+
+    def loaded(path: Path) -> None:
+        real(path)
+        starts.append(path)
+
+    game._do_load_state_file = loaded  # type: ignore[method-assign]
+    right = next(i for i, m in enumerate(MOVES) if {b.name for b in m} == {"P1 Right"})
+    down = next(i for i, m in enumerate(MOVES) if {b.name for b in m} == {"P1 Down"})
+
+    class Walker:
+        """Walks right long enough for practice to keep moments, then loses a life."""
+
+        steps = 0
+
+        def act(self, _seen: object) -> tuple[list[int], None, None]:
+            Walker.steps += 1
+            return ([down if Walker.steps % 150 == 0 else right], None, None)
+
+    the_player = player(game, store)
+    the_player._policy = lambda *_args: Walker()  # type: ignore[assignment,method-assign,return-value]
+    the_player.play(lambda: len(store.runs()) >= 8)
+    assert len(starts) >= 8
+    assert set(game.states) == set()  # no moment was kept for a trouble spot

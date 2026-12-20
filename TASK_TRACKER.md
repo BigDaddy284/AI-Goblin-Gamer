@@ -4319,3 +4319,8 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 ## T-779: the start point's note says what is true now (user request, 20 December 2026)
 
 - The user: "the Start Point still say it will start from here every time, as this shouldn't be tru anymore ... note it for the next build". Now: "Saved. Play and the counted tries start here; practice also starts near hard spots." Test first (1 failed, then the window and app tests pass); picture at 900 by 560 looked at. Goes out in the next build.
+
+## T-780: Play never starts at a trouble spot (found while answering the user, 20 December 2026)
+
+- T-775 turned trouble spots on for every `PracticeEnv`, Play's included: once a Play try had died after keeping a moment, half the following tries began at that spot, and their kept runs (played back from the starting point) would have played back wrong. Play now passes `spots=False`. Test first (failed: 7 of 8 tries began at the starting point; then all 14 live-play tests pass). This was in 0.2.0rc3 and rc4; fixed in the next build.
+- The user asked whether loading a game a second time carries on: it does (the learning, the curve and the starting point are kept per game); trouble spots are kept in memory only and rebuild.

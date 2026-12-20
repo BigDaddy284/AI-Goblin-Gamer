@@ -407,6 +407,9 @@ def test_a_save_that_fails_is_said_and_learning_carries_on(
     wait_for(lambda: failures[0] == 1)
     assert "could not be saved" in farm.status().message or failures[0] == 2
     wait_for(lambda: store.checkpoint_path.is_file() and len(store.curve()) >= 1)
+    # was: the message was read straight away. The file is on disk a moment before the farm
+    # drops its note, and a busy Windows runner read it in between (CI, 20 December 2026).
+    wait_for(lambda: "could not be saved" not in farm.status().message)
     status = farm.status()
     assert status.state == "learning"
     assert "could not be saved" not in status.message

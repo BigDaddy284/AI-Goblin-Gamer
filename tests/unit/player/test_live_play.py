@@ -214,7 +214,7 @@ def test_every_play_try_starts_at_the_starting_point_so_its_run_plays_back(
             return ([down if Walker.steps % 150 == 0 else right], None, None)
 
     the_player = player(game, store)
-    the_player._policy = lambda *_args: Walker()  # type: ignore[assignment,method-assign,return-value]
+    the_player._policy = lambda *_args: Walker()  # type: ignore[assignment,method-assign]
     the_player.play(lambda: len(store.runs()) >= 8)
     assert len(starts) >= 8
     assert set(game.states) == set()  # no moment was kept for a trouble spot

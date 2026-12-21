@@ -4357,3 +4357,10 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - 0.2.0rc6 (T-783) was not handed over; 0.2.0rc7 carries both.
 - Checks: whole suite 5,723 passed, 5 skipped; 5 version tests failed only because the package was reinstalled as rc7 part way through the run, and pass when run again. Stand (EmuHawk, 3 copies, NES 33d23c2f): a grey learner's file (format 1, 17 updates) loaded, went on to 29 updates and was kept as format 2 with 12 layers in; no errors; 114 to 116 frames a second (learning 13% on this machine's processor, was 10%).
 
+## T-785 (open): why the third level's jump is not learnt (user report, 21 December 2026)
+
+- The user, after about 2 hours of 0.2.0rc7 (colour): still stuck at the same jump, "Clears level 3 in 0 of 10". Their app.log: no errors, 890 to 962 frames a second with 12 copies (choosing moves 7 to 12%, the games 83 to 90%, learning 2 to 4%), with about twenty 30-second waits on one copy's PRACTICE request (each holds the whole rollout back).
+- GitHub tidied as the user asked: 138 workflow runs deleted; the runs of rc7, rc6 and rc5 and their downloads are kept. CLAUDE.md section 10 now says to delete old runs too.
+- Reading on the stand (NES 33d23c2f, walking right only from the stand's own start): ground is last gained at step 47 (the death), and the lives value drops at step 99, when the next life begins: 52 steps (about 3.5 seconds) after the death. The death's cost reaches the move that caused it weakened by (0.99 x 0.95)^52, about 0.04, through the advantages; the end of the attempt is also marked 52 steps late.
+- Asked the user for their learning folder, to replay their brain at the jump on the stand.
+

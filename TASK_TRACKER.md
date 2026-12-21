@@ -4378,3 +4378,9 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - Check on the stand with the app's own code (the same 3 copies, the same moment before the third level's jump, the user's brain): past the jump in 6 of 173 tries in the first 10 minutes, 12 of 159 in the next, 14 of 188 in the third and 24 of 142 in the fourth (17%, the furthest 1,068), against 1 of 1,150 as before.
 - Version 0.2.0rc8.
 
+
+## T-787: practice shown as time played (user request, 21 December 2026)
+
+- The user: "Note for next build: rather then showing the Frames it has practiced could it should how much time/days it's practiced for it total?" The "So far" line now leads with the frames practised told as time played at 60 frames a second ("10 days 11 h"), then "of play, practised in 16 h 36 min" (the time spent learning). A day or more is told in days and hours. Picture: `screens/so_far_play_time.png`.
+- Tests first: the words for times and frames and the "So far" labels changed (with "was:" notes) and failed, then passed; 43 window tests pass.
+- For the next build (no build made for this alone).

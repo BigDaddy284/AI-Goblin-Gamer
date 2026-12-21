@@ -99,18 +99,24 @@ QFrame#panel QPushButton:checked:disabled {{
 """
 
 
+FRAMES_A_SECOND = 60  # how frames practised are told as time played
+
+
 def time_text(seconds: float) -> str:
+    """Minutes; hours and minutes; or, from a day, days and hours (T-787)."""
     minutes = int(seconds // 60)
-    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
+    if minutes < 60:
+        return f"{minutes} min"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} h {minutes % 60} min"
+    days = minutes // (24 * 60)
+    return f"{days} day{'' if days == 1 else 's'} {minutes % (24 * 60) // 60} h"
 
 
 def frames_text(frames: int) -> str:
-    if frames < 1000:
-        return f"{frames} frames practised"
-    if frames < 1_000_000:
-        return f"{round(frames / 1000)} thousand frames practised"
-    millions = f"{frames / 1_000_000:.1f}".removesuffix(".0")
-    return f"{millions} million frames practised"
+    """The frames practised, as the time they would take to play (T-787, the user's ask:
+    frames meant little to them)."""
+    return time_text(frames / FRAMES_A_SECOND)
 
 
 def _label(text: str, name: str = "", role: str = "") -> QLabel:
@@ -361,7 +367,7 @@ class LearnWindow(QMainWindow):
         self._frames = _label("", "frames", "note")
         self._lead = _label("", "headline_lead", "note")
         self._headline = _label("", "headline")
-        practised = QHBoxLayout()  # "2 h 10 min" and the frames beside it, on one line
+        practised = QHBoxLayout()  # "10 days 11 h" of play, and the learning time, on one line
         practised.addWidget(self._time)
         practised.addWidget(self._frames, 1)
         got = QHBoxLayout()
@@ -466,8 +472,8 @@ class LearnWindow(QMainWindow):
         self._mode_note.setText(MODE_NOTES[view.mode])
         self._play.setText("Stop" if view.playing else "Play what it has learnt")
         self._play.setEnabled(view.playing or view.can_play)
-        self._time.setText(time_text(view.seconds))
-        self._frames.setText(frames_text(view.frames))
+        self._time.setText(frames_text(view.frames))
+        self._frames.setText(f"of play, practised in {time_text(view.seconds)}")
         self._lead.setText(view.headline[0])
         self._headline.setText(view.headline[1])
         self._disk.setText(view.disk)

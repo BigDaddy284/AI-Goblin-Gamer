@@ -252,8 +252,10 @@ def test_so_far_shows_the_time_the_frames_and_how_well_it_does(
     window: LearnWindow, session: Session
 ) -> None:
     show(window, session, LEARNING)
-    assert label(window, "time").text() == "14 h 20 min"
-    assert label(window, "frames").text() == "31 million frames practised"
+    # was: "14 h 20 min" and "31 million frames practised". T-787: the time it has played
+    # comes first, then how long the learning took.
+    assert label(window, "time").text() == "5 days 23 h"
+    assert label(window, "frames").text() == "of play, practised in 14 h 20 min"
     assert label(window, "headline_lead").text() == "Clears level one in"
     assert label(window, "headline").text() == "7 of 10 tries"
     assert label(window, "status").text() == LEARNING.status
@@ -337,6 +339,10 @@ def test_the_window_refreshes_by_itself(
         (3599, "59 min"),
         (3600, "1 h 0 min"),
         (51600, "14 h 20 min"),
+        (86399, "23 h 59 min"),
+        (86400, "1 day 0 h"),  # T-787: a day or more in days and hours
+        (59782, "16 h 36 min"),
+        (2 * 86400 + 5 * 3600 + 59 * 60, "2 days 5 h"),
     ],
 )
 def test_time_in_words(seconds: float, text: str) -> None:
@@ -346,13 +352,16 @@ def test_time_in_words(seconds: float, text: str) -> None:
 @pytest.mark.parametrize(
     ("frames", "text"),
     [
-        (0, "0 frames practised"),
-        (999, "999 frames practised"),
-        (1000, "1 thousand frames practised"),
-        (65_536, "66 thousand frames practised"),
-        (1_500_000, "1.5 million frames practised"),
-        (31_000_000, "31 million frames practised"),
-        (31_040_000, "31 million frames practised"),
+        # was: "N frames", "N thousand frames", "N million frames practised". T-787, the user
+        # (21 December 2026): "rather then showing the Frames it has practiced could it show
+        # how much time/days it's practiced for in total?" Play time at 60 frames a second.
+        (0, "0 min"),
+        (3599, "0 min"),
+        (3600, "1 min"),
+        (216_000, "1 h 0 min"),
+        (5_184_000, "1 day 0 h"),
+        (31_040_000, "5 days 23 h"),
+        (54_234_112, "10 days 11 h"),
     ],
 )
 def test_frames_in_words(frames: int, text: str) -> None:

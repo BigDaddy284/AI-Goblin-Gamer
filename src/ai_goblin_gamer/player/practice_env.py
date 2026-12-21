@@ -31,6 +31,7 @@ __all__ = [
     "SPOTS_MOST",
     "SPOT_BEFORE",
     "SPOT_EVERY",
+    "SPOT_HEAT",
     "SPOT_KEEP",
     "SPOT_STRIKES",
     "STACK",
@@ -60,6 +61,12 @@ SPOT_KEEP = 8
 SPOT_BEFORE = 30
 SPOT_STRIKES = 3  # tries in a row from a spot that die soon with no more gained: dropped
 SPOTS_MOST = 24
+# About HOT_SHARE of the tries from a spot ask for their moves to be drawn adventurously, with
+# SPOT_HEAT (T-789): a learner that is sure of the moves that fail at its trouble never tries
+# others. On the stand, heat 2 got 1 try of 60 past the user's jump where 0 of 409 did without,
+# and heat 4 none.
+SPOT_HEAT = 2.0
+HOT_SHARE = 0.5
 START_SHARE = 0.5
 SIDE = 84  # the picture the learner sees is SIDE x SIDE, in colour (T-784)
 STACK = 4  # and it sees the last STACK of them, so that movement shows
@@ -207,6 +214,7 @@ class PracticeEnv:
         self._spot: StateHandle | None = None  # the spot this try began at
         self._from_start = True
         self._played = {True: 0, False: 0}  # moves played from the start, and from spots
+        self.heat = 1.0  # how adventurously this try's moves are to be drawn (1: as they are)
 
     @property
     def spots(self) -> int:
@@ -278,8 +286,11 @@ class PracticeEnv:
             from_start * (1 - START_SHARE) <= from_spots * START_SHARE
         )
         self._spot = None
+        self.heat = 1.0
         if not self._from_start:
             self._spot = self._spots[int(self._rng.integers(len(self._spots)))]
+            if self._rng.random() < HOT_SHARE:
+                self.heat = SPOT_HEAT
             self._adapter.load_state(self._spot)
         elif isinstance(self._start, Path):
             self._adapter.load_state_file(self._start)

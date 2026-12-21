@@ -117,18 +117,34 @@ class Policy:
         self._draws = torch.Generator().manual_seed(seed)
 
     def act(
-        self, pictures: npt.NDArray[np.uint8], *, greedy: bool = False
+        self,
+        pictures: npt.NDArray[np.uint8],
+        *,
+        greedy: bool = False,
+        heat: npt.NDArray[np.float32] | None = None,
     ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
         """For each picture: a move (drawn by its chance, or the likeliest if ``greedy``), the
-        log of that move's chance, and the value."""
+        log of that move's chance, and the value. ``heat``, one number above 0 for each
+        picture, draws more adventurously (T-789): the move comes from the chances with their
+        logs divided by it, and the log chance told is still the policy's own."""
         seen = torch.from_numpy(_pictures(pictures)).to(self.device)
+        if heat is not None and (
+            not isinstance(heat, np.ndarray)
+            or heat.shape != (len(pictures),)
+            or not (np.isfinite(heat) & (heat > 0)).all()
+        ):
+            raise InvalidValueError("heat must be one number above 0 for each picture")
         with torch.no_grad():
             scores, values = self.net(seen)
             log_chances = torch.log_softmax(scores, dim=-1).cpu()
         if greedy:
             moves = log_chances.argmax(dim=-1)
         else:
-            moves = torch.multinomial(log_chances.exp(), 1, generator=self._draws).squeeze(-1)
+            drawn = log_chances
+            if heat is not None and (heat != 1).any():
+                cooled = log_chances / torch.from_numpy(heat.astype(np.float32)).unsqueeze(-1)
+                drawn = torch.log_softmax(cooled, dim=-1)
+            moves = torch.multinomial(drawn.exp(), 1, generator=self._draws).squeeze(-1)
         chosen = log_chances.gather(1, moves.unsqueeze(-1)).squeeze(-1)
         return (
             moves.numpy().astype(np.int64),

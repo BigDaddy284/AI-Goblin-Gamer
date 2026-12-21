@@ -131,7 +131,7 @@ class _Chooser:
     def __init__(self, policy: Policy, copies: int) -> None:
         self._policy = policy
         self._ready = threading.Condition()
-        self._waiting: list[tuple[Picture, list[Any]]] = []
+        self._waiting: list[tuple[Picture, float, list[Any]]] = []
         self._busy = False
         self.at_work = copies  # copies still gathering this rollout
 
@@ -141,10 +141,12 @@ class _Chooser:
             self.at_work -= 1
             self._ready.notify_all()
 
-    def choose(self, picture: Picture) -> tuple[int, float, float]:
+    def choose(self, picture: Picture, heat: float = 1.0) -> tuple[int, float, float]:
+        """A move for this picture, its log chance and the value; ``heat`` above 1 draws it
+        more adventurously (T-789)."""
         answer: list[Any] = []
         with self._ready:
-            self._waiting.append((picture, answer))
+            self._waiting.append((picture, heat, answer))
             self._ready.notify_all()
             while not answer and self._busy:
                 self._ready.wait()
@@ -156,11 +158,16 @@ class _Chooser:
                 self._ready.wait(max(0.0, end - time.monotonic()))
             batch, self._waiting = self._waiting, []
         try:
-            moves, log_probs, values = self._policy.act(np.stack([seen for seen, _ in batch]))
-            for k, (_, slot) in enumerate(batch):
+            seen = np.stack([picture for picture, _, _ in batch])
+            heats = np.array([heat for _, heat, _ in batch], dtype=np.float32)
+            if (heats == 1).all():
+                moves, log_probs, values = self._policy.act(seen)
+            else:
+                moves, log_probs, values = self._policy.act(seen, heat=heats)
+            for k, (_, _, slot) in enumerate(batch):
                 slot.extend((int(moves[k]), float(log_probs[k]), float(values[k])))
         except BaseException as broke:  # every copy in the batch hears of it, not only this one
-            for _, slot in batch:
+            for _, _, slot in batch:
                 slot[:] = [broke]
             raise
         finally:
@@ -531,7 +538,7 @@ class Farm:
                 return -1.0
             out.seen[t, n] = copy.seen
             asked = time.monotonic()
-            move, log_prob, value = chooser.choose(copy.seen)
+            move, log_prob, value = chooser.choose(copy.seen, copy.env.heat)
             out.moves[t, n], out.log_probs[t, n], out.values[t, n] = move, log_prob, value
             choosing[n] += time.monotonic() - asked
             result = self._step(copy, move)

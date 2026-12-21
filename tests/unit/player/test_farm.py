@@ -629,3 +629,24 @@ def test_a_dropped_rollout_leaves_no_half_tries_in_the_memory(
     wait_for(lambda: Brittle.broke and farm.status().frames >= 4 * ROLLOUT * 2 * HOLD)
     farm.stop()
     assert dropped
+
+
+def test_a_copy_that_asks_with_heat_is_answered_with_heat_and_the_others_without() -> None:
+    # T-789: each copy says how adventurously its try chooses; the one call for all the
+    # waiting copies carries each one's heat. With nobody heated the policy is asked as before.
+    from ai_goblin_gamer.player.farm import _Chooser  # noqa: PLC0415
+
+    asked: list[Any] = []
+
+    class Quiet:
+        def act(self, pictures: Any, **options: Any) -> Any:
+            asked.append(options.get("heat"))
+            n = len(pictures)
+            return np.zeros(n, np.int64), np.zeros(n, np.float32), np.zeros(n, np.float32)
+
+    chooser = _Chooser(Quiet(), 1)  # type: ignore[arg-type]
+    picture = np.zeros((12, 84, 84), dtype=np.uint8)
+    chooser.choose(picture)
+    chooser.choose(picture, 2.0)
+    assert asked[0] is None
+    assert list(asked[1]) == [2.0]

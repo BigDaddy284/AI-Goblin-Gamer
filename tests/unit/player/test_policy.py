@@ -212,3 +212,42 @@ def test_a_policy_kept_now_is_kept_in_colour(tmp_path: Path) -> None:
     Policy(5).save(tmp_path / "p.pt")
     assert torch.load(tmp_path / "p.pt", weights_only=True)["format"] == 2
     assert Policy.load(tmp_path / "p.pt").net.seeing[0].in_channels == 12
+
+
+def sure_policy(moves: int = 6) -> Policy:
+    """A policy that is nearly certain of its first move, whatever it sees."""
+    policy = Policy(moves, seed=3)
+    with torch.no_grad():
+        policy.net.choosing.weight.zero_()
+        policy.net.choosing.bias.copy_(torch.tensor([6.0] + [0.0] * (moves - 1)))
+    return policy
+
+
+def test_a_heated_draw_tries_other_moves_and_says_the_chance_the_policy_gives_them() -> None:
+    # T-789: at a practice spot some tries choose more adventurously (heat 2: the chances'
+    # logs halved). The log chance told is the policy's own, which is what learning needs.
+    policy = sure_policy()
+    seen = pictures(400)
+    cool = policy.act(seen)[0]
+    hot, log_probs, _values = policy.act(seen, heat=np.full(400, 2.0, dtype=np.float32))
+    assert (cool != 0).mean() < 0.05
+    assert 0.15 < (hot != 0).mean() < 0.4  # 5 e^0 against e^3: 20%
+    own = torch.log_softmax(torch.tensor([6.0, 0, 0, 0, 0, 0]), dim=-1).numpy()
+    assert np.allclose(log_probs, own[hot], atol=1e-5)
+
+
+def test_heat_is_each_pictures_own_and_one_changes_nothing() -> None:
+    policy = sure_policy()
+    heat = np.array([1.0] * 200 + [50.0] * 200, dtype=np.float32)
+    moves = policy.act(pictures(400), heat=heat)[0]
+    assert (moves[:200] != 0).mean() < 0.05
+    assert (moves[200:] != 0).mean() > 0.6
+    plain = Policy(17, seed=3).act(pictures(64))[0]
+    ones = Policy(17, seed=3).act(pictures(64), heat=np.ones(64, dtype=np.float32))[0]
+    assert (plain == ones).all()
+
+
+@pytest.mark.parametrize("heat", [np.ones(3), np.array([1.0, 0.0]), np.array([1.0, -2.0]), 2.0])
+def test_heat_that_makes_no_sense_is_refused(heat: object) -> None:
+    with pytest.raises(InvalidValueError):
+        Policy(6).act(pictures(2), heat=heat)  # type: ignore[arg-type]

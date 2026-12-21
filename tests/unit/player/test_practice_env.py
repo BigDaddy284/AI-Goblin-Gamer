@@ -633,3 +633,41 @@ def test_a_spot_whose_tries_die_having_gained_only_at_their_very_beginning_is_dr
             walk_then_die(env, 0)
         assert strikes <= SPOT_STRIKES
     assert strikes == SPOT_STRIKES
+
+
+def test_a_good_try_from_a_spot_clears_what_counted_against_it() -> None:
+    # T-788 (review): the strikes are "in a row". Two bad tries, a good one, two more bad
+    # ones: the spot is kept.
+    env, game = env_at(0, seed=6, idle_steps=10_000)
+    walk_then_die(env, 3 * ENOUGH)
+    kinds = iter([0, 0, SPOT_BEFORE, 0, 0])
+    done = 0
+    while done < 5:
+        assert env.spots == 1
+        game.ram[LIVES] = 3
+        if game.ram[X] == 0:
+            walk_then_die(env, 0)
+        else:
+            wait_then_die(env, next(kinds), 3)
+            done += 1
+    assert env.spots == 1
+
+
+def test_about_half_the_tries_from_a_spot_choose_adventurously_and_none_from_the_start() -> None:
+    # T-789: the user's learner was 97 to 100% sure of the moves that fail at its trouble,
+    # and so never tried others. Some tries from a spot ask for moves drawn with SPOT_HEAT.
+    from ai_goblin_gamer.player.practice_env import SPOT_HEAT  # noqa: PLC0415
+
+    env, game = env_at(0, seed=4, idle_steps=10_000)
+    assert env.heat == 1.0
+    walk_then_die(env, 3 * ENOUGH)
+    heats: dict[bool, list[float]] = {True: [], False: []}
+    for _ in range(300):
+        game.ram[LIVES] = 3
+        heats[game.ram[X] == 0].append(env.heat)
+        walk_then_die(env, SPOT_BEFORE)
+    assert set(heats[True]) == {1.0}
+    assert set(heats[False]) == {1.0, SPOT_HEAT}
+    hot = sum(heat == SPOT_HEAT for heat in heats[False])
+    assert 0.35 < hot / len(heats[False]) < 0.65
+    assert SPOT_HEAT > 1

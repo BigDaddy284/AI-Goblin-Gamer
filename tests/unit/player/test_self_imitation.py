@@ -128,3 +128,14 @@ def test_a_remembered_picture_is_a_copy_not_a_view_of_the_rollout() -> None:
 def test_a_look_back_that_makes_no_sense_is_refused(look_back: object) -> None:
     with pytest.raises(InvalidValueError, match="look_back"):
         Memory(5, gamma=0.9, look_back=look_back)  # type: ignore[arg-type]
+
+
+def test_unfinished_tries_can_be_forgotten() -> None:
+    # T-786 review: when the farm drops a rollout (a copy failed and was started again), the
+    # copies' unfinished tries no longer join up with what comes next, so they are dropped.
+    memory = Memory(10, gamma=1.0)
+    memory.add(*rollout([[1.0]], [[0.0]], [[False]]))
+    memory.drop_open()
+    memory.add(*rollout([[1.0]], [[0.0]], [[True]]))
+    assert len(memory) == 1
+    assert memory.sample(np.random.default_rng(0), 5)[2].tolist() == [1.0] * 5

@@ -30,7 +30,7 @@ GRADIENT_MOST = 0.5
 VALUE_WEIGHT = 0.5
 # T-786: the memory of steps that beat what was expected, and how it is learnt from after each
 # update: IMITATION_STEPS draws of IMITATION_BATCH steps (as in the trial of 21 December 2026).
-MEMORY_KEEP = 5000  # about 420 MB of pictures at the most
+MEMORY_KEEP = 5000  # about 420 MB of pictures, and up to 25 MB a copy for tries under way
 IMITATION_STEPS = 8
 IMITATION_BATCH = 128
 IMITATION_VALUE = 0.01  # how much the value is moved towards a remembered return
@@ -239,7 +239,8 @@ class Learner:
 
     def save(self, path: Path, extra: dict[str, object] | None = None) -> None:
         """Keep the policy and everything the learner needs to carry on, in one file (which
-        ``Policy.load`` reads too)."""
+        ``Policy.load`` reads too). The memory of best steps is not kept (T-786): it is large,
+        and a learner loaded again starts with an empty one."""
         learner = {
             "optimiser": self._optimiser.state_dict(),
             "updates": self.updates,

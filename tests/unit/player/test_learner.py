@@ -70,6 +70,9 @@ def test_enormous_rewards_do_not_break_the_weights() -> None:
 
 
 def test_a_saved_learner_carries_on_exactly_as_it_would_have(tmp_path: Path) -> None:
+    # T-786: this holds while the memory of best steps is empty (these rollouts never end a
+    # try); the memory is not saved, so after tries end a loaded learner differs from one
+    # that went on (see test_the_memory_is_not_kept_in_the_learners_file).
     def trained(stop_and_load: bool) -> np.ndarray:
         policy = Policy(3, seed=5)
         learner = Learner(policy, seed=5)

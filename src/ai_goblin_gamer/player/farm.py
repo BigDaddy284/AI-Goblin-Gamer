@@ -230,6 +230,7 @@ class Farm:
         self._learner: Learner | None = None
         self._thread: threading.Thread | None = None
         self._spent = [0.0, 0.0, 0.0, 0]
+        self._order: list[int] = []  # the copies of the latest rollout, in order
         self._acting = threading.Lock()  # seconds choosing moves, in the games, learning; frames
         self._stopping = threading.Event()
         self._running = threading.Event()  # clear while paused
@@ -316,6 +317,8 @@ class Farm:
                     began = time.monotonic()
                     played = self._play(pool)
                     if played is None:
+                        if self._learner is not None:  # the copies' tries were cut (T-786)
+                            self._learner.memory.drop_open()
                         continue
                     rollout, paused = played
                     assert self._learner is not None
@@ -444,6 +447,9 @@ class Farm:
         assert self._learner is not None
         order = sorted(self._copies)
         copies = [self._copies[index] for index in order]
+        if order != self._order and self._learner is not None:
+            self._learner.memory.drop_open()  # each column of the memory is one copy (T-786)
+        self._order = order
         shape = (self._rollout, len(copies))
         out = _Gathered(
             np.zeros((*shape, *copies[0].seen.shape), np.uint8),

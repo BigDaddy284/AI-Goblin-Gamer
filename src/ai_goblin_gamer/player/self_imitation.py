@@ -74,6 +74,11 @@ class Memory:
                     self._finish(self._open[n])
                     self._open[n].clear()
 
+    def drop_open(self) -> None:
+        """Forget the copies' unfinished tries: what comes next does not follow on from them
+        (a rollout was dropped, or the copies changed)."""
+        self._open = []
+
     def _finish(self, steps: deque[tuple[npt.NDArray[np.uint8], int, float, float]]) -> None:
         got = 0.0
         for picture, move, reward, value in reversed(steps):

@@ -606,3 +606,26 @@ def test_every_copy_waiting_on_a_broken_choice_hears_the_policys_own_error() -> 
     with ThreadPoolExecutor(3) as pool:
         heard = list(pool.map(ask, range(3)))
     assert heard == ["the policy broke"] * 3
+
+
+def test_a_dropped_rollout_leaves_no_half_tries_in_the_memory(
+    store: LearningStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-786 review: a copy that fails is started again and the rollout is dropped; the
+    # memory's unfinished tries must not be joined to the steps that come after.
+    from ai_goblin_gamer.player.self_imitation import Memory  # noqa: PLC0415
+
+    dropped: list[int] = []
+    real = Memory.drop_open
+
+    def drop_open(self: Memory) -> None:
+        dropped.append(1)
+        real(self)
+
+    monkeypatch.setattr(Memory, "drop_open", drop_open)
+    Brittle.broke = False
+    farm = farm_of(store, Copies(Brittle))
+    farm.start()
+    wait_for(lambda: Brittle.broke and farm.status().frames >= 4 * ROLLOUT * 2 * HOLD)
+    farm.stop()
+    assert dropped

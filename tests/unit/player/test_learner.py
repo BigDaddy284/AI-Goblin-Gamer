@@ -172,3 +172,69 @@ def test_a_learner_that_learnt_in_grey_carries_on_in_colour(tmp_path: Path) -> N
     again.update(later)
     assert again.updates == 2
     assert np.isfinite(again.policy.act(later.last_observations)[2]).all()
+
+
+def rare_success(policy: Policy, rng: np.random.Generator, move: int) -> tuple[Rollout, int]:
+    """Every step is a try of its own; only the first try that took ``move`` was rewarded:
+    the rollout, and which step that was (copy 0's)."""
+    rollout = play(policy, rng, reward_for=-1)
+    hits = np.flatnonzero(rollout.moves[:, 0] == move)
+    assert len(hits), "the policy never took the move"
+    rewards = np.zeros_like(rollout.rewards)
+    rewards[hits[0], 0] = 10.0
+    ends = np.ones_like(rollout.ends)
+    lucky = Rollout(
+        rollout.observations,
+        rollout.moves,
+        rollout.log_probs,
+        rollout.values,
+        rewards,
+        ends,
+        rollout.last_observations,
+    )
+    return lucky, int(hits[0])
+
+
+def chance_of(policy: Policy, picture: np.ndarray, move: int) -> float:
+    import torch  # noqa: PLC0415
+
+    with torch.no_grad():
+        scores, _ = policy.net(torch.from_numpy(picture[None]))
+    return float(torch.softmax(scores, -1)[0, move])
+
+
+def test_a_rare_success_is_taken_up_more_when_it_is_remembered() -> None:
+    # T-786: one rewarded try among many; afterwards the copies' tries give nothing. With the
+    # memory the policy goes on moving towards that move; without it, it does not.
+    found = {}
+    for steps in (0, 8):
+        policy = Policy(5, seed=11)
+        learner = Learner(policy, seed=11, imitation_steps=steps)
+        rng = np.random.default_rng(11)
+        lucky, at = rare_success(policy, rng, move=3)
+        picture = lucky.observations[at, 0]
+        learner.update(lucky)
+        for _ in range(6):
+            learner.update(play(policy, rng, reward_for=-1))
+        found[steps] = chance_of(policy, picture, 3)
+        if steps:
+            assert len(learner.memory) >= 1
+    assert found[8] > found[0] + 0.1, found
+
+
+def test_the_memory_is_not_kept_in_the_learners_file(tmp_path: Path) -> None:
+    import torch  # noqa: PLC0415
+
+    policy = Policy(5, seed=2)
+    learner = Learner(policy, seed=2)
+    learner.update(rare_success(policy, np.random.default_rng(2), move=1)[0])
+    assert len(learner.memory) >= 1
+    learner.save(tmp_path / "l.pt")
+    assert "memory" not in str(torch.load(tmp_path / "l.pt", weights_only=True)["learner"].keys())
+    assert len(Learner.load(tmp_path / "l.pt").memory) == 0
+
+
+@pytest.mark.parametrize("steps", [-1, 1.5, True])
+def test_a_number_of_imitation_steps_that_makes_no_sense_is_refused(steps: object) -> None:
+    with pytest.raises(InvalidValueError, match="imitation"):
+        Learner(Policy(2), imitation_steps=steps)  # type: ignore[arg-type]

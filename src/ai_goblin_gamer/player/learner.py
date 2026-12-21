@@ -3,8 +3,9 @@
 Proximal policy optimisation, as in the trial of 19 December 2026: the rewards of a rollout
 are scaled by the running spread of the returns, each step's advantage is worked out with
 GAE, and the policy is moved ``epochs`` times over the steps in shuffled minibatches, with
-the chance of the move taken held within ``clip`` of what it was. Nothing here knows anything
-about a game.
+the chance of the move taken held within ``clip`` of what it was. After that the policy is
+also moved towards the remembered steps that turned out better than it expected (T-786,
+``player.self_imitation``). Nothing here knows anything about a game.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from torch import nn
 
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player.policy import LAYERS, SIDE, Policy, PolicyError, read_file
+from ai_goblin_gamer.player.self_imitation import Memory
 
 __all__ = ["LearnStats", "Learner", "Rollout", "advantages"]
 
@@ -26,6 +28,12 @@ Floats = npt.NDArray[np.float32]
 REWARD_MOST = 10.0  # a scaled reward is held within this
 GRADIENT_MOST = 0.5
 VALUE_WEIGHT = 0.5
+# T-786: the memory of steps that beat what was expected, and how it is learnt from after each
+# update: IMITATION_STEPS draws of IMITATION_BATCH steps (as in the trial of 21 December 2026).
+MEMORY_KEEP = 5000  # about 420 MB of pictures at the most
+IMITATION_STEPS = 8
+IMITATION_BATCH = 128
+IMITATION_VALUE = 0.01  # how much the value is moved towards a remembered return
 
 
 @dataclass(frozen=True)
@@ -109,7 +117,14 @@ class Learner:
         clip: float = 0.1,
         entropy: float = 0.01,
         seed: int = 0,
+        imitation_steps: int = IMITATION_STEPS,
     ) -> None:
+        if (
+            isinstance(imitation_steps, bool)
+            or not isinstance(imitation_steps, int)
+            or imitation_steps < 0
+        ):
+            raise InvalidValueError("imitation_steps must be a whole number, 0 or more")
         for name, value in (("epochs", epochs), ("minibatches", minibatches)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise InvalidValueError(f"{name} must be a whole number of at least 1")
@@ -121,6 +136,8 @@ class Learner:
         self.epochs, self.minibatches = epochs, minibatches
         self.gamma, self.lam, self.clip, self.entropy = gamma, lam, clip, entropy
         self.updates = 0
+        self.imitation_steps = imitation_steps
+        self.memory = Memory(MEMORY_KEEP, gamma=gamma)  # kept in memory only, never saved
         self._optimiser = torch.optim.Adam(policy.net.parameters(), lr=lr, eps=1e-5)
         self._shuffles = np.random.default_rng(seed)
         self._running = np.zeros(0)  # each copy's discounted return so far
@@ -192,8 +209,33 @@ class Learner:
                 self._optimiser.step()
                 sums += [loss.item(), policy_loss.item(), value_loss.item(), entropy.item()]
                 count += 1
+        self.memory.add(rollout.observations, rollout.moves, rewards, rollout.values, rollout.ends)
+        self._imitate()
         self.updates += 1
         return LearnStats(*(float(total) / count for total in sums))
+
+    def _imitate(self) -> None:
+        """Move the policy towards remembered moves whose return still beats the value, by as
+        much as it beats it; and the value up towards those returns."""
+        if not len(self.memory):
+            return
+        device = self.policy.device
+        net = self.policy.net
+        for _ in range(self.imitation_steps):
+            pictures, moves, returns, kept = self.memory.sample(self._shuffles, IMITATION_BATCH)
+            scores, values = net(torch.from_numpy(pictures).to(device))
+            taken = (
+                torch.log_softmax(scores, dim=-1)
+                .gather(1, torch.from_numpy(moves).to(device).unsqueeze(-1))
+                .squeeze(-1)
+            )
+            gap = (torch.from_numpy(returns).to(device) - values).clamp(min=0.0)
+            loss = -(taken * gap.detach()).mean() + 0.5 * IMITATION_VALUE * gap.pow(2).mean()
+            self._optimiser.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(net.parameters(), GRADIENT_MOST)
+            self._optimiser.step()
+            self.memory.reprioritise(kept, gap.detach().cpu().numpy().astype(np.float32))
 
     def save(self, path: Path, extra: dict[str, object] | None = None) -> None:
         """Keep the policy and everything the learner needs to carry on, in one file (which

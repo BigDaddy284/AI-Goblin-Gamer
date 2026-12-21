@@ -4384,3 +4384,22 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - The user: "Note for next build: rather then showing the Frames it has practiced could it should how much time/days it's practiced for it total?" The "So far" line now leads with the frames practised told as time played at 60 frames a second ("10 days 11 h"), then "of play, practised in 16 h 36 min" (the time spent learning). A day or more is told in days and hours. Picture: `screens/so_far_play_time.png`.
 - Tests first: the words for times and frames and the "So far" labels changed (with "was:" notes) and failed, then passed; 43 window tests pass.
 - For the next build (no build made for this alone).
+
+## T-788: practice spots that are worth practising at (user report, 21 December 2026)
+
+- The user, after about 2.6 hours of 0.2.0rc8: "ran for a few hours i think, still no progress at all". Their log: 54.2M to 62.4M frames, no errors; level 1 cleared in 85 to 98% of counted tries, level 2 in 65 to 89% (26% just after the switch to colour), level 3 never.
+- Readings on the stand (EmuHawk, NES 33d23c2f, the user's newest brain):
+  - At the moment before the third level's jump that the T-786 check used: 0 of 40 tries past it. The T-786 check had put that moment in place by hand with spots off, so it never tried the app's own spot-making.
+  - A lost life is counted 52 to 65 moves after ground was last gained (last gain at move 105 to 110, the life counted at 170 to 175, nothing rewarded between).
+  - So the old rule (the oldest of the last three moments, 40 moves apart) gave, for a try that began at a spot, a new spot from after the fatal move; those bred more of themselves. And every try from a spot began with 1 to 8 moves of no buttons, which in mid-air is a fall.
+  - A try from the user's start is some 2,000 moves by the third level, one from a spot about 100; with half the *tries* from the start, about one move in twenty was practice at the trouble.
+- What changed (`player/practice_env.py`), each test first:
+  1. On a death, the spot is the latest kept moment at least `SPOT_BEFORE` (30) moves before ground (or score) was last gained in that try; a try that gained nothing leaves none. Moments are kept every `SPOT_EVERY` (20) moves, the last `SPOT_KEEP` (8).
+  2. A try from a spot begins at once, with no idle moves.
+  3. A spot whose tries die `SPOT_STRIKES` (3) times in a row having last gained ground within `SPOT_BEFORE` moves of it (or never) is dropped.
+  4. `START_SHARE` (0.5) is a share of the moves played since there were spots, not of the tries.
+- Tests: 9 new (a late-counted death, a try from a spot that soon dies, nothing gained, no idle moves from a spot, strikes, a spot that gains is kept, what an earlier try gained, half the moves, gained only at the very beginning), each failed first; older spot tests changed with "was:" notes. 64 practice tests pass.
+- Proof runs on the stand (the app's own farm, 3 copies, about 100 frames a second, from the start of the third level, the user's newest brain, spots on). "Past the jump" = a counted try gaining above 720 (the deaths there end at 630 to 674).
+  - Changes 1 and 2 only, 25 minutes: 134 tries from spots, none gained nothing (an earlier build of the change with a fault: 17 of 43), one cleared the jump; 124 counted tries, none past it.
+  - With the spot tries at the share the user's PC will get (the stand's level-3 start is only 170 moves, so `START_SHARE` was set to 0.08 for the trial): see the closing reading below.
+- Version 0.2.0rc9 (with T-787).

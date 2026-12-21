@@ -29,8 +29,10 @@ from ai_goblin_gamer.understanding.value_maps import DoneRule, ValueMap
 __all__ = [
     "SIDE",
     "SPOTS_MOST",
+    "SPOT_BEFORE",
     "SPOT_EVERY",
     "SPOT_KEEP",
+    "SPOT_STRIKES",
     "STACK",
     "START_SHARE",
     "Attempt",
@@ -43,11 +45,20 @@ __all__ = [
 Picture = npt.NDArray[np.uint8]
 
 # Trouble spots (T-775): every SPOT_EVERY moves the emulator keeps the moment, in memory; the
-# last SPOT_KEEP are held, and when a life is lost the oldest of them (a few seconds before the
-# death) becomes a trouble spot. A copy keeps its SPOTS_MOST latest spots; a new try begins at
-# one of them, picked at random, unless it is one of the START_SHARE that begin at the start.
-SPOT_EVERY = 40
-SPOT_KEEP = 3
+# last SPOT_KEEP are held. When a life is lost, the latest of them that is at least SPOT_BEFORE
+# moves before ground was last gained becomes a trouble spot; if there is none, no spot is
+# made. (T-788; it was the oldest of the last three moments, 40 moves apart. A game may count
+# a lost life long after the fatal move, 50 moves in the user's game, so a try from a spot
+# often left a new spot from after the fatal move. Every try from such a spot dies, and
+# leaves another like it.) A copy keeps its SPOTS_MOST latest spots; a new try begins at one
+# of them, picked at random, unless the tries from the start have had less than START_SHARE
+# of the moves played since there were spots. (T-788; it was a share of the tries. A try
+# from the start of a game may be twenty times as long as one from a spot, and then one move
+# in twenty was practice at the trouble.)
+SPOT_EVERY = 20
+SPOT_KEEP = 8
+SPOT_BEFORE = 30
+SPOT_STRIKES = 3  # tries in a row from a spot that die soon with no more gained: dropped
 SPOTS_MOST = 24
 START_SHARE = 0.5
 SIDE = 84  # the picture the learner sees is SIDE x SIDE, in colour (T-784)
@@ -181,7 +192,7 @@ class PracticeEnv:
         self.screen: ScreenImage | None = None  # the latest screen, as the emulator gave it
         self._values: dict[str, int] = {}
         self._rules: dict[str, DoneRule] = {}
-        self._steps = self._idle = self._levels = 0
+        self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         # Trouble spots need a way to keep a moment, and a lives count to see a death by.
         self._spotting = (
@@ -189,9 +200,13 @@ class PracticeEnv:
             and Capability.SAVE_STATES in adapter.capabilities.supported
             and self._map.lives_name is not None
         )
-        self._moments: list[StateHandle] = []  # this try's latest moments, oldest first
+        # this try's latest moments, oldest first, each with the step it was kept at
+        self._moments: list[tuple[int, StateHandle]] = []
         self._spots: list[StateHandle] = []  # trouble spots, oldest first
+        self._strikes: dict[str, int] = {}  # by a spot's id: its tries in a row that were no use
+        self._spot: StateHandle | None = None  # the spot this try began at
         self._from_start = True
+        self._played = {True: 0, False: 0}  # moves played from the start, and from spots
 
     @property
     def spots(self) -> int:
@@ -200,7 +215,8 @@ class PracticeEnv:
 
     def let_go(self) -> None:
         """Free every moment and spot this practice kept (not the starting point)."""
-        kept, self._moments, self._spots = [*self._moments, *self._spots], [], []
+        kept = [*(handle for _, handle in self._moments), *self._spots]
+        self._moments, self._spots, self._strikes, self._spot = [], [], {}, None
         for handle in kept:
             self._release(handle)
 
@@ -209,19 +225,43 @@ class PracticeEnv:
             self._adapter.release_state(handle)
 
     def _keep_moment(self) -> None:
-        self._moments.append(self._adapter.save_state())
+        self._moments.append((self._steps, self._adapter.save_state()))
         while len(self._moments) > SPOT_KEEP:
-            self._release(self._moments.pop(0))
+            self._release(self._moments.pop(0)[1])
 
     def _end_try(self, lost: bool) -> None:
-        """At the end of a try: on a death, its oldest kept moment becomes a trouble spot."""
+        """At the end of a try: on a death, the latest kept moment that is at least
+        SPOT_BEFORE moves before ground was last gained becomes a trouble spot."""
         moments, self._moments = self._moments, []
-        if lost and moments:
-            self._spots.append(moments.pop(0))
+        self._played[self._from_start] += self._steps
+        self._judge_spot(lost)
+        latest = self._gained_at - SPOT_BEFORE
+        before = [k for k, (step, _) in enumerate(moments) if step <= latest]
+        if lost and self._gained_at and before:
+            self._spots.append(moments.pop(before[-1])[1])
             while len(self._spots) > SPOTS_MOST:
-                self._release(self._spots.pop(0))
-        for handle in moments:
+                self._drop_spot(self._spots[0])
+        for _, handle in moments:
             self._release(handle)
+
+    def _judge_spot(self, lost: bool) -> None:
+        """A spot from which SPOT_STRIKES tries in a row died having last gained ground
+        within SPOT_BEFORE moves of it (or never) is no use: the game there is already lost,
+        whatever little ground it still gives while the death plays out. It is dropped."""
+        spot, self._spot = self._spot, None
+        if spot is None or spot not in self._spots:
+            return
+        if lost and self._gained_at < SPOT_BEFORE:
+            self._strikes[spot.id] = self._strikes.get(spot.id, 0) + 1
+            if self._strikes[spot.id] >= SPOT_STRIKES:
+                self._drop_spot(spot)
+        else:
+            self._strikes.pop(spot.id, None)
+
+    def _drop_spot(self, spot: StateHandle) -> None:
+        self._spots.remove(spot)
+        self._strikes.pop(spot.id, None)
+        self._release(spot)
 
     @property
     def progress(self) -> float:
@@ -231,15 +271,25 @@ class PracticeEnv:
     def reset(self) -> Picture:
         """Begin an attempt, at the starting point or at a trouble spot; its first picture,
         (STACK * 3, SIDE, SIDE): each frame's red, green and blue in turn."""
-        self._from_start = not self._spots or self._rng.random() < START_SHARE
+        if not self._spots:
+            self._played = {True: 0, False: 0}
+        from_start, from_spots = self._played[True], self._played[False]
+        self._from_start = not self._spots or (
+            from_start * (1 - START_SHARE) <= from_spots * START_SHARE
+        )
+        self._spot = None
         if not self._from_start:
-            self._adapter.load_state(self._spots[int(self._rng.integers(len(self._spots)))])
+            self._spot = self._spots[int(self._rng.integers(len(self._spots)))]
+            self._adapter.load_state(self._spot)
         elif isinstance(self._start, Path):
             self._adapter.load_state_file(self._start)
         else:
             self._adapter.load_state(self._start)
         # A few idle steps, a different number each time, so that attempts don't all run alike.
-        self.idle_begun = int(self._rng.integers(1, 9))
+        # Not from a spot (T-788): it may be in mid-air, where letting go of the buttons is
+        # fatal, and the spots are already a different beginning each.
+        self.idle_begun = int(self._rng.integers(1, 9)) if self._from_start else 0
+        screen = self._adapter.screen()
         for _ in range(self.idle_begun):
             screen = self._adapter.play_step(frozenset(), self._hold)
         self._values = self._read()
@@ -249,7 +299,7 @@ class PracticeEnv:
             for name, rule in self._map.done.items()
             if name in self._values and not _true(rule, self._values[name])
         }
-        self._steps = self._idle = self._levels = 0
+        self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self.screen = screen
         self._frames = [shrink(screen)] * STACK
@@ -270,6 +320,8 @@ class PracticeEnv:
         reward, lost = self._reward(before, now)
         self._steps += 1
         self._idle = 0 if reward > 0 else self._idle + 1
+        if reward > 0:
+            self._gained_at = self._steps  # the step ground (or score) was last gained at
         over = any(_true(rule, now[name]) for name, rule in self._rules.items())
         if lost or over or self._idle >= self._idle_steps or self._steps >= self._max_steps:
             attempt = Attempt(

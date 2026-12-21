@@ -367,10 +367,28 @@ def test_a_map_value_outside_main_memory_is_left_out(tmp_path: Path) -> None:
 # dying"; only tries from the starting point prove anything) -----------------------------------
 
 from ai_goblin_gamer.player.practice_env import (  # noqa: E402
+    SPOT_BEFORE,
     SPOT_EVERY,
     SPOT_KEEP,
     SPOTS_MOST,
 )
+
+# The fewest moves walked before a death for the try to leave a spot (T-788): a moment is
+# kept every SPOT_EVERY moves, and a spot is at least SPOT_BEFORE moves before the last gain.
+ENOUGH = SPOT_EVERY + SPOT_BEFORE
+
+
+def wait_then_die(env: PracticeEnv, walks: int, waits: int) -> Attempt:
+    """Walk right, then stand still (the game showing a death the lives value has not yet
+    counted), then lose the life."""
+    for _ in range(walks):
+        assert env.step(move(env, "Right"))[2] is False
+    for _ in range(waits):
+        assert env.step(move(env))[2] is False
+    _picture, _reward, done, attempt = env.step(move(env, "Down"))
+    assert done
+    assert attempt is not None
+    return attempt
 
 
 def walk_then_die(env: PracticeEnv, walks: int) -> Attempt:
@@ -386,31 +404,70 @@ def walk_then_die(env: PracticeEnv, walks: int) -> Attempt:
 def test_a_try_that_dies_leaves_a_trouble_spot_a_little_before_the_death() -> None:
     env, game = env_at(0, seed=3, idle_steps=10_000)
     assert env.spots == 0
-    walk_then_die(env, 5 * SPOT_EVERY + 1)
+    walks = 5 * SPOT_EVERY + 1
+    walk_then_die(env, walks)
     assert env.spots == 1
     # every try either starts at the starting point (x 0 after its idle steps) or at the
-    # spot: the oldest kept moment, SPOT_KEEP moments back from the death
+    # spot. was: the oldest kept moment, SPOT_KEEP moments back from the death. T-788: the
+    # latest kept moment at least SPOT_BEFORE moves before ground was last gained.
     seen = set()
-    for _ in range(40):
+    for _ in range(200):  # was: 40 (T-788: the short tries from the spot first catch up)
         seen.add(game.ram[X])
-        walk_then_die(env, 0)
-    spot_x = (2 * (5 * SPOT_EVERY - (SPOT_KEEP - 1) * SPOT_EVERY) * 4) % 256
-    assert seen == {0, spot_x}
+        walk_then_die(env, 1)  # 1: a try from a spot that gains nothing counts against it
+    spot_step = (walks - SPOT_BEFORE) // SPOT_EVERY * SPOT_EVERY
+    assert seen == {0, (2 * spot_step * 4) % 256}
+
+
+def test_a_death_counted_late_leaves_its_spot_before_the_trouble_not_after_it() -> None:
+    # T-788. In the user's game a lost life is counted about 50 moves after the fall. The
+    # spot must be from before ground was last gained, never from the wait after it.
+    env, game = env_at(0, seed=3, idle_steps=10_000)
+    wait_then_die(env, 100, 60)
+    assert env.spots == 1
+    seen = set()
+    for _ in range(200):  # was: 40 (T-788: the short tries from the spot first catch up)
+        seen.add(game.ram[X])
+        walk_then_die(env, 1)  # 1: a try from a spot that gains nothing counts against it
+    spot_step = (100 - SPOT_BEFORE) // SPOT_EVERY * SPOT_EVERY
+    assert seen == {0, (2 * spot_step * 4) % 256}
+
+
+def test_a_try_from_a_spot_that_soon_dies_again_leaves_no_spot_after_the_trouble() -> None:
+    # T-788: such a try used to leave a spot from after the fatal move, where every try
+    # dies; those spots bred more of themselves and pushed the useful ones out.
+    env, game = env_at(0, seed=5, idle_steps=10_000)
+    walk_then_die(env, 3 * ENOUGH)
+    assert env.spots == 1
+    for _ in range(60):
+        game.ram[LIVES] = 3
+        if game.ram[X] == 0:  # a try from the start: end it without a death
+            walk_then_die(env, 0)
+        else:  # from the spot: a few moves, the fatal one, the long wait, the death counted
+            # was: SPOT_BEFORE - 5 moves (T-788: so few now count against the spot)
+            wait_then_die(env, SPOT_BEFORE + 5, 3 * SPOT_EVERY)
+    assert env.spots == 1
+
+
+def test_a_try_that_gained_nothing_leaves_no_spot() -> None:
+    env, _game = env_at(0, seed=1, idle_steps=10_000)
+    wait_then_die(env, 0, 4 * SPOT_EVERY)
+    assert env.spots == 0
 
 
 def test_about_half_the_tries_start_at_the_starting_point_once_there_are_spots() -> None:
     env, game = env_at(0, seed=11, idle_steps=10_000)
-    walk_then_die(env, 2 * SPOT_EVERY)
+    walk_then_die(env, ENOUGH)  # was: 2 * SPOT_EVERY (T-788: a spot needs ENOUGH moves)
     starts = []
     for _ in range(200):
         starts.append(game.ram[X] == 0)
-        walk_then_die(env, 0)
+        # was: 1 move (T-788: a try that stops gaining so soon counts against its spot)
+        walk_then_die(env, SPOT_BEFORE)
     assert 70 <= sum(starts) <= 130
 
 
 def test_a_try_from_a_spot_is_marked_as_not_from_the_start() -> None:
     env, game = env_at(0, seed=4, idle_steps=10_000)
-    first = walk_then_die(env, SPOT_EVERY + 1)
+    first = walk_then_die(env, ENOUGH)  # was: SPOT_EVERY + 1 (T-788)
     assert first.from_start is True
     marks = []
     for _ in range(30):
@@ -435,7 +492,7 @@ def test_a_try_that_ends_without_a_death_leaves_no_spot() -> None:
 def test_at_most_spots_most_are_kept_and_the_rest_are_let_go() -> None:
     env, game = env_at(0, seed=2, idle_steps=10_000)
     for _ in range(SPOTS_MOST + 10):
-        walk_then_die(env, SPOT_EVERY + 1)
+        walk_then_die(env, ENOUGH)  # was: SPOT_EVERY + 1 (T-788)
         game.ram[LIVES] = 3  # the made-up game never runs out
     assert env.spots == SPOTS_MOST
     # the starting point, the spots, and at most SPOT_KEEP moments of the try under way
@@ -466,7 +523,7 @@ def test_spots_can_be_turned_off() -> None:
 def test_practising_from_spots_never_writes_memory() -> None:
     env, game = env_at(0, seed=9, idle_steps=10_000)
     for _ in range(12):
-        walk_then_die(env, SPOT_EVERY + 3)
+        walk_then_die(env, ENOUGH)  # was: SPOT_EVERY + 3 (T-788)
         game.ram[LIVES] = 3
     assert env.spots > 0
     assert game.history.writes == ()
@@ -476,8 +533,103 @@ def test_practising_from_spots_never_writes_memory() -> None:
 def test_letting_go_of_the_moments_frees_them_all() -> None:
     env, game = env_at(0, seed=9, idle_steps=10_000)
     for _ in range(5):
-        walk_then_die(env, SPOT_EVERY + 3)
+        walk_then_die(env, ENOUGH)  # was: SPOT_EVERY + 3 (T-788)
     env.step(move(env, "Right"))
     env.let_go()
     assert env.spots == 0
     assert len(game.states) == 1  # only the starting point, which is not the env's to free
+
+
+def test_a_try_from_a_spot_begins_at_once_without_idle_moves() -> None:
+    # T-788: the idle moves that begin a try from the start let go of every button; a spot
+    # may be in mid-air, where letting go is fatal (seen on the stand: tries from such spots
+    # fell at once).
+    env, game = env_at(0, seed=4, idle_steps=10_000)
+    walk_then_die(env, 3 * ENOUGH)
+    kinds = set()
+    for _ in range(200):  # was: 40 (T-788: the short tries from the spot first catch up)
+        kinds.add((game.ram[X] == 0, env.idle_begun > 0))
+        walk_then_die(env, 1)
+    assert kinds == {(True, True), (False, False)}
+
+
+def test_a_spot_whose_tries_keep_dying_with_nothing_gained_is_dropped() -> None:
+    # T-788: a spot from which nothing can be done (the game already lost) is let go after
+    # SPOT_STRIKES tries in a row that die without gaining anything.
+    from ai_goblin_gamer.player.practice_env import SPOT_STRIKES  # noqa: PLC0415
+
+    env, game = env_at(0, seed=6, idle_steps=10_000)
+    walk_then_die(env, 3 * ENOUGH)
+    assert env.spots == 1
+    strikes = 0
+    while env.spots:
+        game.ram[LIVES] = 3
+        strikes += game.ram[X] != 0
+        wait_then_die(env, 0, 3)
+        assert strikes <= SPOT_STRIKES
+    assert strikes == SPOT_STRIKES
+    assert len(game.states) == 1  # the dropped spot was let go
+
+
+def test_a_spot_whose_tries_gain_ground_is_kept() -> None:
+    env, game = env_at(0, seed=6, idle_steps=10_000)
+    walk_then_die(env, 3 * ENOUGH)
+    for _ in range(40):
+        game.ram[LIVES] = 3
+        walk_then_die(env, SPOT_BEFORE)  # was: 2 moves (T-788: gained past the beginning)
+    assert env.spots == 1
+
+
+def test_what_an_earlier_try_gained_does_not_count_for_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # T-788, found on the stand: the step ground was last gained at was carried over from
+    # the try before, so a try that gained nothing left a spot from inside its own death.
+    from ai_goblin_gamer.player import practice_env  # noqa: PLC0415
+
+    monkeypatch.setattr(practice_env, "START_SHARE", 1.0)  # every try from the start
+    env, _game = env_at(0, seed=8, idle_steps=10_000)
+    walk_then_die(env, 3 * ENOUGH)
+    assert env.spots == 1
+    wait_then_die(env, 0, 4 * SPOT_EVERY)  # nothing gained, and the death counted late
+    assert env.spots == 1
+
+
+def test_half_the_practice_moves_go_on_spots_however_long_a_try_from_the_start_is() -> None:
+    # T-788: half the *tries* began at the start, and a try from the start of the user's
+    # game is some twenty times as long as one from a spot, so about one move in twenty was
+    # practice at the trouble. START_SHARE is now a share of the moves.
+    env, game = env_at(0, seed=9, idle_steps=10_000)
+    walk_then_die(env, 3 * ENOUGH)
+    moves = {True: 0, False: 0}
+    tries = {True: 0, False: 0}
+    for _ in range(300):
+        game.ram[LIVES] = 3
+        from_start = game.ram[X] == 0
+        attempt = walk_then_die(env, 400 if from_start else SPOT_BEFORE)
+        assert attempt.from_start is from_start
+        moves[from_start] += attempt.steps
+        tries[from_start] += 1
+    assert 0.4 <= moves[False] / (moves[True] + moves[False]) <= 0.6
+    assert tries[False] > 5 * tries[True]
+
+
+def test_a_spot_whose_tries_die_having_gained_only_at_their_very_beginning_is_dropped() -> None:
+    # T-788, seen on the stand: from a spot just after the fatal move the game still gives a
+    # little ground while the death plays out, so "nothing gained" never caught it. A try
+    # that last gained ground within SPOT_BEFORE moves of its spot counts against the spot.
+    from ai_goblin_gamer.player.practice_env import SPOT_STRIKES  # noqa: PLC0415
+
+    env, game = env_at(0, seed=6, idle_steps=10_000)
+    walk_then_die(env, 3 * ENOUGH)
+    strikes = 0
+    while env.spots:
+        game.ram[LIVES] = 3
+        from_spot = game.ram[X] != 0
+        strikes += from_spot
+        if from_spot:
+            wait_then_die(env, SPOT_BEFORE - 1, 3)
+        else:
+            walk_then_die(env, 0)
+        assert strikes <= SPOT_STRIKES
+    assert strikes == SPOT_STRIKES

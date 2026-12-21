@@ -4401,5 +4401,21 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - Tests: 9 new (a late-counted death, a try from a spot that soon dies, nothing gained, no idle moves from a spot, strikes, a spot that gains is kept, what an earlier try gained, half the moves, gained only at the very beginning), each failed first; older spot tests changed with "was:" notes. 64 practice tests pass.
 - Proof runs on the stand (the app's own farm, 3 copies, about 100 frames a second, from the start of the third level, the user's newest brain, spots on). "Past the jump" = a counted try gaining above 720 (the deaths there end at 630 to 674).
   - Changes 1 and 2 only, 25 minutes: 134 tries from spots, none gained nothing (an earlier build of the change with a fault: 17 of 43), one cleared the jump; 124 counted tries, none past it.
-  - With the spot tries at the share the user's PC will get (the stand's level-3 start is only 170 moves, so `START_SHARE` was set to 0.08 for the trial): see the closing reading below.
-- Version 0.2.0rc9 (with T-787).
+  - With the spot tries at the share the user's PC will get (the stand's level-3 start is only 170 moves, so `START_SHARE` was set to 0.08 for the trial), 26 minutes: 369 tries from spots, none past the jump; 18 counted tries, none past it. About 1 spot try in 8 began just after the fatal move and still gained a little (28 to 109) while the death played out, which is why change 3 counts a try that last gained within `SPOT_BEFORE` moves.
+- Review (a fresh reviewer, commit 17992b0): nothing critical. Important: (1) the strikes being "in a row" had no test; added (`test_a_good_try_from_a_spot_clears_what_counted_against_it`, which fails with the reset taken out). (2) A try from a spot takes its first picture straight after the load, with no frame played; whether EmuHawk then gives the loaded moment's screen or the one before is not read yet (one move of four frames at most would be chosen on an old picture). Minor, left: the try that makes the first spot counts as moves from the start; one extra screen request per reset from the start; a death counted more than about 130 moves after the last gain leaves no spot.
+- Version 0.2.0rc9 (with T-787 and T-789).
+
+## T-789: some tries from a practice spot choose more adventurously (21 December 2026)
+
+- Why: with the spots right (T-788) the user's newest brain still cleared the jump in 1 of about 650 tries from spots. Played move by move on the stand from a moment before the jump, it is 87 to 100% sure of most moves it makes there, so it never tries others; nothing tells it they fail, because it has never seen them succeed.
+- Trials on the stand (NES 33d23c2f, the user's newest brain unless said):
+  - Keeping the last move with chance 0.75 in half the spot tries: 0 of 67, and those tries got less far. Dropped.
+  - Moves drawn with heat (the chances' logs divided by it) from the hand-placed moment: heat 2, 1 of 60 past the jump and most tries further (220 to 300 against 67 to 118); heat 4, 0 of 60 and less far.
+- What changed, tests first: `Policy.act(..., heat=)` draws each picture's move with its own heat and still tells the policy's own log chance; the farm's chooser passes each copy's heat (the policy is asked as before when none is heated); `PracticeEnv.heat` is `SPOT_HEAT` (2.0) for `HOT_SHARE` (0.5) of the tries from a spot and 1.0 otherwise, always 1.0 from the start. Play is untouched.
+- Tests: 5 policy, 1 farm, 1 practice, each failed first.
+- Proof runs on the stand (the app's own farm, 3 copies, from the start of the third level, spot tries at the user's PC's share), not conclusive:
+  - The user's newest brain, 26 minutes: 343 tries from spots, 1 past the jump (gained 819); 18 counted tries, none.
+  - The user's earlier brain (54.2M frames), 9 minutes: 150 tries from spots, none.
+  - The earlier brain with the 1 to 8 idle moves back at the start of spot tries (a trial only, not kept), 14 minutes: 182 tries from spots, 1 past (803), and 37 that gained nothing (the idle moves are fatal at many spots).
+  - Reading: about 1 spot try in 150 to 350 clears the jump now, against 6 of 173 at once in the T-786 check, which used one hand-placed moment and idle moves. The stand gets about 650 spot tries an hour; the user's PC should get about 4,000 (900 frames a second, half the moves at spots, about 100 moves a try). Whether the learning builds on these rare clears is not shown on the stand; the user's PC is the test.
+- Not proven. Handed over as such.

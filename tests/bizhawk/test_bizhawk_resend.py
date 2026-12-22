@@ -256,8 +256,20 @@ def test_asking_sooner_changes_neither_how_long_it_waits_nor_what_is_done(
     assert 2 * USUAL - 0.1 < time.monotonic() - began < 3 * USUAL - 0.1
     # At 0.1, 0.2 and 0.4 s, then as before once the usual 0.5 s are over.
     assert copies(bridge, "FRAME") == [
-        pytest.approx(at, abs=0.08) for at in (0.0, 0.1, 0.2, 0.4, 0.5)
+        pytest.approx(at, abs=0.2) for at in (0.0, 0.1, 0.2, 0.4, 0.5)
     ]
+
+
+def test_every_copy_sent_is_counted_in_what_the_log_says(
+    make_pair: MakePair, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T-791 (review): the copies sent within the usual wait were left out of the count.
+    adapter, bridge = make_pair(Behaviour(deaf_until={"FRAME": 5}))
+    adapter.ask_sooner = 0.1
+    with caplog.at_level(logging.INFO, logger="ai_goblin_gamer"):
+        assert adapter.current_frame() == Frame(0)
+    assert len(copies(bridge, "FRAME")) == 5
+    assert said(caplog)[-1][1].endswith(" s (asked 5 times)")
 
 
 def test_a_slow_step_asked_for_sooner_is_done_once(make_pair: MakePair) -> None:

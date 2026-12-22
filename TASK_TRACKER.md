@@ -4444,3 +4444,6 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - Why: making the practice copies cheaper needs to know where a move's time goes on the user's PC. The log already timed the PRACTICE reply (its frames run: 25 ms with 0.2.0rc8), but not the picture EmuHawk makes and sends after it. On the stand: about 27 ms for the 4 frames and 43 ms for the picture.
 - What changed, tests first: `RequestStats.picture`; the 10-second line ends "; then N pictures (average X ms, longest Y ms, Z kB)".
 - Reading on the stand, not built: telling EmuHawk not to draw the three frames of each step nobody looks at (`client.invisibleemulation`) gave the same pictures and no gain (12.4 against 12.5 steps a second, and 13.2 against 12.9 at full speed). Whether it is worth doing on the user's PC waits for this reading.
+- Review of T-790 to T-792 (a fresh reviewer): nothing critical. Fixed: a test's times were too tight for Windows (0.08 s, now 0.2 s, the count exact); the log's "asked N times" left out the copies sent within the usual wait (`test_every_copy_sent_is_counted_in_what_the_log_says`, failed first); a wrong "was:" note.
+- 0.2.0rc10 merged to `main` (21cfbce) after its re-run passed on all four.
+- Version 0.2.0rc11 (T-791 and T-792).

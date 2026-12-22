@@ -220,6 +220,7 @@ class BizHawkAdapter(EmulatorAdapter):
         self._bridge: socket.socket | None = None
         self._reader = FrameReader()
         self._next_id = 0
+        self._sent_early = 0  # copies of this request sent within the usual wait (T-791)
         self._states: set[str] = set()
         # Domains EmuHawk listed on the last connect but couldn't read; they are not offered.
         self.unreadable: tuple[str, ...] = ()
@@ -385,6 +386,7 @@ class BizHawkAdapter(EmulatorAdapter):
                         raise
                 self._send(bridge, again[1])
                 asked += 1
+                self._sent_early += 1
                 waited, ask_at = ask_at, ask_at * 2
         finally:
             with contextlib.suppress(OSError):  # the link may have been lost and closed
@@ -404,7 +406,7 @@ class BizHawkAdapter(EmulatorAdapter):
         waiting = False
         waited = 0.0  # the waits that have run out, added up (a clock can read a little less)
         ask_at, gap = 0.0, 0.0  # the request is sent again once ``waited`` reaches ``ask_at``
-        asked = 0
+        asked = self._sent_early = 0
         while True:
             try:
                 chunk = self._listen(bridge, None if waiting else again)
@@ -456,7 +458,7 @@ class BizHawkAdapter(EmulatorAdapter):
             LOG.info(
                 "EmuHawk answered again after %.1f s%s",
                 time.monotonic() - began,
-                f" (asked {asked + 1} times)" if asked else "",
+                f" (asked {self._sent_early + asked + 1} times)" if asked else "",
             )
         self._reader.feed(chunk)
 

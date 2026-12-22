@@ -4448,3 +4448,20 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - 0.2.0rc10 merged to `main` (21cfbce) after its re-run passed on all four.
 - Version 0.2.0rc11 (T-791 and T-792).
 - Reading, the user's PC with 0.2.0rc10 (22 December, 12:54 to 13:59, 12 copies): 604 to 944 frames a second, 793 on average (440 with 0.2.0rc9), PRACTICE 26 ms (67), no errors. 19 lost requests of 30 s each in those 65 minutes, about a seventh of the time: what T-791 is for. T-790 is proven on Windows.
+
+## T-793: more practice copies where there is room (user request, 22 December 2026)
+
+- The user, with 0.2.0rc11: "CPU now 34-39% with everything else running on my PC and RAM at 72%. Anything else we can do to speed up or improve the training?"
+- What changed, tests first: when away, up to 18 copies (was 12; still the processor's threads less two). Beyond the first two, a copy is opened only while more than 4 GB of memory is free (`player/free_memory.py`: Windows' `GlobalMemoryStatusEx`, `/proc/meminfo` elsewhere), at most 12 where the computer does not say. The window says when memory is what holds it back; a copy is added later if memory comes free.
+- Tests: 5 new in `tests/unit/player/test_farm.py` and one changed with a "was:" note; all failed first.
+- Our own side, modelled here (copies whose emulator sleeps 45 ms a move and a policy that sleeps 4 ms, with the app's real picture work): 12 copies 689 frames a second, 18 copies 888, 24 copies 1,003 with the app at 76, 98 and 116% of one thread. So about a quarter more from 18, little to gain beyond it while the picture work is Python's. Three other ways to shrink the picture were no faster here.
+- A bigger network was considered and left: nothing read so far says the present one is too small, and it would have to learn much again. To be thought of again if the fourth level does not improve over some days at full speed.
+- Not measured on the user's PC; their next log will say.
+
+## T-794: the tests' leftover windows (22 December 2026)
+
+- CI for 0.2.0rc11 failed the same test as 0.2.0rc10 did, on the other Windows (`test_t1_the_window_keeps_responding_through_20000_findings`: waited 2.39 s against 1.0 s; 5,735 passed).
+- Reading here: alone, that test runs with 3 top-level widgets and 66,000 Python objects, the longest clean-up of Python's memory 0.12 s. After the window tests before it: over 700 top-level widgets left by earlier tests (two with timers going), 1.9 million objects, one clean-up 0.48 s, on the window's thread. GitHub's Windows machines are several times slower. The app itself opens one window.
+- What changed: a fixture for the whole suite closes and deletes the windows each test leaves. The test's limit (1 s) is unchanged.
+- After it, that test runs with 3 top-level widgets and 164,000 objects, the longest clean-up 0.27 s with three test runs going at once. All window tests (644, 1 skipped), the farm, session and version tests (323) pass.
+- Version 0.2.0rc12 (T-793).

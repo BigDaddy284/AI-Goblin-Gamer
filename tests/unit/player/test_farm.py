@@ -23,6 +23,9 @@ GAME = GameId("TEST", "crc32", "763a0001")
 ROLLOUT, HOLD = 8, 4
 
 
+GB = 1 << 30
+
+
 class Copies:
     """Makes the farm's copies and remembers them."""
 
@@ -84,6 +87,7 @@ def farm_of(store: LearningStore, copies: Copies, count: int = 2, **settings: ob
         "hold": HOLD,
         "checkpoint_seconds": 0.0,
         "max_steps": 5,
+        "free_memory": lambda: 64 * GB,  # whatever this computer has (T-793)
         **settings,
     }
     farm = Farm(copies, count, store, MAP, **chosen)  # type: ignore[arg-type]
@@ -314,7 +318,8 @@ def test_asking_for_no_copies_is_refused(store: LearningStore) -> None:
 def test_how_many_copies_each_way_of_working_runs() -> None:
     assert copies_for("pc", 16) == 2
     assert copies_for("pc", 2) == 2
-    assert [copies_for("away", cpus) for cpus in (1, 4, 8, 14, 32)] == [2, 2, 6, 12, 12]
+    # was: at most 12 (T-793: the user's 20 threads were 34 to 39% busy with 12)
+    assert [copies_for("away", cpus) for cpus in (1, 4, 8, 14, 20, 32)] == [2, 2, 6, 12, 18, 18]
     with pytest.raises(InvalidValueError):
         copies_for("asleep", 8)
 
@@ -650,3 +655,51 @@ def test_a_copy_that_asks_with_heat_is_answered_with_heat_and_the_others_without
     chooser.choose(picture, 2.0)
     assert asked[0] is None
     assert list(asked[1]) == [2.0]
+
+
+def test_copies_are_added_only_while_memory_is_left(store: LearningStore) -> None:
+    # T-793: up to 18 copies on a processor with room, but never so many that the user's
+    # computer runs short of memory. Here each copy takes 1 GB of the 8 that are free.
+    copies = Copies()
+    farm = farm_of(store, copies, count=9, free_memory=lambda: 8 * GB - len(copies.made) * GB)
+    farm.start()
+    wait_for(lambda: farm.updates >= 2)
+    status = farm.status()
+    farm.stop()
+    assert status.copies == 4  # the 5th would have begun with 4 GB left, under MEMORY_LEFT
+    assert len(copies.made) == 4  # and it is not tried over and over
+    assert status.message == "4 copies are practising; more would leave too little memory free."
+
+
+def test_two_copies_practise_however_little_memory_is_left(store: LearningStore) -> None:
+    farm = farm_of(store, Copies(), count=4, free_memory=lambda: 0)
+    farm.start()
+    wait_for(lambda: farm.updates >= 1)
+    assert farm.status().copies == 2
+
+
+def test_a_copy_is_added_later_when_memory_is_free_again(store: LearningStore) -> None:
+    free = [0]
+    farm = farm_of(store, Copies(), count=3, free_memory=lambda: free[0])
+    farm.start()
+    wait_for(lambda: farm.updates >= 1)
+    free[0] = 64 * GB
+    wait_for(lambda: farm.status().copies == 3)
+    wait_for(lambda: farm.status().message == "")
+
+
+def test_a_computer_that_does_not_say_its_free_memory_gets_twelve_copies_at_most(
+    store: LearningStore,
+) -> None:
+    farm = farm_of(store, Copies(), count=14, free_memory=lambda: None)
+    farm.start()
+    wait_for(lambda: farm.updates >= 1)
+    assert farm.status().copies == 12
+
+
+def test_the_free_memory_of_this_computer_is_read() -> None:
+    from ai_goblin_gamer.player.free_memory import free_memory  # noqa: PLC0415
+
+    free = free_memory()
+    assert free is not None
+    assert 1 << 20 < free < 1 << 46

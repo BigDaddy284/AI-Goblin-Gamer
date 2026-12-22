@@ -29,6 +29,7 @@ import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
@@ -47,7 +48,12 @@ __all__ = [
     "rest_seconds",
 ]
 
-COPIES_MOST = 12
+COPIES_MOST = 18
+# Copies beyond the first COPIES_ALWAYS are opened only while more than MEMORY_LEFT bytes are
+# free (T-793); beyond COPIES_UNSURE only where the computer says how much is free.
+COPIES_ALWAYS = 2
+COPIES_UNSURE = 12
+MEMORY_LEFT = 4 << 30
 RECENT = 100  # a curve point is the mean of this many of the latest attempts
 MODES = {"pc": 0.5, "away": 0.0}  # the way of working -> the share of the time at rest
 
@@ -214,9 +220,11 @@ class Farm:
         disk_cap: int = DISK_CAP,
         seed: int = 0,
         close_copy: Callable[[int], None] | None = None,
+        free_memory: Callable[[], int | None] = free_memory,
     ) -> None:
         self._make = make_adapter
         self._close_copy = close_copy
+        self._free_memory = free_memory
         self._wanted = _count(copies, "copies")
         self._store = store
         self._map = value_map
@@ -359,17 +367,26 @@ class Farm:
         for index in [i for i in self._copies if i >= wanted]:
             self._close(index)
         problems = []
+        short = False
         for index in range(wanted):
             if index in self._copies:
                 continue
             if time.monotonic() - self._tried.get(index, -self._retry) < self._retry:
                 problems.append(f"copy {index} would not start")
                 continue
+            if not self._room():
+                short = True
+                break
             problem = self._open(index)
             if problem:
                 self._tried[index] = time.monotonic()
                 problems.append(problem)
-        if not problems:
+        if short and not problems:
+            self._copy_note = (
+                f"{len(self._copies)} copies are practising; more would leave too little "
+                "memory free."
+            )
+        elif not problems:
             self._copy_note = ""
         elif not self._copies:
             self._copy_note = f"There is no copy of the game to practise on: {problems[0]}."
@@ -377,6 +394,13 @@ class Farm:
             self._copy_note = (
                 f"{len(self._copies)} of {wanted} copies are practising: {problems[0]}."
             )
+
+    def _room(self) -> bool:
+        """Whether the computer has the memory for one more copy."""
+        if len(self._copies) < COPIES_ALWAYS:
+            return True
+        free = self._free_memory()
+        return len(self._copies) < COPIES_UNSURE if free is None else free > MEMORY_LEFT
 
     def _open(self, index: int) -> str:
         """Make copy ``index`` and begin its first attempt; what went wrong, if anything."""

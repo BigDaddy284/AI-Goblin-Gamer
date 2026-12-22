@@ -809,3 +809,37 @@ def test_a_best_run_that_cannot_be_written_does_not_stop_the_practice(
     assert farm.status().state == "learning"
     monkeypatch.setattr(store, "save_best", real)
     wait_for(lambda: "best run" not in farm.status().message)
+
+
+def test_a_learning_file_another_program_holds_is_never_begun_afresh(
+    store: LearningStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-797 review: a file that stayed busy was taken for a damaged one, put aside, and the
+    # learning began again from nothing.
+    import torch  # noqa: PLC0415
+
+    from ai_goblin_gamer.storage import busy  # noqa: PLC0415
+
+    first = farm_of(store, Copies())
+    first.start()
+    wait_for(lambda: first.updates >= 2)
+    first.stop()
+    before, frames = store.checkpoint_path.read_bytes(), first.status().frames
+    monkeypatch.setattr(busy, "PAUSE", 0.0)
+    load, refusing, asked = torch.load, [True], [0]
+
+    def held(*args: Any, **options: Any) -> Any:
+        asked[0] += 1
+        if refusing[0] and asked[0] > 1:  # the first read goes well, those after it do not
+            raise PermissionError("in use")
+        return load(*args, **options)
+
+    monkeypatch.setattr(torch, "load", held)
+    farm = farm_of(store, Copies(), retry_seconds=0.05)
+    farm.start()
+    wait_for(lambda: "in use" in farm.status().message)
+    assert store.checkpoint_path.read_bytes() == before
+    assert not store.checkpoint_path.with_name("learning.unreadable.pt").exists()
+    refusing[0] = False
+    wait_for(lambda: farm.updates > first.updates)
+    assert farm.status().frames > frames  # it carried on from where it was

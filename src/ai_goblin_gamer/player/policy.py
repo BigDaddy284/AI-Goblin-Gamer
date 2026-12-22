@@ -29,7 +29,7 @@ from torch import nn
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.storage.busy import patiently
 
-__all__ = ["LAYERS", "SIDE", "STACK", "Policy", "PolicyError", "best_device"]
+__all__ = ["LAYERS", "SIDE", "STACK", "Policy", "PolicyBusyError", "PolicyError", "best_device"]
 
 SIDE = 84
 STACK = 4
@@ -37,6 +37,12 @@ COLOURS = 3  # red, green, blue
 LAYERS = STACK * COLOURS  # what the network sees: each frame's red, green and blue in turn
 FORMAT = 2  # was 1 before T-784: four grey frames in
 GREY = (0.299, 0.587, 0.114)  # how format 1 made grey of red, green and blue
+
+
+class PolicyBusyError(GoblinError):
+    """The policy's file can't be read now: another program holds it, or the disk refused.
+    That says nothing about what is in it. Not a ``PolicyError``: what is done with a file
+    that holds no policy (it is put aside) must never be done with this one (T-797)."""
 
 
 class PolicyError(GoblinError):
@@ -214,7 +220,11 @@ def read_file(path: Path) -> dict[str, Any]:
     loaded from it (never code)."""
     try:
         content = patiently(lambda: torch.load(path, map_location="cpu", weights_only=True))
-    except (OSError, RuntimeError, ValueError, EOFError, KeyError, pickle.UnpicklingError) as exc:
+    except FileNotFoundError as exc:
+        raise PolicyError(f"the policy in {path.name} can't be read: {exc}") from None
+    except OSError as exc:
+        raise PolicyBusyError(f"{path.name} can't be read just now: {exc}") from None
+    except (RuntimeError, ValueError, EOFError, KeyError, pickle.UnpicklingError) as exc:
         raise PolicyError(f"the policy in {path.name} can't be read: {exc}") from None
     if (
         not isinstance(content, dict)

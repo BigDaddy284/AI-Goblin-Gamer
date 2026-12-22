@@ -21,10 +21,12 @@ PAUSE = 0.05  # seconds: about two in all
 T = TypeVar("T")
 
 
-def patiently(work: Callable[[], T], *, sleep: Callable[[float], None] = time.sleep) -> T:
+def patiently(
+    work: Callable[[], T], *, tries: int = TRIES, sleep: Callable[[float], None] = time.sleep
+) -> T:
     """What ``work`` gives, tried again while the file it needs is busy; the last refusal if
-    it stays so. Any other error is raised at once."""
-    for _ in range(TRIES - 1):
+    it stays so. Any other error is raised at once. Never on the window's thread."""
+    for _ in range(tries - 1):
         try:
             return work()
         except PermissionError:

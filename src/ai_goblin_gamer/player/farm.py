@@ -33,7 +33,7 @@ from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
-from ai_goblin_gamer.storage.busy import is_there
+from ai_goblin_gamer.storage.busy import is_there, patiently
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
@@ -456,22 +456,27 @@ class Farm:
             return
         path = self._store.checkpoint_path
         if is_there(path):
-            try:
-                self._learner = Learner.load(path, self._device, moves=moves)
+            try:  # a file that is only busy is a PolicyBusyError: the copy is tried again later
+                learner = Learner.load(path, self._device, moves=moves)
                 kept: dict[str, Any] = read_file(path).get("farm", {})
-                self._frames = int(kept.get("frames", 0))
-                self._seconds = float(kept.get("seconds", 0.0))
-                self._attempts = int(kept.get("attempts", 0))
-                self.updates = self._learner.updates
-                curve = self._store.curve()
-                self._last_point = curve[-1] if curve else None
-                return
+                frames, attempts = int(kept.get("frames", 0)), int(kept.get("attempts", 0))
+                seconds = float(kept.get("seconds", 0.0))
             except (PolicyError, ValueError, TypeError):
                 aside = path.with_name("learning.unreadable.pt")
-                path.replace(aside)
+                try:
+                    patiently(lambda: path.replace(aside))
+                except OSError as exc:
+                    raise FarmError(f"{path.name} can't be put aside: {exc}") from exc
                 self._event_note = (
                     f"The saved learning could not be read and was put aside as {aside.name}."
                 )
+            else:
+                self._learner = learner
+                self._frames, self._seconds, self._attempts = frames, seconds, attempts
+                self.updates = learner.updates
+                curve = self._store.curve()
+                self._last_point = curve[-1] if curve else None
+                return
         self._learner = Learner(Policy(moves, self._device, seed=self._seed), seed=self._seed)
 
     def _play(self, pool: ThreadPoolExecutor) -> tuple[Rollout, float] | None:

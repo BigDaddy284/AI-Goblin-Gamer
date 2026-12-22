@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import sys
 import threading
 from collections.abc import Iterator
@@ -275,5 +276,23 @@ def test_a_write_does_not_wait_for_the_disk_and_is_there_after_closing(tmp_path:
         store.put("finding", "one", {"n": 1})
         path = store.path
     assert [p.name for p in path.parent.iterdir()] == [path.name]  # one file again
+    with GameStore(tmp_path, GAME) as store:
+        assert store.get("finding", "one") == {"n": 1}
+
+
+def test_a_notebook_that_may_only_be_read_still_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-797 review: asking for the write-ahead journal is itself a write.
+    with GameStore(tmp_path, GAME) as store:
+        store.put("finding", "one", {"n": 1})
+        store._db.execute("PRAGMA journal_mode = DELETE").fetchone()  # as 0.2.0rc12 left it
+        path = store.path
+    real = sqlite3.connect
+    monkeypatch.setattr(
+        sqlite3,
+        "connect",
+        lambda _path, **options: real(f"{path.as_uri()}?mode=ro", uri=True, **options),
+    )
     with GameStore(tmp_path, GAME) as store:
         assert store.get("finding", "one") == {"n": 1}

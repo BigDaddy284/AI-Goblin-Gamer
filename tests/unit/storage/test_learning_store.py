@@ -4,6 +4,7 @@ far it got over time, and the last five runs."""
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 
 from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
+from ai_goblin_gamer.storage import busy
 from ai_goblin_gamer.storage.learning import RUNS_KEPT, CurvePoint, LearningStore, Run
 
 GAME = GameId("NES", "sha1", "a" * 40)
@@ -357,3 +359,72 @@ def test_a_best_that_cannot_be_forgotten_stays(
     with pytest.raises(StorageError):
         store.forget_best()
     assert store.best() == a_run(50.0)
+
+
+def test_asking_for_the_best_never_waits_for_a_busy_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-797 review: the window asks twice a second, on its own thread.
+    LearningStore(tmp_path, GAME).save_best(a_run(50.0))
+    store = LearningStore(tmp_path, GAME)
+    refuse(monkeypatch, "read_text", store.best_path)
+    monkeypatch.setattr(busy, "PAUSE", 0.2)
+    began = time.monotonic()
+    assert store.best() is None
+    assert time.monotonic() - began < 0.15
+
+
+def refuse(monkeypatch: pytest.MonkeyPatch, name: str, *paths: Path, times: int = 10**9) -> None:
+    """``Path.<name>`` is refused for ``paths``, as Windows does while a file is open."""
+    real, left = getattr(Path, name), [times]
+
+    def refused(self: Path, *args: Any, **options: Any) -> Any:
+        if {self, *(a for a in args if isinstance(a, Path))} & set(paths) and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError("in use")
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(Path, name, refused)
+
+
+def test_a_run_is_saved_though_an_old_one_cannot_be_deleted_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LearningStore(tmp_path, GAME)
+    first = store.save_run(a_run(1.0))
+    for n in range(RUNS_KEPT - 1):
+        store.save_run(a_run(float(n)))
+    with monkeypatch.context() as patch:
+        refuse(patch, "unlink", store.runs_folder / f"{first}.json")
+        newest = store.save_run(a_run(900.0))
+    assert store.runs()[0][0] == newest
+    assert store.best() == a_run(900.0)
+    store.save_run(a_run(2.0))
+    assert len(store.runs()) == RUNS_KEPT  # it is deleted with the next one
+
+
+def test_a_run_and_a_best_are_written_though_the_file_is_busy_for_a_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LearningStore(tmp_path, GAME)
+    with monkeypatch.context() as patch:
+        refuse(patch, "replace", store.best_path, store.runs_folder / "000001.json", times=2)
+        store.save_run(a_run(5.0))
+    with monkeypatch.context() as patch:
+        refuse(patch, "replace", store.best_path, times=2)
+        assert store.save_best(a_run(6.0)) is True
+    assert LearningStore(tmp_path, GAME).best() == a_run(6.0)
+
+
+def test_a_kept_run_that_is_busy_is_not_passed_over_for_a_worse_best(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LearningStore(tmp_path, GAME)
+    good = store.save_run(a_run(500.0))
+    store.save_run(a_run(20.0))
+    store.best_path.unlink()
+    store = LearningStore(tmp_path, GAME)
+    with monkeypatch.context() as patch:
+        refuse(patch, "read_text", store.runs_folder / f"{good}.json")
+        assert store.best() is None
+    assert store.best() == a_run(500.0)

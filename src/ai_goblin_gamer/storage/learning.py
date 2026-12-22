@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
-from ai_goblin_gamer.storage.busy import patiently
+from ai_goblin_gamer.storage.busy import is_there, patiently
 
 __all__ = ["DISK_CAP", "RUNS_KEPT", "CurvePoint", "LearningStore", "Run"]
 
@@ -175,7 +175,8 @@ class LearningStore:
             temp.write_text(json.dumps(asdict(run)), encoding="utf-8")
             patiently(lambda: temp.replace(path))
             for old in [*files, path][:-RUNS_KEPT]:
-                old.unlink(missing_ok=True)
+                with contextlib.suppress(PermissionError):  # busy: it goes with the next one
+                    old.unlink(missing_ok=True)
         except OSError as exc:
             raise StorageError(f"the run can't be saved: {exc}") from exc
         with contextlib.suppress(StorageError):  # held, and written with the next one
@@ -215,12 +216,12 @@ class LearningStore:
 
     def _load_best(self) -> Run | None:
         """Read from the disk once, then held: the window asks several times a second, and on
-        Windows a file being read can't be replaced."""
+        Windows a file being read can't be replaced. Not waited for if it is busy, since the
+        window's thread asks: whoever asks next tries again."""
         if self._best_known:
             return self._best
         try:
-            self._best = patiently(lambda: _read_run(self.best_path))
-            self._best_written = True
+            self._best, self._best_written = _read_run(self.best_path), True
         except FileNotFoundError:
             self._best, self._best_written = self._best_kept(), False
         except OSError as exc:  # there may be one: not known, so nothing may replace it
@@ -233,20 +234,24 @@ class LearningStore:
     def _best_kept(self) -> Run | None:
         """The best of the kept runs, where none was marked yet (0.2.0rc12 and before); not
         one from before the starting point was saved, whose moves do not play from it."""
-        since = self.start_path.stat().st_mtime if self.start_path.is_file() else 0.0
         best: Run | None = None
-        for path in self._run_files():
-            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
-                run = _read_run(path)
-                if path.stat().st_mtime >= since and _better(run, best):
-                    best = run
+        try:
+            since = self.start_path.stat().st_mtime if is_there(self.start_path) else 0.0
+            for path in self._run_files():
+                with contextlib.suppress(FileNotFoundError, ValueError, TypeError, KeyError):
+                    run = _read_run(path)
+                    if path.stat().st_mtime >= since and _better(run, best):
+                        best = run
+        except OSError as exc:  # one is busy, and it may be the best: not known yet
+            raise StorageError(f"the kept runs can't be read: {exc}") from exc
         return best
 
     def _write_best(self, run: Run | None) -> None:
         temp = self.best_path.with_suffix(".tmp")
         try:
             temp.write_text(json.dumps(None if run is None else asdict(run)), encoding="utf-8")
-            patiently(lambda: temp.replace(self.best_path))
+            # Not for long: every copy's try may wait for this, and the next one makes it good.
+            patiently(lambda: temp.replace(self.best_path), tries=4)
         except OSError as exc:
             raise StorageError(f"the best run can't be saved: {exc}") from exc
         self._best_written = True

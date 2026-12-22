@@ -73,7 +73,8 @@ class GameStore:
             # A commit then does not wait for the disk (T-797): the window keeps findings on
             # its own thread, and a slow disk froze it. After a power cut the last writes may
             # be missing; the file is whole either way.
-            self._db.execute("PRAGMA journal_mode = WAL").fetchone()
+            with contextlib.suppress(sqlite3.OperationalError):  # a file that may only be read
+                self._db.execute("PRAGMA journal_mode = WAL").fetchone()
             self._db.execute("PRAGMA synchronous = NORMAL")
             with self._db:
                 self._db.execute(

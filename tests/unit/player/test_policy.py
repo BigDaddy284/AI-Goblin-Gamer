@@ -251,3 +251,43 @@ def test_heat_is_each_pictures_own_and_one_changes_nothing() -> None:
 def test_heat_that_makes_no_sense_is_refused(heat: object) -> None:
     with pytest.raises(InvalidValueError):
         Policy(6).act(pictures(2), heat=heat)  # type: ignore[arg-type]
+
+
+def test_a_heated_draw_asks_torch_for_no_second_softmax(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T-790, the user's PC with 0.2.0rc9: the app took 54% of a 20-thread processor and the
+    # twelve games 1 to 2% each, at half the speed of 0.2.0rc8. The heated chances were
+    # worked out with a second torch softmax, on the processor, which torch shares out among
+    # its threads however small the sum, and on Windows those threads then spin for a fifth
+    # of a second. The policy is asked many times a second, so they never stopped.
+    policy = sure_policy()
+    real, calls = torch.log_softmax, []
+
+    def counted(*args: object, **options: object) -> torch.Tensor:
+        calls.append(1)
+        return real(*args, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(torch, "log_softmax", counted)
+    policy.act(pictures(8), heat=np.full(8, 2.0, dtype=np.float32))
+    assert len(calls) == 1
+    monkeypatch.setattr(torch, "softmax", lambda *a, **k: pytest.fail("a second softmax"))
+    policy.act(pictures(8), heat=np.full(8, 2.0, dtype=np.float32))
+
+
+def test_torchs_threads_are_told_not_to_spin_between_sums() -> None:
+    # T-790: set before torch is loaded, and only if the user has not set it themselves.
+    for module, mine, want in (
+        ("policy", None, "0"),
+        ("policy", "7", "7"),
+        ("learner", None, "0"),
+    ):
+        code = (
+            f"import os, sys; import ai_goblin_gamer.player.{module}; "
+            "print(os.environ['KMP_BLOCKTIME'])"
+        )
+        env = {k: v for k, v in __import__("os").environ.items() if k != "KMP_BLOCKTIME"}
+        if mine is not None:
+            env["KMP_BLOCKTIME"] = mine
+        done = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True
+        )
+        assert done.stdout.strip() == want

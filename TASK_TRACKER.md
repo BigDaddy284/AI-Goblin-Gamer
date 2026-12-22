@@ -4419,3 +4419,13 @@ The user: "it should replay it's self to prove to it's self it can make it to th
   - The earlier brain with the 1 to 8 idle moves back at the start of spot tries (a trial only, not kept), 14 minutes: 182 tries from spots, 1 past (803), and 37 that gained nothing (the idle moves are fatal at many spots).
   - Reading: about 1 spot try in 150 to 350 clears the jump now, against 6 of 173 at once in the T-786 check, which used one hand-placed moment and idle moves. The stand gets about 650 spot tries an hour; the user's PC should get about 4,000 (900 frames a second, half the moves at spots, about 100 moves a try). Whether the learning builds on these rare clears is not shown on the stand; the user's PC is the test.
 - Not proven. Handed over as such.
+
+## T-790: the app took the processor from the games (user report, 22 December 2026)
+
+- The user's night with 0.2.0rc9 (16 hours, no errors, 62.4M to 88.0M frames): the third level went from never cleared to 33 to 100% of counted tries (usually 50 to 90%), the fourth to 7 to 22%. T-788 and T-789 did what they were for.
+- But 440 frames a second with 12 copies, against 931 with 0.2.0rc8 (2 copies: 565 against 572, the same). A PRACTICE request took 67 ms on average, against 25. The user's Task Manager: AIGoblinGamer.exe 54% of a 20-thread processor, each EmuHawk 1 to 2%.
+- Cause: T-789 worked out the heated chances with a second `torch.log_softmax`, on the processor (the first is on the graphics card). torch shares a softmax out among all its threads however small it is, and on Windows those threads spin for 200 ms afterwards; the policy is asked many times a second, so ten threads never stopped. Read here (Linux, 4 threads): `log_softmax` of a 12 x 17 tensor uses 3.95 processors, a division or a draw 1. The stand showed no difference between rc8 and rc9 (103 to 109 against 101 to 110 frames a second, 3 copies) because there everything is on the processor in both.
+- What changed, tests first: the heated chances are worked out in numpy (`test_a_heated_draw_asks_torch_for_no_second_softmax`), and `KMP_BLOCKTIME=0` is set before torch is loaded, in `player.policy` and `player.learner`, unless the user set it (`test_torchs_threads_are_told_not_to_spin_between_sums`). Both failed first.
+- Also read in the log, not yet done (next task): 220 times in 16 hours a PRACTICE request was lost and answered at once when sent again after 30 s; all the copies wait for it, about a tenth of the time.
+- Not proven on Windows; the user's next log will say (the pace line, and the app's share in Task Manager).
+- Version 0.2.0rc10.

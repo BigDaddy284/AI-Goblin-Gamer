@@ -17,6 +17,12 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+
+# Before torch is loaded (T-790): on Windows its processor threads spin for a fifth of a
+# second after every sum they share, which, asked many times a second, never ends and takes
+# the processor from the games. Told 0 they sleep at once. The user's own setting is kept.
+os.environ.setdefault("KMP_BLOCKTIME", "0")
+
 import torch
 from torch import nn
 
@@ -140,11 +146,14 @@ class Policy:
         if greedy:
             moves = log_chances.argmax(dim=-1)
         else:
-            drawn = log_chances
+            chances = log_chances.exp()
             if heat is not None and (heat != 1).any():
-                cooled = log_chances / torch.from_numpy(heat.astype(np.float32)).unsqueeze(-1)
-                drawn = torch.log_softmax(cooled, dim=-1)
-            moves = torch.multinomial(drawn.exp(), 1, generator=self._draws).squeeze(-1)
+                # In numpy, not torch (T-790): torch shares even this small sum out among
+                # its processor threads.
+                cooled = log_chances.numpy() / heat.astype(np.float32)[:, None]
+                spread = np.exp(cooled - cooled.max(axis=1, keepdims=True))
+                chances = torch.from_numpy(spread / spread.sum(axis=1, keepdims=True))
+            moves = torch.multinomial(chances, 1, generator=self._draws).squeeze(-1)
         chosen = log_chances.gather(1, moves.unsqueeze(-1)).squeeze(-1)
         return (
             moves.numpy().astype(np.int64),

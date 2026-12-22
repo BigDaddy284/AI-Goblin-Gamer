@@ -2,7 +2,7 @@
 (AC 5), by T-741 (AC 7), by T-743 (AC 8), by T-746 (AC 7), by T-748d6 (AC 9), by T-748d7
 (AC 9), by T-751c (AC 8), by T-751d (AC 12), by T-751e (AC 6), by T-752b (AC 13), by
 T-753e (AC 7), by T-755b, by T-756b (AC 10), by T-756c (AC 7), by T-768, by T-770, by
-T-783, by T-784, by T-786 and by T-788: the version is 0.2.0rc9,
+T-783, by T-784, by T-786, by T-788 and by T-790: the version is 0.2.0rc10,
 and the Windows build's zip is named for it (G1)."""
 
 from __future__ import annotations
@@ -16,12 +16,12 @@ from assemble import release_name
 from ai_goblin_gamer import __version__
 
 
-def test_g1_the_version_is_0_2_0rc9() -> None:
-    # was: "0.2.0rc8" (T-786); rc9 keeps trouble spots from before the trouble (T-788)
-    assert __version__ == "0.2.0rc9"
+def test_g1_the_version_is_0_2_0rc10() -> None:
+    # was: "0.2.0rc10" (T-788); rc10 gives the processor back to the games (T-790)
+    assert __version__ == "0.2.0rc10"
     # was: "AI-Goblin-Gamer-0.2.0rc2"; the user asked for the short name "AIGG" (19 December
     # 2026): the long one ran into the limit on path lengths when unzipped.
-    assert release_name(__version__) == "AIGG-0.2.0rc9"
+    assert release_name(__version__) == "AIGG-0.2.0rc10"
     said = subprocess.run(
         [sys.executable, "-m", "ai_goblin_gamer", "--version"],
         capture_output=True,
@@ -29,8 +29,8 @@ def test_g1_the_version_is_0_2_0rc9() -> None:
         check=True,
         timeout=60,
     )
-    assert said.stdout.strip() == "ai-goblin-gamer 0.2.0rc9"
+    assert said.stdout.strip() == "ai-goblin-gamer 0.2.0rc10"
 
 
 def test_g1_the_installed_metadata_says_so_too() -> None:
-    assert version("ai-goblin-gamer") == "0.2.0rc9"
+    assert version("ai-goblin-gamer") == "0.2.0rc10"

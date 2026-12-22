@@ -10,11 +10,16 @@ also moved towards the remembered steps that turned out better than it expected 
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, fields
 from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
+
+# Before torch is loaded, as in player.policy (T-790).
+os.environ.setdefault("KMP_BLOCKTIME", "0")
+
 import torch
 from torch import nn
 

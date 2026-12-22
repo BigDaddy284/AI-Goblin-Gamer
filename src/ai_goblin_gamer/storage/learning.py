@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
+from ai_goblin_gamer.storage.busy import patiently
 
 __all__ = ["DISK_CAP", "RUNS_KEPT", "CurvePoint", "LearningStore", "Run"]
 
@@ -172,7 +173,7 @@ class LearningStore:
         temp = path.with_suffix(".tmp")
         try:
             temp.write_text(json.dumps(asdict(run)), encoding="utf-8")
-            temp.replace(path)
+            patiently(lambda: temp.replace(path))
             for old in [*files, path][:-RUNS_KEPT]:
                 old.unlink(missing_ok=True)
         except OSError as exc:
@@ -186,6 +187,8 @@ class LearningStore:
     def best(self) -> Run | None:
         """The run from the starting point that got furthest, in practice or in play; None if
         there is none, or if its file can't be read just now."""
+        if self._best_known:  # without the lock: a write of it may be waiting for the disk
+            return self._best
         with self._best_lock, contextlib.suppress(StorageError):
             return self._load_best()
         return None
@@ -216,7 +219,8 @@ class LearningStore:
         if self._best_known:
             return self._best
         try:
-            self._best, self._best_written = _read_run(self.best_path), True
+            self._best = patiently(lambda: _read_run(self.best_path))
+            self._best_written = True
         except FileNotFoundError:
             self._best, self._best_written = self._best_kept(), False
         except OSError as exc:  # there may be one: not known, so nothing may replace it
@@ -242,7 +246,7 @@ class LearningStore:
         temp = self.best_path.with_suffix(".tmp")
         try:
             temp.write_text(json.dumps(None if run is None else asdict(run)), encoding="utf-8")
-            temp.replace(self.best_path)
+            patiently(lambda: temp.replace(self.best_path))
         except OSError as exc:
             raise StorageError(f"the best run can't be saved: {exc}") from exc
         self._best_written = True

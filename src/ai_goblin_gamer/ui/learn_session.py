@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import GameId, GoblinError, InvalidValueError
+from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.value_maps import ValueMap, file_keys, find
 
@@ -399,14 +400,14 @@ class LearnSession:
         return self._farm is not None and self._farm.status().state in ("learning", "paused")
 
     def _has_start(self) -> bool:
-        return self._store is not None and self._store.start_path.is_file()
+        return self._store is not None and is_there(self._store.start_path)
 
     def _can_learn(self) -> bool:
         return self._adapter is not None and self._map is not None and self._has_start()
 
     def _can_play(self) -> bool:
         store = self._store
-        learnt = store is not None and store.checkpoint_path.is_file()
+        learnt = store is not None and is_there(store.checkpoint_path)
         return self._can_learn() and learnt and not self._is_playing()
 
     def _status(self, curve: Sequence[CurvePoint] = ()) -> str:  # noqa: PLR0911

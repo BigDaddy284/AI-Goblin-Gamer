@@ -11,7 +11,6 @@ from collections.abc import Callable, Iterator
 
 import pytest
 from fake_bridge import Behaviour, FakeBridge
-from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication
 
 from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
@@ -30,24 +29,6 @@ def _app_log_restored() -> Iterator[None]:
     for handler in [h for h in log.handlers if h not in handlers]:
         log.removeHandler(handler)
     log.setLevel(level)
-
-
-@pytest.fixture(autouse=True)
-def _windows_let_go() -> Iterator[None]:
-    """The windows a test leaves are closed and deleted after it. Left, they pile up through
-    the run (over 700 by the test of 20,000 findings, two still with timers going), and one
-    clean-up of Python's memory then holds that test's window for seconds on a slow machine."""
-    app = QApplication.instance()
-    before = app.topLevelWidgets() if isinstance(app, QApplication) else []
-    yield
-    app = QApplication.instance()
-    if not isinstance(app, QApplication):
-        return
-    for widget in app.topLevelWidgets():
-        if widget not in before and widget.parent() is None:
-            widget.close()
-            widget.deleteLater()
-    app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
 
 @pytest.fixture(scope="session")

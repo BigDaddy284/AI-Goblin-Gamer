@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from line_game import LIVES, MAP, Line, X
@@ -589,3 +591,23 @@ def test_a_new_starting_point_forgets_the_best_run(session: LearnSession, game_f
 )
 def test_a_run_says_how_many_levels_it_cleared(levels: int, text: str) -> None:
     assert _row("000007", Run((1,), 4, 1234.0, levels, True)).text == text
+
+
+def test_a_learning_file_that_is_busy_is_still_something_to_play(
+    session: LearnSession, game_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-797: a file being replaced at that moment must not make the button do nothing.
+    opened(session, game_file)
+    session.take_over()
+    store = session._store
+    assert store is not None
+    store.checkpoint_path.write_bytes(b"x")
+    real = os.stat
+
+    def busy(path: Any, *args: Any, **options: Any) -> os.stat_result:
+        if str(path).endswith("learning.pt"):
+            raise PermissionError("in use")
+        return real(path, *args, **options)
+
+    monkeypatch.setattr(os, "stat", busy)
+    assert session._can_play() is True

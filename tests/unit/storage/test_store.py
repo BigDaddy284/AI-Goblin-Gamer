@@ -263,3 +263,17 @@ def test_t712_a_write_outside_a_transaction_is_kept_at_once_as_before(store: Gam
         store.put("finding", "c", {"x": 3})
     store.put("finding", "d", {"x": 4})  # after a transaction, a write commits by itself again
     assert seen_elsewhere(store) == {"c": {"x": 3}, "d": {"x": 4}}
+
+
+def test_a_write_does_not_wait_for_the_disk_and_is_there_after_closing(tmp_path: Path) -> None:
+    # T-797: findings are kept on the window's thread, a transaction a batch. With the usual
+    # journal each one waited for the disk several times, and a slow disk froze the window
+    # (GitHub's Windows machines: 1 to 6 seconds).
+    with GameStore(tmp_path, GAME) as store:
+        assert store._db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert store._db.execute("PRAGMA synchronous").fetchone() == (1,)  # NORMAL
+        store.put("finding", "one", {"n": 1})
+        path = store.path
+    assert [p.name for p in path.parent.iterdir()] == [path.name]  # one file again
+    with GameStore(tmp_path, GAME) as store:
+        assert store.get("finding", "one") == {"n": 1}

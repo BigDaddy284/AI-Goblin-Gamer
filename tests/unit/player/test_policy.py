@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import copy
+import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -291,3 +293,31 @@ def test_torchs_threads_are_told_not_to_spin_between_sums() -> None:
             [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True
         )
         assert done.stdout.strip() == want
+
+
+def test_a_policy_is_read_and_saved_though_its_file_is_busy_for_a_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-797: Play reads the file practice saves every little while; on Windows neither can
+    # touch it while the other has it open. "Try a new run" then sometimes did nothing.
+    path = tmp_path / "learning.pt"
+    left = {"load": 2, "replace": 2}
+    load, replace = torch.load, os.replace
+
+    def busy_load(*args: Any, **options: Any) -> Any:
+        if left["load"]:
+            left["load"] -= 1
+            raise PermissionError("in use")
+        return load(*args, **options)
+
+    def busy_replace(*args: Any, **options: Any) -> None:
+        if left["replace"]:
+            left["replace"] -= 1
+            raise PermissionError("in use")
+        replace(*args, **options)
+
+    monkeypatch.setattr(torch, "load", busy_load)
+    monkeypatch.setattr(os, "replace", busy_replace)
+    Policy(17).save(path)
+    assert Policy.load(path).moves == 17
+    assert left == {"load": 0, "replace": 0}

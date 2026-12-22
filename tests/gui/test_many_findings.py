@@ -8,6 +8,7 @@ window and a real game file, while a timer on the window's thread notes how long
 
 from __future__ import annotations
 
+import gc
 import itertools
 import time
 from collections.abc import Callable, Iterator
@@ -75,6 +76,18 @@ def recording(
         return Demonstration((step,), book, None, None, None)
 
     return demonstrate
+
+
+@pytest.fixture(autouse=True)
+def _only_its_own_objects() -> Iterator[None]:
+    """What earlier tests left in memory (1.9 million objects after the window tests before
+    this one) is set aside: one clean-up of Python's memory went through all of it and held
+    this test's window. The app has none of it. (T-794 deleted the earlier tests' windows
+    instead, which now and then crashed a later test.)"""
+    gc.collect()
+    gc.freeze()
+    yield
+    gc.unfreeze()
 
 
 @pytest.fixture

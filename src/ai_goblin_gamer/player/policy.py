@@ -27,6 +27,7 @@ import torch
 from torch import nn
 
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
+from ai_goblin_gamer.storage.busy import patiently
 
 __all__ = ["LAYERS", "SIDE", "STACK", "Policy", "PolicyError", "best_device"]
 
@@ -178,7 +179,7 @@ class Policy:
         temp = path.with_name(path.name + ".tmp")
         try:
             torch.save(content, temp)
-            os.replace(temp, path)
+            patiently(lambda: os.replace(temp, path))
         except (OSError, RuntimeError) as exc:
             temp.unlink(missing_ok=True)
             raise PolicyError(f"the policy can't be saved to {path.name}: {exc}") from None
@@ -212,7 +213,7 @@ def read_file(path: Path) -> dict[str, Any]:
     """What a policy's file holds, checked to be one. Only numbers and plain values are
     loaded from it (never code)."""
     try:
-        content = torch.load(path, map_location="cpu", weights_only=True)
+        content = patiently(lambda: torch.load(path, map_location="cpu", weights_only=True))
     except (OSError, RuntimeError, ValueError, EOFError, KeyError, pickle.UnpicklingError) as exc:
         raise PolicyError(f"the policy in {path.name} can't be read: {exc}") from None
     if (

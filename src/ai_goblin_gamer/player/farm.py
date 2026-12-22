@@ -33,6 +33,7 @@ from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
+from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
@@ -263,7 +264,7 @@ class Farm:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             raise FarmError("the farm is already running")
-        if not self._store.start_path.is_file():
+        if not is_there(self._store.start_path):
             raise FarmError("there is no starting point yet: take over the game first")
         self._stopping.clear()
         self._running.set()
@@ -454,7 +455,7 @@ class Farm:
                 )
             return
         path = self._store.checkpoint_path
-        if path.is_file():
+        if is_there(path):
             try:
                 self._learner = Learner.load(path, self._device, moves=moves)
                 kept: dict[str, Any] = read_file(path).get("farm", {})

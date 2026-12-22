@@ -19,6 +19,7 @@ from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import GoblinError
 from ai_goblin_gamer.player.policy import Policy
 from ai_goblin_gamer.player.practice_env import PracticeEnv, moves_for
+from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import LearningStore, Run
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
@@ -84,9 +85,9 @@ class LivePlayer:
     def play(self, should_stop: Callable[[], bool]) -> PlayResult:
         """Play tries until ``should_stop()`` says so (asked before every step)."""
         store = self._store
-        if not store.start_path.is_file():
+        if not is_there(store.start_path):
             raise NothingLearntError("there is no starting point yet: take over the game first")
-        if not store.checkpoint_path.is_file():
+        if not is_there(store.checkpoint_path):
             raise NothingLearntError("the lab has learnt nothing about this game yet: press Learn")
         env = PracticeEnv(
             self._adapter,
@@ -134,7 +135,7 @@ def replay(
 ) -> bool:
     """Play a kept run again from the starting point, press for press; whether it got to its
     end (False if stopped). Nothing is written to the game."""
-    if not store.start_path.is_file():
+    if not is_there(store.start_path):
         raise NothingLearntError("there is no starting point to play the run from")
     moves = moves_for(adapter.capabilities.buttons)
     if any(move >= len(moves) for move in run.moves):

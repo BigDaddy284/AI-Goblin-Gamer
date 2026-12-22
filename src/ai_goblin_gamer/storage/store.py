@@ -70,6 +70,11 @@ class GameStore:
         except sqlite3.Error as exc:
             raise StorageError(f"can't open the notebook file {self.path}: {exc}") from exc
         try:
+            # A commit then does not wait for the disk (T-797): the window keeps findings on
+            # its own thread, and a slow disk froze it. After a power cut the last writes may
+            # be missing; the file is whole either way.
+            self._db.execute("PRAGMA journal_mode = WAL").fetchone()
+            self._db.execute("PRAGMA synchronous = NORMAL")
             with self._db:
                 self._db.execute(
                     "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)"

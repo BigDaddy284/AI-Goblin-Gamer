@@ -716,9 +716,13 @@ def test_f1_the_network_file_is_beside_the_notebook_and_written_whole(tmp_path: 
         assert store.network_path == tmp_path / f"{game.game_id().key}.network.npz"
         store.save_network(b"first")
         assert store.network_path.read_bytes() == b"first"
-        assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
-            [store.path.name, store.network_path.name]
-        )
+        # was: these two files and nothing else, before the notebook kept its latest findings in
+        # a second file while it is open (T-797): SQLite's own two may be there as well.
+        its_own = {store.path.name + "-wal", store.path.name + "-shm"}
+        assert {p.name for p in tmp_path.iterdir()} - its_own == {
+            store.path.name,
+            store.network_path.name,
+        }
 
         def broken(_src: object, _dst: object) -> None:
             raise OSError("disk full")

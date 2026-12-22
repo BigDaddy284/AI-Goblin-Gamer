@@ -7,6 +7,7 @@ starting with ``R<id>``, with or without BizHawk's own length prefix.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import select
@@ -255,6 +256,10 @@ class BizHawkAdapter(EmulatorAdapter):
     write_chunk = WRITE_CHUNK
     # Extra reply time per advanced frame, on top of the normal reply timeout.
     seconds_per_frame = 0.05
+    # Seconds without a reply (on top of any for its frames) after which a request is sent
+    # again (T-791). EmuHawk loses about one in 30,000, and answers it at once when asked
+    # again; one that was only slow is still done once. The usual wait stays as long as it is.
+    ask_sooner = 1.0
     read_chunk = READ_CHUNK
 
     # --- listening ------------------------------------------------------------------------
@@ -360,6 +365,35 @@ class BizHawkAdapter(EmulatorAdapter):
         except OSError as exc:
             raise self._lose_bridge(f"the link to EmuHawk failed: {exc}") from None
 
+    def _listen(self, bridge: socket.socket, again: tuple[str, bytes] | None) -> bytes:
+        """What EmuHawk sends within the usual wait (else ``TimeoutError``). ``again`` is sent
+        again well before that wait is over: after ``ask_sooner``, twice as long, and so on."""
+        usual = bridge.gettimeout() or 0.0
+        ask_at = self.ask_sooner + max(0.0, usual - self._reply_timeout)
+        if again is None or not 0 < ask_at < usual:
+            return bridge.recv(65536)
+        began = time.monotonic()
+        waited, asked = 0.0, 1
+        try:
+            while True:
+                bridge.settimeout(min(ask_at, usual) - waited)
+                try:
+                    chunk = bridge.recv(65536)
+                    break
+                except TimeoutError:
+                    if ask_at >= usual:
+                        raise
+                self._send(bridge, again[1])
+                asked += 1
+                waited, ask_at = ask_at, ask_at * 2
+        finally:
+            with contextlib.suppress(OSError):  # the link may have been lost and closed
+                bridge.settimeout(usual)
+        if asked > 1 and chunk:
+            took = time.monotonic() - began
+            LOG.info("EmuHawk answered %s after %.1f s, asked %d times", again[0], took, asked)
+        return chunk
+
     def _fill(self, again: tuple[str, bytes] | None = None) -> None:
         """Read more from EmuHawk. ``again``: the command being waited on and its request as
         sent; when a wait runs out it is sent again (the bridge answers a request once)."""
@@ -373,7 +407,7 @@ class BizHawkAdapter(EmulatorAdapter):
         asked = 0
         while True:
             try:
-                chunk = bridge.recv(65536)
+                chunk = self._listen(bridge, None if waiting else again)
                 break
             except TimeoutError:
                 # Nothing within the usual wait, the connection still open. EmuHawk may have

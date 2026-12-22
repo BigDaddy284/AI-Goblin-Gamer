@@ -222,3 +222,62 @@ def test_a_send_that_fails_says_why(make_pair: MakePair, error: OSError, said: s
         assert not adapter.is_connected or adapter._bridge is None
     finally:
         real.close()
+
+
+def test_a_lost_request_is_asked_for_again_long_before_the_usual_wait_is_over(
+    make_pair: MakePair, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T-791, the user's night with 0.2.0rc9: 220 requests were lost, each answered at once
+    # when asked for again, but only after the practice copies' usual wait of 30 s, which
+    # all twelve copies sat through.
+    adapter, bridge = make_pair(Behaviour(deaf_until={"FRAME": 2}))
+    adapter.ask_sooner = 0.1
+    began = time.monotonic()
+    with caplog.at_level(logging.INFO, logger="ai_goblin_gamer"):
+        assert adapter.current_frame() == Frame(0)
+    assert time.monotonic() - began < USUAL - 0.1
+    sent = [text for text in bridge.received if " FRAME" in text]
+    assert len(sent) == 2
+    assert sent[0] == sent[1]  # the same request, the same id: the bridge does it once
+    assert [level for level, _ in said(caplog)] == ["INFO"]
+    assert said(caplog)[0][1].startswith("EmuHawk answered FRAME after 0.")
+    assert said(caplog)[0][1].endswith(" s, asked 2 times")
+    assert adapter.game_id().system == "PRACTICE"  # and the link goes on working
+
+
+def test_asking_sooner_changes_neither_how_long_it_waits_nor_what_is_done(
+    make_pair: MakePair,
+) -> None:
+    adapter, bridge = make_pair(Behaviour(silent={"FRAME"}))
+    adapter.ask_sooner = 0.1
+    began = time.monotonic()
+    with pytest.raises(AdapterError, match=r"EmuHawk stopped answering \(timed out\)"):
+        adapter.current_frame()
+    assert 2 * USUAL - 0.1 < time.monotonic() - began < 3 * USUAL - 0.1
+    # At 0.1, 0.2 and 0.4 s, then as before once the usual 0.5 s are over.
+    assert copies(bridge, "FRAME") == [
+        pytest.approx(at, abs=0.08) for at in (0.0, 0.1, 0.2, 0.4, 0.5)
+    ]
+
+
+def test_a_slow_step_asked_for_sooner_is_done_once(make_pair: MakePair) -> None:
+    adapter, bridge = make_pair(Behaviour(held_up={"ADVANCE": 0.35}))
+    adapter.seconds_per_frame = 0.0
+    adapter.ask_sooner = 0.1
+    assert adapter.advance_frames(3) == Frame(3)
+    assert bridge.game.frame == 3
+    assert adapter.game_id().system == "PRACTICE"  # the repeated replies are passed over
+
+
+def test_a_request_for_many_frames_is_given_their_time_before_it_is_asked_for_again(
+    make_pair: MakePair,
+) -> None:
+    adapter, bridge = make_pair(Behaviour(held_up={"ADVANCE": 0.3}))
+    adapter.seconds_per_frame = 0.1
+    adapter.ask_sooner = 0.1
+    assert adapter.advance_frames(5) == Frame(5)  # 0.5 s for the frames, then 0.1 s
+    assert copies(bridge, "ADVANCE") == [0.0]
+
+
+def test_the_app_asks_again_after_a_second() -> None:
+    assert BizHawkAdapter.ask_sooner == 1.0

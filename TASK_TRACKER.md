@@ -4429,3 +4429,12 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - Also read in the log, not yet done (next task): 220 times in 16 hours a PRACTICE request was lost and answered at once when sent again after 30 s; all the copies wait for it, about a tenth of the time.
 - Not proven on Windows; the user's next log will say (the pace line, and the app's share in Task Manager).
 - Version 0.2.0rc10.
+- The user, 22 December, with 0.2.0rc10: AIGoblinGamer.exe at 5 to 9% of the processor (was 54%). Frames a second to be read from their next log.
+- CI: the first run failed one test on Windows / Python 3.13 (`test_t1_the_window_keeps_responding_through_20000_findings`, a timer waited 6.33 s against 1.0 s; 5,727 passed); the same test passed on Windows / Python 3.11 and this change does not touch what it tests. That job was run again.
+
+## T-791: a lost request is asked for again after a second (22 December 2026)
+
+- Reading (the user's night with 0.2.0rc9): 220 PRACTICE requests of 6.35 million had no reply for the usual 30 s and were answered at once when sent again (EmuHawk loses a byte on the way in, T-631). Each held up all twelve copies: about 110 minutes of 16 hours.
+- What changed, tests first: `BizHawkAdapter._listen` sends the request again within the usual wait, after `ask_sooner` (1 s, plus the time allowed for its frames), then at twice as long, and so on. The bridge already does a request once whatever the number of copies. How long the lab waits before it warns or gives up is unchanged. `docs/bizhawk_bridge.md` says so.
+- Tests: 5 new in `tests/bizhawk/test_bizhawk_resend.py`; 3 failed first (the lost request, the times it is asked at, the app's setting), 2 guard what must not change (a slow step done once, a request for many frames given its time). 111 bridge tests pass.
+- Check on a real EmuHawk (the stand, NES 33d23c2f): with the wait forced down to 0.02 s, 295 of about 460 requests were sent two or three times; the first 100 pictures of a fixed run are the same as without (4ece8890c2b2).

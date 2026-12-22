@@ -35,6 +35,8 @@ Why: EmuHawk can lose a byte on the way in. Its `SocketServer.ReceiveString` (th
 
 **Asking again.** So when the usual wait for a reply runs out, the lab sends the same request again, with the same id, and again each time its wait so far has doubled (at 1, 2, 4, 8 … times the usual wait), until its patience runs out; with no patience it asks again once and waits the usual time once more. The bridge keeps the id and the reply line of the last request it answered: the same id again gets the same reply line again and is not carried out again (a screenshot is not sent twice). A request is therefore carried out exactly once whether its first copy was lost or EmuHawk was only held up. The lab passes over replies to requests it has already had answered; a reply to an id it hasn't sent yet is a protocol error. Copies of a request are all sent before the next request, so the bridge never sees an older id after a newer one and only needs to remember the last.
 
+**Asking sooner** (T-791). The practice copies' usual wait is 30 s, and in one night on the user's PC 220 requests (one in 30,000) were lost and each held up all twelve copies that long. So within the usual wait the lab already sends the request again after 1 s without a reply (plus the time allowed for its frames), then at 2, 4, 8 … s. How long it waits before it says so or gives up is unchanged.
+
 All text is ASCII. Names that may contain spaces or other characters (memory domains, buttons) are sent as hex of their UTF-8 bytes. Byte data is lowercase hex.
 
 ## 3. Messages

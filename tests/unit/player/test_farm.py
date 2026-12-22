@@ -668,7 +668,58 @@ def test_copies_are_added_only_while_memory_is_left(store: LearningStore) -> Non
     farm.stop()
     assert status.copies == 4  # the 5th would have begun with 4 GB left, under MEMORY_LEFT
     assert len(copies.made) == 4  # and it is not tried over and over
-    assert status.message == "4 copies are practising; more would leave too little memory free."
+    assert status.message == "More copies would leave too little memory free."
+
+
+def test_a_copy_that_fails_is_not_opened_again_while_memory_is_short(
+    store: LearningStore,
+) -> None:
+    # T-793 review: an emulator that dies for want of memory must not be started straight
+    # back into the shortage (each death also throws the rollout away).
+    Brittle.broke = False
+    short = [True]
+    copies = Copies(Brittle)
+    farm = farm_of(
+        store,
+        copies,
+        count=4,
+        free_memory=lambda: 0 if Brittle.broke and short[0] else 64 * GB,
+    )
+    farm.start()
+    wait_for(lambda: Brittle.broke)
+    done = farm.updates
+    wait_for(lambda: farm.updates >= done + 2)
+    assert farm.status().copies == 3
+    assert len(copies.made) == 4
+    assert "More copies would leave too little memory free." in farm.status().message
+    short[0] = False
+    wait_for(lambda: farm.status().copies == 4)
+
+
+def test_a_farm_told_to_stop_opens_no_more_copies(store: LearningStore) -> None:
+    # T-793 review: closing the window while 18 emulators are being started must not wait for
+    # all of them.
+    opening, go_on = threading.Event(), threading.Event()
+    made: list[int] = []
+
+    def slow(index: int) -> Line:
+        made.append(index)
+        opening.set()
+        assert go_on.wait(60)
+        game = Line()
+        game.connect()
+        return game
+
+    farm = Farm(slow, 6, store, MAP, rollout=ROLLOUT, hold=HOLD, free_memory=lambda: 64 * GB)
+    _MADE.append(farm)
+    farm.start()
+    assert opening.wait(60)
+    stopping = threading.Thread(target=farm.stop)
+    stopping.start()
+    wait_for(farm._stopping.is_set)
+    go_on.set()
+    stopping.join(60)
+    assert made == [0]
 
 
 def test_two_copies_practise_however_little_memory_is_left(store: LearningStore) -> None:
@@ -695,6 +746,7 @@ def test_a_computer_that_does_not_say_its_free_memory_gets_twelve_copies_at_most
     farm.start()
     wait_for(lambda: farm.updates >= 1)
     assert farm.status().copies == 12
+    assert farm.status().message == "This computer does not say if it has memory for more copies."
 
 
 def test_the_free_memory_of_this_computer_is_read() -> None:

@@ -374,6 +374,8 @@ class Farm:
             if time.monotonic() - self._tried.get(index, -self._retry) < self._retry:
                 problems.append(f"copy {index} would not start")
                 continue
+            if self._stopping.is_set():
+                return
             if not self._room():
                 short = True
                 break
@@ -383,8 +385,9 @@ class Farm:
                 problems.append(problem)
         if short and not problems:
             self._copy_note = (
-                f"{len(self._copies)} copies are practising; more would leave too little "
-                "memory free."
+                "This computer does not say if it has memory for more copies."
+                if self._free_memory() is None
+                else "More copies would leave too little memory free."
             )
         elif not problems:
             self._copy_note = ""
@@ -507,6 +510,9 @@ class Farm:
         if failed:
             for index in failed:
                 self._close(index)
+                if not self._room():  # perhaps why it failed; opened when there is (T-793)
+                    self._event_note = f"Copy {index} stopped."
+                    continue
                 problem = self._open(index)
                 self._event_note = (
                     f"Copy {index} stopped and was started again."

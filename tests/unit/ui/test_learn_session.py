@@ -17,6 +17,12 @@ from ai_goblin_gamer.storage.learning import CurvePoint
 from ai_goblin_gamer.ui.learn_session import SOURCE_MAP, STUCK, LearnSession, SessionView, stuck
 
 BODY = b"a made-up game file" * 20
+FARM = {  # the memory is said to be free whatever this computer has (T-793)
+    "rollout": 8,
+    "checkpoint_seconds": 0.0,
+    "max_steps": 5,
+    "free_memory": lambda: 64 << 30,
+}
 
 
 class Maker:
@@ -86,7 +92,7 @@ def session(tmp_path: Path, maps: Path, maker: Maker) -> Iterator[LearnSession]:
         maps_folder=maps,
         cpus=8,
         device="cpu",
-        farm_settings={"rollout": 8, "checkpoint_seconds": 0.0, "max_steps": 5},
+        farm_settings=FARM,
         play_settings={"pace": 0.0},
     )
     yield made
@@ -276,7 +282,7 @@ def test_what_was_learnt_is_there_again_next_time(
             maps_folder=maps,
             cpus=8,
             device="cpu",
-            farm_settings={"rollout": 8, "checkpoint_seconds": 0.0, "max_steps": 5},
+            farm_settings=FARM,
         )
 
     first = new()
@@ -347,7 +353,7 @@ def test_learning_from_a_frozen_moment_says_so(tmp_path: Path, maps: Path, game_
         maps_folder=maps,
         cpus=8,
         device="cpu",
-        farm_settings={"rollout": 8, "checkpoint_seconds": 0.0, "max_steps": 5},
+        farm_settings=FARM,
     )
     try:
         opened(session, game_file)
@@ -394,7 +400,7 @@ def test_a_copy_let_go_of_while_learning_is_closed(
         maps_folder=maps,
         cpus=8,
         device="cpu",
-        farm_settings={"rollout": 8, "checkpoint_seconds": 0.0, "max_steps": 5},
+        farm_settings=FARM,
     )
     try:
         opened(session, game_file)

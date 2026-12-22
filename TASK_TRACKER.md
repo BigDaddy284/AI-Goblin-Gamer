@@ -4447,3 +4447,4 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - Review of T-790 to T-792 (a fresh reviewer): nothing critical. Fixed: a test's times were too tight for Windows (0.08 s, now 0.2 s, the count exact); the log's "asked N times" left out the copies sent within the usual wait (`test_every_copy_sent_is_counted_in_what_the_log_says`, failed first); a wrong "was:" note.
 - 0.2.0rc10 merged to `main` (21cfbce) after its re-run passed on all four.
 - Version 0.2.0rc11 (T-791 and T-792).
+- Reading, the user's PC with 0.2.0rc10 (22 December, 12:54 to 13:59, 12 copies): 604 to 944 frames a second, 793 on average (440 with 0.2.0rc9), PRACTICE 26 ms (67), no errors. 19 lost requests of 30 s each in those 65 minutes, about a seventh of the time: what T-791 is for. T-790 is proven on Windows.

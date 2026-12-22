@@ -4486,3 +4486,5 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - The best run is the lab's own presses, made in its own practice (CLAUDE.md §3).
 - `trim` never deletes the best run. Older tests of Play, the folder's size and the words changed with "was:" notes.
 - Version 0.2.0rc13.
+- On a real EmuHawk (our stand, NES 33d23c2f, the user's own learning of 22 December): in 3 minutes the hidden copies' best run was 1,421 moves, 6,481 gained, 2 levels; played again in the shown EmuHawk from the starting point it gave the same ground, levels and lost life.
+- Fresh review of 1deaa2d (nothing critical), fixed tests first: the best run is read from the disk once and then held, so the window's asking can't stop it being replaced on Windows, and a write that fails is made good by the next one; a best that can't be read just now is never replaced by a worse run; the best is forgotten before a new starting point is saved (and put back if that fails); kept runs older than the starting point don't stand in for the best. The README says Play makes live tries while there is no best run.

@@ -221,8 +221,14 @@ class LearnSession:
             return
         try:
             adapter.take_over()
-            adapter.save_state_file(store.start_path)
-            store.forget_best()  # made from the old starting point
+            best = store.best()
+            store.forget_best()  # made from the old starting point, so first: it must not stay
+            try:
+                adapter.save_state_file(store.start_path)
+            except GoblinError:
+                if best is not None:
+                    store.save_best(best)
+                raise
             self._note = ""
         except GoblinError as exc:
             self._note = f"The starting point could not be saved: {exc}"

@@ -255,7 +255,7 @@ class Farm:
         self._frames = self._attempts = self._session_frames = 0
         self._seconds = self._session_seconds = 0.0
         self._last_point: CurvePoint | None = None
-        self._copy_note = self._event_note = self._save_note = ""
+        self._copy_note = self._event_note = self._save_note = self._best_note = ""
         self.updates = 0
 
     # --- what the window asks -----------------------------------------------------------------
@@ -268,7 +268,7 @@ class Farm:
         self._stopping.clear()
         self._running.set()
         self._session_frames, self._session_seconds = 0, 0.0
-        self._copy_note = self._event_note = self._save_note = ""
+        self._copy_note = self._event_note = self._save_note = self._best_note = ""
         self._state = "learning"
         self._thread = threading.Thread(target=self._run, name="practice farm", daemon=True)
         self._thread.start()
@@ -297,7 +297,9 @@ class Farm:
     def status(self) -> FarmStatus:
         rate = self._session_frames / self._session_seconds * 3600 if self._session_seconds else 0.0
         message = " ".join(
-            note for note in (self._copy_note, self._event_note, self._save_note) if note
+            note
+            for note in (self._copy_note, self._event_note, self._save_note, self._best_note)
+            if note
         )
         return FarmStatus(
             self._state,
@@ -593,8 +595,9 @@ class Farm:
         run = Run(attempt.moves, hold, gained, attempt.levels, attempt.lost_life)
         try:
             self._store.save_best(run)
+            self._best_note = ""
         except StorageError as exc:
-            self._event_note = f"The best run could not be saved: {exc}."
+            self._best_note = f"The best run could not be saved: {exc}."
 
     @staticmethod
     def _step(copy: _Copy, move: int) -> tuple[Picture, float, bool, Attempt | None] | None:

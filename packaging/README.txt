@@ -65,6 +65,7 @@ Getting started
 7. Press "Play its best run" at any time. Your EmuHawk shows the furthest
    run the lab has made so far from your starting point, in practice or in
    play: its own button presses, made again. Press "Stop" to end it.
+   While there is no best run yet, it plays live instead.
    To see it play afresh, press "Last 100 runs" and then "Try a new run":
    it plays live, reacting to what is on the screen, so a try may get
    further than its best run or not so far.

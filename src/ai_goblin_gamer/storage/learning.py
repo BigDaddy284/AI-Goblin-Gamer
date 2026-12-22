@@ -120,6 +120,8 @@ class LearningStore:
         self.curve_path = self.root / "curve.jsonl"
         self.best_path = self.root / "best.json"
         self._best_lock = threading.Lock()  # practice and play may both have a best run
+        self._best: Run | None = None
+        self._best_known = self._best_written = False  # read from the disk; on it as held
         try:
             self.runs_folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -175,33 +177,30 @@ class LearningStore:
                 old.unlink(missing_ok=True)
         except OSError as exc:
             raise StorageError(f"the run can't be saved: {exc}") from exc
-        self.save_best(run)
+        with contextlib.suppress(StorageError):  # held, and written with the next one
+            self.save_best(run)
         return run_id
 
     # --- the best run (T-796) -----------------------------------------------------------------
 
     def best(self) -> Run | None:
-        """The run from the starting point that got furthest, in practice or in play; the best
-        of the kept runs where none was marked yet (0.2.0rc12 and before)."""
-        try:
-            return _read_run(self.best_path)
-        except FileNotFoundError:
-            kept: Run | None = None
-            for _, run in reversed(self.runs()):
-                kept = run if _better(run, kept) else kept
-            return kept
-        except (OSError, ValueError, TypeError, KeyError):
-            return None  # forgotten, or damaged
+        """The run from the starting point that got furthest, in practice or in play; None if
+        there is none, or if its file can't be read just now."""
+        with self._best_lock, contextlib.suppress(StorageError):
+            return self._load_best()
+        return None
 
     def save_best(self, run: Run) -> bool:
-        """Keep ``run`` as the best if it got further than the best so far; whether it did."""
+        """Keep ``run`` as the best if it got further than the best so far; whether it did.
+        If the disk won't take it, it is still the best, and the next call writes it."""
         if not isinstance(run, Run):
             raise InvalidValueError("a run to save is a Run")
         with self._best_lock:
-            best = self.best()
-            better = _better(run, best)
-            if better or not self.best_path.exists():
-                self._write_best(run if better else best)
+            better = _better(run, self._load_best())
+            if better:
+                self._best, self._best_written = run, False
+            if not self._best_written:
+                self._write_best(self._best)
             return better
 
     def forget_best(self) -> None:
@@ -209,6 +208,35 @@ class LearningStore:
         those of the runs kept so far."""
         with self._best_lock:
             self._write_best(None)
+            self._best, self._best_known = None, True
+
+    def _load_best(self) -> Run | None:
+        """Read from the disk once, then held: the window asks several times a second, and on
+        Windows a file being read can't be replaced."""
+        if self._best_known:
+            return self._best
+        try:
+            self._best, self._best_written = _read_run(self.best_path), True
+        except FileNotFoundError:
+            self._best, self._best_written = self._best_kept(), False
+        except OSError as exc:  # there may be one: not known, so nothing may replace it
+            raise StorageError(f"the best run can't be read: {exc}") from exc
+        except (ValueError, TypeError, KeyError):  # forgotten, or damaged
+            self._best, self._best_written = None, True
+        self._best_known = True
+        return self._best
+
+    def _best_kept(self) -> Run | None:
+        """The best of the kept runs, where none was marked yet (0.2.0rc12 and before); not
+        one from before the starting point was saved, whose moves do not play from it."""
+        since = self.start_path.stat().st_mtime if self.start_path.is_file() else 0.0
+        best: Run | None = None
+        for path in self._run_files():
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+                run = _read_run(path)
+                if path.stat().st_mtime >= since and _better(run, best):
+                    best = run
+        return best
 
     def _write_best(self, run: Run | None) -> None:
         temp = self.best_path.with_suffix(".tmp")
@@ -217,6 +245,7 @@ class LearningStore:
             temp.replace(self.best_path)
         except OSError as exc:
             raise StorageError(f"the best run can't be saved: {exc}") from exc
+        self._best_written = True
 
     def runs(self) -> list[tuple[str, Run]]:
         """The kept runs, newest first; a damaged file is left out."""

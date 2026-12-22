@@ -3,6 +3,7 @@ far it got over time, and the last five runs."""
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -257,6 +258,7 @@ def test_runs_kept_before_there_was_a_best_count(tmp_path: Path) -> None:
     store.save_run(a_run(500.0))
     store.save_run(a_run(20.0))
     store.best_path.unlink()  # as 0.2.0rc12 leaves it
+    store = LearningStore(tmp_path, GAME)
     assert store.best() == a_run(500.0)
     assert store.save_best(a_run(30.0)) is False
     assert store.best() == a_run(500.0)
@@ -284,3 +286,74 @@ def test_a_damaged_best_is_as_none_and_is_replaced(tmp_path: Path) -> None:
 def test_only_a_run_can_be_the_best(tmp_path: Path) -> None:
     with pytest.raises(InvalidValueError):
         LearningStore(tmp_path, GAME).save_best("the best")  # type: ignore[arg-type]
+
+
+def test_runs_older_than_the_starting_point_do_not_stand_in_for_the_best(tmp_path: Path) -> None:
+    # T-796 review: a user of 0.2.0rc12 who took over again has runs from the old start.
+    store = LearningStore(tmp_path, GAME)
+    old = store.save_run(a_run(500.0))
+    store.save_run(a_run(20.0))
+    store.best_path.unlink()
+    store.start_path.write_bytes(b"a new start")
+    then = store.start_path.stat().st_mtime - 60
+    os.utime(store.runs_folder / f"{old}.json", (then, then))
+    os.utime(store.start_path, (then + 30, then + 30))
+    assert LearningStore(tmp_path, GAME).best() == a_run(20.0)
+
+
+def test_the_best_is_not_lost_when_its_file_cannot_be_written_or_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-796 review: on Windows a file another program has open can be neither replaced nor read.
+    store = LearningStore(tmp_path, GAME)
+    store.save_best(a_run(50.0))
+    real = Path.replace
+
+    def busy(self: Path, target: Path) -> Path:
+        if Path(target) == store.best_path:
+            raise PermissionError("in use")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", busy)
+    with pytest.raises(StorageError, match="in use"):
+        store.save_best(a_run(70.0))
+    assert store.best() == a_run(70.0)  # it is still known,
+    assert store.save_run(a_run(90.0))  # a run of play is still kept,
+    monkeypatch.setattr(Path, "replace", real)
+    assert store.save_best(a_run(1.0)) is False  # and the next time it can, it is written
+    assert LearningStore(tmp_path, GAME).best() == a_run(90.0)
+
+
+def test_a_best_that_cannot_be_read_now_is_not_replaced_by_a_worse_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    LearningStore(tmp_path, GAME).save_best(a_run(50.0))
+    store = LearningStore(tmp_path, GAME)
+    real = Path.read_text
+
+    def busy(self: Path, *args: Any, **options: Any) -> str:
+        if self == store.best_path:
+            raise PermissionError("in use")
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(Path, "read_text", busy)
+    assert store.best() is None
+    with pytest.raises(StorageError, match="in use"):
+        store.save_best(a_run(1.0))
+    monkeypatch.setattr(Path, "read_text", real)
+    assert store.best() == a_run(50.0)
+
+
+def test_a_best_that_cannot_be_forgotten_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.save_best(a_run(50.0))
+
+    def busy(self: Path, target: Path) -> Path:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "replace", busy)
+    with pytest.raises(StorageError):
+        store.forget_best()
+    assert store.best() == a_run(50.0)

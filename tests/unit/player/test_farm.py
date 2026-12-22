@@ -796,6 +796,8 @@ def test_only_a_try_from_the_start_can_be_the_best_and_only_a_better_one(
 def test_a_best_run_that_cannot_be_written_does_not_stop_the_practice(
     store: LearningStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    real = store.save_best
+
     def full(_run: object) -> bool:
         raise StorageError("the disk is full")
 
@@ -805,3 +807,5 @@ def test_a_best_run_that_cannot_be_written_does_not_stop_the_practice(
     wait_for(lambda: farm.status().attempts >= 10)
     wait_for(lambda: "The best run could not be saved" in farm.status().message)
     assert farm.status().state == "learning"
+    monkeypatch.setattr(store, "save_best", real)
+    wait_for(lambda: "best run" not in farm.status().message)

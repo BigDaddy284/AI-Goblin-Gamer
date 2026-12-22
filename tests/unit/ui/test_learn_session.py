@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from line_game import LIVES, MAP, Line, X
 
-from ai_goblin_gamer.core import AdapterError, Button
+from ai_goblin_gamer.core import AdapterError, Button, StorageError
 from ai_goblin_gamer.storage.learning import CurvePoint, Run
 from ai_goblin_gamer.ui.learn_session import (
     SOURCE_MAP,
@@ -496,16 +496,62 @@ def test_play_shows_the_best_run_once_and_says_how_far_it_got(
     assert game.wrote is False
 
 
-def test_the_best_run_comes_from_practice_too(session: LearnSession, game_file: Path) -> None:
+def test_the_best_run_comes_from_practice_too(
+    session: LearnSession, game_file: Path, maker: Maker
+) -> None:
     opened(session, game_file)
     session.take_over()
     assert session.view().best == ""
     session.learn()
-    wait_for(lambda: session.view().best != "")
+    wait_for(lambda: session.view().best != "" and session.view().can_play)
+    session.pause()
+    wait_for(lambda: session.view().paused)
+    game = maker.shown[0]
+    before = game.frame
     session.play()
-    wait_for(lambda: "Showing its best run" in session.view().status or not session.view().playing)
     wait_for(lambda: not session.view().playing)
-    assert session.view().runs == ()
+    assert game.frame != before  # it was played in the shown game,
+    assert session.view().runs == ()  # and is not a new run
+
+
+def test_a_starting_point_that_cannot_be_saved_keeps_the_best_run(
+    session: LearnSession, game_file: Path, maker: Maker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T-796 review: the best run belongs to the starting point that is on disk.
+    opened(session, game_file)
+    session.take_over()
+    store = session._store
+    assert store is not None
+    store.save_run(Run((0, 4, 2), 4, 8.0, 0, True))
+
+    def full(self: Line, path: Path) -> None:
+        raise AdapterError("the disk is full")
+
+    monkeypatch.setattr(Line, "_do_save_state_file", full)
+    session.take_over()
+    assert "could not be saved" in session.view().status
+    assert store.best() == Run((0, 4, 2), 4, 8.0, 0, True)
+
+
+def test_the_best_run_is_forgotten_before_a_new_starting_point_is_saved(
+    session: LearnSession, game_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    store = session._store
+    assert store is not None
+    was = store.start_path.read_bytes()
+
+    def busy() -> None:
+        raise StorageError("the best run can't be saved: in use")
+
+    monkeypatch.setattr(store, "forget_best", busy)
+    game = session._adapter
+    assert isinstance(game, Line)
+    game.ram[X] = 99
+    session.take_over()
+    assert "could not be saved" in session.view().status
+    assert store.start_path.read_bytes() == was
 
 
 def test_with_no_best_run_yet_play_makes_a_try(

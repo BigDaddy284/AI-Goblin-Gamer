@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -88,6 +88,9 @@ class Attempt:
     levels: int
     lost_life: bool
     from_start: bool = True  # False for a try begun at a trouble spot: it proves nothing
+    # Every move of a try from the start, the idle ones that began it too: it can be shown
+    # again from them (T-796). None from a spot: its beginning is nowhere on disk.
+    moves: tuple[int, ...] = field(default=(), compare=False, repr=False)
 
 
 def _word(button: Button) -> str:
@@ -201,6 +204,7 @@ class PracticeEnv:
         self._rules: dict[str, DoneRule] = {}
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
+        self._made: list[int] = []  # this try's moves so far
         # Trouble spots need a way to keep a moment, and a lives count to see a death by.
         self._spotting = (
             bool(spots)
@@ -312,6 +316,7 @@ class PracticeEnv:
         }
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
+        self._made = [0] * self.idle_begun
         self.screen = screen
         self._frames = [shrink(screen)] * STACK
         return np.concatenate(self._frames)
@@ -329,6 +334,7 @@ class PracticeEnv:
         before, now = self._values, self._read()
         self._values = now
         reward, lost = self._reward(before, now)
+        self._made.append(int(move))
         self._steps += 1
         self._idle = 0 if reward > 0 else self._idle + 1
         if reward > 0:
@@ -336,7 +342,13 @@ class PracticeEnv:
         over = any(_true(rule, now[name]) for name, rule in self._rules.items())
         if lost or over or self._idle >= self._idle_steps or self._steps >= self._max_steps:
             attempt = Attempt(
-                self._progress, self._score, self._steps, self._levels, lost, self._from_start
+                self._progress,
+                self._score,
+                self._steps,
+                self._levels,
+                lost,
+                self._from_start,
+                tuple(self._made) if self._from_start else (),
             )
             if self._spotting:
                 self._end_try(lost)

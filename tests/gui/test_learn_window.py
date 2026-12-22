@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QWidget,
 )
 
 from ai_goblin_gamer.adapters import ScreenImage
@@ -116,9 +117,13 @@ def label(window: LearnWindow, name: str) -> QLabel:
     return found
 
 
+def words_on(page: QWidget) -> set[str]:
+    labels = {label.text() for label in page.findChildren(QLabel)}
+    return labels | {b.text() for b in page.findChildren(QAbstractButton)}
+
+
 def words(window: LearnWindow) -> set[str]:
-    labels = {label.text() for label in window.findChildren(QLabel)}
-    return labels | {b.text() for b in window.findChildren(QAbstractButton)}
+    return words_on(window)
 
 
 def test_the_window_carries_the_mock_ups_words(window: LearnWindow, session: Session) -> None:
@@ -138,7 +143,7 @@ def test_the_window_carries_the_mock_ups_words(window: LearnWindow, session: Ses
         "I'm at the PC",
         "I'm away",
         "3 · PLAY",
-        "Play what it has learnt",
+        "Play its best run",  # was: "Play what it has learnt" (the user, T-796)
         # was: "Plays live in EmuHawk at normal speed. Works any time, even mid-learning." as
         # a line of its own; from T-772 it is the Play button's tooltip (see below).
         "SO FAR",
@@ -239,7 +244,7 @@ def test_play_becomes_stop_while_it_plays(window: LearnWindow, session: Session)
     play = button(window, "play")
     assert not play.isEnabled()  # nothing learnt yet
     show(window, session, READY)
-    assert (play.text(), play.isEnabled()) == ("Play what it has learnt", True)
+    assert (play.text(), play.isEnabled()) == ("Play its best run", True)
     play.click()
     assert session.calls == [("play",)]
     show(window, session, replace(READY, playing=True, can_play=False))
@@ -287,17 +292,58 @@ def test_what_it_knows_lists_each_fact_with_where_it_came_from(
     assert window.pages.currentIndex() == 1
     shown = words(window)
     assert {"Lives", "lives, at 0x0020 in the game's memory", "From a value map"} <= shown
-    assert "Only the newest 5 are kept. Keep copies one to a folder that is never cleaned." in shown
+    # was: the runs were on this page too. The user, 22 December 2026: "i click What i know and
+    # Last 100 runs and it takes me to the same page, please split" (T-795)
+    page = window.pages.currentWidget()
+    assert page is not None
+    assert "What it knows about this game" in words_on(page)
+    assert not [text for text in words_on(page) if "run" in text.lower()]
     button(window, "back").click()
     assert window.pages.currentIndex() == 0
 
 
-def test_last_five_runs_can_be_watched_and_kept(
+def test_the_last_runs_have_a_page_of_their_own(window: LearnWindow, session: Session) -> None:
+    show(window, session, replace(LEARNING, best="Its best run got 240, cleared 2 levels."))
+    button(window, "runs").click()
+    page = window.pages.currentWidget()
+    assert page is not None
+    assert page is not window.pages.widget(1)
+    shown = words_on(page)
+    assert {
+        "Its last 100 runs",
+        "Its best run got 240, cleared 2 levels.",
+        "Try a new run",
+        "Run 7: got 120, lost a life",
+        # was: "Only the newest 5 are kept. ..."
+        "Only the newest 100 are kept. Keep copies one to a folder that is never cleaned.",
+    } <= shown
+    assert "Lives" not in shown
+    back = page.findChild(QAbstractButton, "runs_back")
+    assert back is not None
+    back.click()
+    assert window.pages.currentIndex() == 0
+
+
+def test_try_a_new_run_becomes_stop_while_it_plays(window: LearnWindow, session: Session) -> None:
+    show(window, session, OPEN)
+    fresh = button(window, "try_new")
+    assert not fresh.isEnabled()  # nothing learnt yet
+    show(window, session, READY)
+    assert (fresh.text(), fresh.isEnabled()) == ("Try a new run", True)
+    fresh.click()
+    assert session.calls == [("try_new",)]
+    show(window, session, replace(READY, playing=True, can_play=False))
+    assert (fresh.text(), fresh.isEnabled()) == ("Stop", True)
+    fresh.click()
+    assert session.calls[-1] == ("stop_play",)
+
+
+def test_the_last_runs_can_be_watched_and_kept(
     window: LearnWindow, session: Session, tmp_path: Path
 ) -> None:
     show(window, session, LEARNING)
     button(window, "runs").click()
-    assert window.pages.currentIndex() == 1
+    assert window.pages.currentIndex() == 2  # was: 1, the page of what it knows (T-795)
     assert {"Run 7: got 120, lost a life", "Run 6: got 80"} <= words(window)
     button(window, "watch_000007").click()
     assert session.calls == [("watch", "000007")]
@@ -472,7 +518,9 @@ def test_the_controls_fit_a_modest_window_without_scrolling(
     play = window.findChild(QPushButton, "play")
     assert play is not None
     assert play.toolTip() == (
-        "Plays live in EmuHawk at normal speed. Works any time, even mid-learning."
+        # was: "Plays live in EmuHawk at normal speed. Works any time, even mid-learning."
+        "Shows the furthest run it has made from your starting point, in EmuHawk at normal "
+        "speed. Works any time, even mid-learning."
     )
 
 

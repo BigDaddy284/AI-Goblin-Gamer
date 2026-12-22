@@ -4467,3 +4467,22 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - Version 0.2.0rc12 (T-793).
 - Fresh review of f207367 (nothing critical), fixed tests first: a copy that fails is opened again only when there is memory for it; the session tests no longer depend on the machine's free memory (they pass with 3 GB said to be free); the message no longer gives the count twice, and says so where free memory is not known; a farm told to stop opens no more copies (closing the window during start-up waited for all of them); the clean-up of windows has its own test (`tests/gui/test_windows_let_go.py`, which fails without the fixture).
 - b8f0874 (0.2.0rc12): CI green on all four machines (Windows and Linux, Python 3.11 and 3.13), both Windows builds and their self-checks passed; merged to `main` on 22 December 2026.
+
+## Reading: 0.2.0rc11 on the user's PC, 22 December 2026, 15:09 to 21:09
+
+- NES 33d23c2f. No errors. Longest answer from EmuHawk 1,515 ms, 73 of 4.5 million over 900 ms: a lost request now costs about a second, not thirty (T-791).
+- Pace by the hour with 12 copies: 1,046, 785, 920, 957, 1,060 and 1,067 frames a second (rc10: 793 on average).
+- 88.9M to 111.4M frames. The fourth level went from about 1 try in 10 (0.00 to 0.13 before 95M) to 0.22 to 0.48 (0.36 on average after it).
+
+## T-795: a page each for what it knows and for the runs (user request, 22 December 2026)
+
+- The user: "can we tidy up the GUI, i click What i know and Last 100 runs and it takes me to the same page, please split."
+- What changed, tests first: page 1 is what the lab knows, page 2 its last 100 runs, each with its own Back. The runs' heading and note still said 5; they now follow `RUNS_KEPT`. A run says how many levels it cleared (it said "a level" for any number).
+
+## T-796: Play shows the best run (user request, 22 December 2026)
+
+- The user: "when i click play what it has learnt can it play only it's best run?" Play made fresh tries, each with moves drawn by chance, so mostly worse than the best.
+- What changed, tests first: a try from the starting point carries its moves (`Attempt.moves`; a try from a trouble spot carries none, since its beginning is nowhere on disk). The farm offers each to `LearningStore.save_best`, which keeps the one with most levels, then most ground, in `best.json`; a run made in play counts too. "Play its best run" (was "Play what it has learnt") plays those moves again from the starting point, once. With none yet it makes a try, as before. "Try a new run", on the runs' page, is the old Play. A new starting point forgets the best run. Where rc12 or before left no best, the best of the kept runs stands in.
+- The best run is the lab's own presses, made in its own practice (CLAUDE.md §3).
+- `trim` never deletes the best run. Older tests of Play, the folder's size and the words changed with "was:" notes.
+- Version 0.2.0rc13.

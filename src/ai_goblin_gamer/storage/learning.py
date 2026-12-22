@@ -4,11 +4,12 @@
 - ``learning.pt``: the learner's file, written by ``player.learner`` (never read here);
 - ``curve.jsonl``: how far the lab got over time, a line a point;
 - ``runs/``: the last ``RUNS_KEPT`` runs, as the moves the lab made. Older ones are deleted
-  as new ones come; a run the user wants is copied out with ``keep_run``.
+  as new ones come; a run the user wants is copied out with ``keep_run``;
+- ``best.json``: the run from the starting point that got furthest, in practice or in play.
 
 ``trim`` holds the folder under a cap by deleting what can be made again (a cut-off save,
-then the oldest runs); the learning itself, the starting point and the curve are never
-deleted. Storage knows nothing about emulators or learners: paths and plain records only.
+then the oldest runs); the learning itself, the starting point, the curve and the best run
+are never deleted. Storage knows nothing about emulators or learners: paths and plain records only.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import json
 import math
 import re
 import shutil
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -96,6 +98,16 @@ class Run:
             raise InvalidValueError("lost_life must be True or False")
 
 
+def _better(run: Run, than: Run | None) -> bool:
+    """A level further beats any amount of ground."""
+    return than is None or (run.levels, run.progress) > (than.levels, than.progress)
+
+
+def _read_run(path: Path) -> Run:
+    record = json.loads(path.read_text(encoding="utf-8"))
+    return Run(**{**record, "moves": tuple(record["moves"])})
+
+
 class LearningStore:
     def __init__(self, folder: Path, game: GameId) -> None:
         if not isinstance(game, GameId):
@@ -106,6 +118,8 @@ class LearningStore:
         self.checkpoint_path = self.root / "learning.pt"
         self.start_path = self.root / "start.State"
         self.curve_path = self.root / "curve.jsonl"
+        self.best_path = self.root / "best.json"
+        self._best_lock = threading.Lock()  # practice and play may both have a best run
         try:
             self.runs_folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -161,15 +175,55 @@ class LearningStore:
                 old.unlink(missing_ok=True)
         except OSError as exc:
             raise StorageError(f"the run can't be saved: {exc}") from exc
+        self.save_best(run)
         return run_id
+
+    # --- the best run (T-796) -----------------------------------------------------------------
+
+    def best(self) -> Run | None:
+        """The run from the starting point that got furthest, in practice or in play; the best
+        of the kept runs where none was marked yet (0.2.0rc12 and before)."""
+        try:
+            return _read_run(self.best_path)
+        except FileNotFoundError:
+            kept: Run | None = None
+            for _, run in reversed(self.runs()):
+                kept = run if _better(run, kept) else kept
+            return kept
+        except (OSError, ValueError, TypeError, KeyError):
+            return None  # forgotten, or damaged
+
+    def save_best(self, run: Run) -> bool:
+        """Keep ``run`` as the best if it got further than the best so far; whether it did."""
+        if not isinstance(run, Run):
+            raise InvalidValueError("a run to save is a Run")
+        with self._best_lock:
+            best = self.best()
+            better = _better(run, best)
+            if better or not self.best_path.exists():
+                self._write_best(run if better else best)
+            return better
+
+    def forget_best(self) -> None:
+        """For a new starting point: moves made from the old one do not play from it, nor do
+        those of the runs kept so far."""
+        with self._best_lock:
+            self._write_best(None)
+
+    def _write_best(self, run: Run | None) -> None:
+        temp = self.best_path.with_suffix(".tmp")
+        try:
+            temp.write_text(json.dumps(None if run is None else asdict(run)), encoding="utf-8")
+            temp.replace(self.best_path)
+        except OSError as exc:
+            raise StorageError(f"the best run can't be saved: {exc}") from exc
 
     def runs(self) -> list[tuple[str, Run]]:
         """The kept runs, newest first; a damaged file is left out."""
         found = []
         for path in reversed(self._run_files()):
             try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-                found.append((path.stem, Run(**{**record, "moves": tuple(record["moves"])})))
+                found.append((path.stem, _read_run(path)))
             except (OSError, ValueError, TypeError, KeyError):
                 continue
         return found

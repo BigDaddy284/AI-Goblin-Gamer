@@ -3,6 +3,7 @@ far it got over time, and the last five runs."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -141,7 +142,9 @@ def test_size_counts_every_file(tmp_path: Path) -> None:
     store.checkpoint_path.write_bytes(bytes(1000))
     store.start_path.write_bytes(bytes(300))
     store.save_run(a_run())
-    assert store.size_bytes() == 1300 + (store.runs_folder / "000001.json").stat().st_size
+    # was: without the best run, which a first run now also is (T-796)
+    runs = (store.runs_folder / "000001.json").stat().st_size + store.best_path.stat().st_size
+    assert store.size_bytes() == 1300 + runs
 
 
 def test_trim_removes_leftovers_then_the_oldest_runs_and_never_the_learning(tmp_path: Path) -> None:
@@ -152,7 +155,8 @@ def test_trim_removes_leftovers_then_the_oldest_runs_and_never_the_learning(tmp_
     (store.root / "learning.pt.tmp").write_bytes(bytes(2000))  # a save that was cut off
     ids = [store.save_run(a_run(moves=tuple(range(200)))) for _ in range(4)]
     one = (store.runs_folder / f"{ids[0]}.json").stat().st_size
-    fixed = 5500 + store.curve_path.stat().st_size
+    # was: without the best run, which is kept like the learning (T-796)
+    fixed = 5500 + store.curve_path.stat().st_size + store.best_path.stat().st_size
     freed = store.trim(fixed + 2 * one)
     assert freed == 2000 + 2 * one
     assert not (store.root / "learning.pt.tmp").exists()
@@ -161,6 +165,7 @@ def test_trim_removes_leftovers_then_the_oldest_runs_and_never_the_learning(tmp_
     assert store.checkpoint_path.exists()
     assert store.start_path.exists()
     assert store.curve() != []
+    assert store.best() is not None
     assert store.trim(10) == 0
 
 
@@ -223,3 +228,59 @@ def test_a_point_written_before_levels_were_kept_still_loads(tmp_path: Path) -> 
 def test_level_shares_that_make_no_sense_are_refused(by_level: tuple[object, ...]) -> None:
     with pytest.raises(InvalidValueError):
         CurvePoint(5, 1.0, 3.0, 0.5, by_level=by_level)  # type: ignore[arg-type]
+
+
+def test_the_best_run_is_kept_until_a_better_one_comes(tmp_path: Path) -> None:
+    # T-796, the user: "when i click play what it has learnt can it play only it's best run?"
+    store = LearningStore(tmp_path, GAME)
+    assert store.best() is None
+    assert store.save_best(a_run(50.0)) is True
+    assert store.save_best(a_run(40.0)) is False
+    assert store.save_best(a_run(50.0, moves=(3,))) is False  # as good is not better
+    assert store.best() == a_run(50.0)
+    further = replace(a_run(45.0), levels=9)  # a level further beats more ground
+    assert store.save_best(further) is True
+    assert LearningStore(tmp_path, GAME).best() == further
+
+
+def test_a_run_from_play_can_be_the_best_and_outlives_the_last_hundred(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.save_run(a_run(500.0))
+    for n in range(RUNS_KEPT):
+        store.save_run(a_run(float(n)))
+    assert all(run.progress < 500 for _, run in store.runs())
+    assert store.best() == a_run(500.0)
+
+
+def test_runs_kept_before_there_was_a_best_count(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.save_run(a_run(500.0))
+    store.save_run(a_run(20.0))
+    store.best_path.unlink()  # as 0.2.0rc12 leaves it
+    assert store.best() == a_run(500.0)
+    assert store.save_best(a_run(30.0)) is False
+    assert store.best() == a_run(500.0)
+
+
+def test_a_new_starting_point_forgets_the_best_and_the_runs_before_it(tmp_path: Path) -> None:
+    # Moves made from another starting point do not play from this one.
+    store = LearningStore(tmp_path, GAME)
+    store.save_run(a_run(500.0))
+    store.forget_best()
+    assert store.best() is None
+    assert LearningStore(tmp_path, GAME).best() is None
+    assert store.save_best(a_run(1.0)) is True
+    assert store.best() == a_run(1.0)
+
+
+def test_a_damaged_best_is_as_none_and_is_replaced(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.best_path.write_text("{half", encoding="utf-8")
+    assert store.best() is None
+    assert store.save_best(a_run(1.0)) is True
+    assert store.best() == a_run(1.0)
+
+
+def test_only_a_run_can_be_the_best(tmp_path: Path) -> None:
+    with pytest.raises(InvalidValueError):
+        LearningStore(tmp_path, GAME).save_best("the best")  # type: ignore[arg-type]

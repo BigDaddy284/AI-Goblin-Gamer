@@ -10,11 +10,18 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from line_game import MAP, Line, X
+from line_game import LIVES, MAP, Line, X
 
 from ai_goblin_gamer.core import AdapterError, Button
-from ai_goblin_gamer.storage.learning import CurvePoint
-from ai_goblin_gamer.ui.learn_session import SOURCE_MAP, STUCK, LearnSession, SessionView, stuck
+from ai_goblin_gamer.storage.learning import CurvePoint, Run
+from ai_goblin_gamer.ui.learn_session import (
+    SOURCE_MAP,
+    STUCK,
+    LearnSession,
+    SessionView,
+    _row,
+    stuck,
+)
 
 BODY = b"a made-up game file" * 20
 FARM = {  # the memory is said to be free whatever this computer has (T-793)
@@ -221,7 +228,7 @@ def test_play_runs_tries_in_the_shown_game_and_lists_the_last_five(
     session.take_over()
     session.learn()
     wait_for(lambda: session.view().can_play)
-    session.play()
+    session.try_new()  # was: session.play(), which now shows the best run (T-796)
     wait_for(lambda: len(session.view().runs) >= 5)
     assert session.view().playing is True
     assert "Playing" in session.view().status
@@ -239,7 +246,7 @@ def test_a_run_can_be_watched_again_and_kept(
     session.take_over()
     session.learn()
     wait_for(lambda: session.view().can_play)
-    session.play()
+    session.try_new()  # was: session.play() (T-796)
     wait_for(lambda: len(session.view().runs) >= 1)
     session.stop_play()
     wait_for(lambda: not session.view().playing)
@@ -429,7 +436,7 @@ def test_play_that_breaks_in_a_way_nobody_foresaw_says_so(
     wait_for(lambda: session.view().can_play)
     session.pause()
     monkeypatch.setattr(live_play.LivePlayer, "play", broken)
-    session.play()
+    session.try_new()  # was: session.play(), which shows the best run (T-796)
     wait_for(lambda: not session.view().playing and "Play stopped" in session.view().status)
     assert session.view().status == "Play stopped: KeyError: 'score'"
 
@@ -466,3 +473,73 @@ def test_once_a_level_is_reached_the_headline_stays_on_it() -> None:
     assert level_headline(wobble, [mastered, wobble]) == ("Clears level 2 in", "2 of 10 tries")
     beyond = CurvePoint(300, 6.0, 5.0, 1.0, by_level=(1.0, 1.0))
     assert level_headline(wobble, [beyond, wobble]) == ("Clears level 3 in", "0 of 10 tries")
+
+
+def test_play_shows_the_best_run_once_and_says_how_far_it_got(
+    session: LearnSession, game_file: Path, maker: Maker
+) -> None:
+    # T-796, the user: "when i click play what it has learnt can it play only it's best run?"
+    opened(session, game_file)
+    session.take_over()
+    store = session._store
+    assert store is not None
+    store.checkpoint_path.touch()  # something is learnt; showing a run does not read it
+    # right for 3 moves (8 a move, from 10), then a life lost
+    store.save_run(Run((0, 4, 4, 4, 2), 4, 24.0, 0, True))
+    store.save_run(Run((0, 4, 2), 4, 8.0, 0, True))
+    assert session.view().best == "Its best run got 24."
+    session.play()
+    wait_for(lambda: not session.view().playing)
+    game = maker.shown[0]
+    assert (game.ram[X], game.ram[LIVES]) == (34, 2)
+    assert len(session.view().runs) == 2  # a run shown again is not a new one
+    assert game.wrote is False
+
+
+def test_the_best_run_comes_from_practice_too(session: LearnSession, game_file: Path) -> None:
+    opened(session, game_file)
+    session.take_over()
+    assert session.view().best == ""
+    session.learn()
+    wait_for(lambda: session.view().best != "")
+    session.play()
+    wait_for(lambda: "Showing its best run" in session.view().status or not session.view().playing)
+    wait_for(lambda: not session.view().playing)
+    assert session.view().runs == ()
+
+
+def test_with_no_best_run_yet_play_makes_a_try(
+    session: LearnSession, game_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    assert session._store is not None
+    monkeypatch.setattr(session._store, "best", lambda: None)
+    session.learn()
+    wait_for(lambda: session._store is not None and session._store.checkpoint_path.is_file())
+    session.play()
+    wait_for(lambda: len(session.view().runs) >= 1)
+    session.stop_play()
+    wait_for(lambda: not session.view().playing)
+
+
+def test_a_new_starting_point_forgets_the_best_run(session: LearnSession, game_file: Path) -> None:
+    opened(session, game_file)
+    session.take_over()
+    assert session._store is not None
+    session._store.save_run(Run((0, 4, 2), 4, 8.0, 0, True))
+    assert session.view().best
+    session.take_over()
+    assert session.view().best == ""
+
+
+@pytest.mark.parametrize(
+    ("levels", "text"),
+    [
+        (0, "Run 7: got 1,234, lost a life"),
+        (1, "Run 7: got 1,234, cleared a level, lost a life"),
+        (4, "Run 7: got 1,234, cleared 4 levels, lost a life"),  # was: "cleared a level"
+    ],
+)
+def test_a_run_says_how_many_levels_it_cleared(levels: int, text: str) -> None:
+    assert _row("000007", Run((1,), 4, 1234.0, levels, True)).text == text

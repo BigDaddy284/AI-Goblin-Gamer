@@ -7,6 +7,7 @@ import random
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ import pytest
 from line_game import MAP, PAD, Line, X
 
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, ScreenImage
-from ai_goblin_gamer.core import AdapterError, Button, GameId, InvalidValueError
+from ai_goblin_gamer.core import AdapterError, Button, GameId, InvalidValueError, StorageError
 from ai_goblin_gamer.player.farm import Farm, FarmError, copies_for, rest_seconds
 from ai_goblin_gamer.storage.learning import LearningStore
 
@@ -755,3 +756,52 @@ def test_the_free_memory_of_this_computer_is_read() -> None:
     free = free_memory()
     assert free is not None
     assert 1 << 20 < free < 1 << 46
+
+
+def test_practice_keeps_its_best_run_from_the_start_and_it_plays_back(
+    store: LearningStore,
+) -> None:
+    # T-796, the user: "when i click play what it has learnt can it play only it's best run?"
+    from ai_goblin_gamer.player.live_play import replay  # noqa: PLC0415
+
+    farm = farm_of(store, Copies())
+    farm.start()
+    wait_for(lambda: farm.status().attempts >= 40)
+    farm.stop()
+    best = store.best()
+    assert best is not None
+    game = Line()
+    game.connect()
+    game.take_over()
+    assert replay(game, store, best, lambda: False, pace=0.0) is True
+    walked = (game.ram[X] - 10 + 128) % 256 - 128
+    assert walked == best.progress
+    assert best.hold == HOLD
+
+
+def test_only_a_try_from_the_start_can_be_the_best_and_only_a_better_one(
+    store: LearningStore,
+) -> None:
+    farm = farm_of(store, Copies())
+    farm._consider(replace(tried(5, 9000.0, from_start=False), moves=(1, 2)))
+    assert store.best() is None
+    farm._consider(replace(tried(1, 100.0), moves=(1, 2)))
+    farm._consider(replace(tried(1, 50.0), moves=(3,)))
+    farm._consider(replace(tried(2, 20.0), moves=(4,)))
+    best = store.best()
+    assert best is not None
+    assert (best.progress, best.levels, best.moves) == (20.0, 2, (4,))
+
+
+def test_a_best_run_that_cannot_be_written_does_not_stop_the_practice(
+    store: LearningStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(_run: object) -> bool:
+        raise StorageError("the disk is full")
+
+    monkeypatch.setattr(store, "save_best", full)
+    farm = farm_of(store, Copies())
+    farm.start()
+    wait_for(lambda: farm.status().attempts >= 10)
+    wait_for(lambda: "The best run could not be saved" in farm.status().message)
+    assert farm.status().state == "learning"

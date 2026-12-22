@@ -21,19 +21,19 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter, ScreenImage
-from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError, StorageError
 from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
-from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore
+from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
 _LOG = logging.getLogger(__name__)
@@ -577,10 +577,24 @@ class Farm:
                 return None
             copy.seen, out.rewards[t, n], out.ends[t, n], attempt = result
             if attempt is not None:
-                self._recent.append(attempt)
+                self._consider(attempt)
+                self._recent.append(replace(attempt, moves=()))
                 with self._acting:
                     self._attempts += 1
         return paused
+
+    def _consider(self, attempt: Attempt) -> None:
+        """Keep a try from the starting point as the best run if it got further (T-796). A
+        disk that won't take it is said, and practice goes on."""
+        if not attempt.from_start or not attempt.moves:
+            return
+        gained = attempt.progress if self._map.progress_names else attempt.score
+        hold = self._env_settings["hold"]
+        run = Run(attempt.moves, hold, gained, attempt.levels, attempt.lost_life)
+        try:
+            self._store.save_best(run)
+        except StorageError as exc:
+            self._event_note = f"The best run could not be saved: {exc}."
 
     @staticmethod
     def _step(copy: _Copy, move: int) -> tuple[Picture, float, bool, Attempt | None] | None:

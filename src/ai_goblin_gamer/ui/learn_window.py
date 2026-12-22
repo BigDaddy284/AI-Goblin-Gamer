@@ -46,6 +46,8 @@ from ai_goblin_gamer.ui.learn_session import LearnSession, SessionView
 __all__ = ["CurveView", "LearnWindow", "frames_text", "time_text"]
 
 TITLE = "AI Goblin Gamer"
+PLAY = "Play its best run"  # was "Play what it has learnt": a fresh try, often worse (T-796)
+TRY_NEW = "Try a new run"
 SMALLEST = (400, 280)  # the window can be made this small; the controls then scroll
 SIDE_WIDTH, SIDE_NARROWEST = 360, 220
 LAYOUT_FILE = "learn_window.json"
@@ -221,6 +223,7 @@ class LearnWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self._main_page())
         self.pages.addWidget(self._knows_page())
+        self.pages.addWidget(self._runs_page())
         self.setCentralWidget(self.pages)
         self.setMinimumSize(*SMALLEST)
         self._restore_layout()
@@ -355,9 +358,12 @@ class LearnWindow(QMainWindow):
         self._mode_note = _label("", "mode_note", "note")
         step2 = _panel(_label("2 · LEARN", role="heading"), learn_row, mode_row, self._mode_note)
 
-        self._play = _button("Play what it has learnt", "play")
+        self._play = _button(PLAY, "play")
         self._play.clicked.connect(self._on_play)
-        play_note = "Plays live in EmuHawk at normal speed. Works any time, even mid-learning."
+        play_note = (
+            "Shows the furthest run it has made from your starting point, in EmuHawk at normal "
+            "speed. Works any time, even mid-learning."
+        )
         self._play.setToolTip(play_note)
         step3 = _panel(_label("3 · PLAY", role="heading"), self._play)
         return step1, step2, step3
@@ -382,8 +388,8 @@ class LearnWindow(QMainWindow):
 
         knows = _button("What it knows", "knows")
         runs = _button(f"Last {RUNS_KEPT} runs", "runs")
-        for made in (knows, runs):
-            made.clicked.connect(lambda: self.pages.setCurrentIndex(1))
+        for page, made in ((1, knows), (2, runs)):  # was: both to page 1 (T-795)
+            made.clicked.connect(lambda _checked=False, p=page: self.pages.setCurrentIndex(p))
         more = QHBoxLayout()
         more.addWidget(knows)
         more.addWidget(runs)
@@ -391,23 +397,51 @@ class LearnWindow(QMainWindow):
         return so_far, curve, more
 
     def _knows_page(self) -> QWidget:
-        back = _button("Back", "back")
+        self._facts = QVBoxLayout()
+        page, self._knows_game = self._page("What it knows about this game", "back", self._facts)
+        return page
+
+    def _runs_page(self) -> QWidget:
+        self._best = _label("", "best")
+        self._try_new = _button(TRY_NEW, "try_new")
+        self._try_new.setToolTip(
+            "Plays live in EmuHawk from what it has learnt so far. Each try is a fresh one: it "
+            "may get further than its best run, or not so far."
+        )
+        self._try_new.clicked.connect(self._on_try_new)
+        first = QHBoxLayout()
+        first.addWidget(self._best, 1)
+        first.addWidget(self._try_new)
+        self._runs = QVBoxLayout()
+        kept = (
+            f"Only the newest {RUNS_KEPT} are kept. "
+            "Keep copies one to a folder that is never cleaned."
+        )
+        page, self._runs_game = self._page(
+            f"Its last {RUNS_KEPT} runs", "runs_back", _panel(first), self._runs, kept
+        )
+        return page
+
+    def _page(
+        self, title: str, back_name: str, *parts: QVBoxLayout | QWidget | str
+    ) -> tuple[QWidget, QLabel]:
+        """A page behind the main one: Back, its title, the game (the label given back too),
+        and ``parts`` in a column that scrolls."""
+        back = _button("Back", back_name)
         back.clicked.connect(lambda: self.pages.setCurrentIndex(0))
-        self._knows_game = _label("", role="note")
+        game = _label("", role="note")
         top = QHBoxLayout()
         top.addWidget(back)
-        top.addWidget(_label("What it knows about this game", "title"), 1)
-        top.addWidget(self._knows_game)
+        top.addWidget(_label(title, "title"), 1)
+        top.addWidget(game)
 
-        self._facts = QVBoxLayout()
-        self._runs = QVBoxLayout()
         lists = QWidget()
         column = QVBoxLayout(lists)
-        column.addLayout(self._facts)
-        column.addWidget(_label("LAST 5 RUNS", role="heading"))
-        column.addLayout(self._runs)
-        kept = "Only the newest 5 are kept. Keep copies one to a folder that is never cleaned."
-        column.addWidget(_label(kept, role="note"))
+        for part in parts:
+            if isinstance(part, QVBoxLayout):
+                column.addLayout(part)
+            else:
+                column.addWidget(_label(part, role="note") if isinstance(part, str) else part)
         column.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -419,7 +453,7 @@ class LearnWindow(QMainWindow):
         whole.setContentsMargins(16, 14, 16, 14)
         whole.addLayout(top)
         whole.addWidget(scroll, 1)
-        return page
+        return page, game
 
     # --- the buttons --------------------------------------------------------------------------
 
@@ -439,10 +473,16 @@ class LearnWindow(QMainWindow):
         self.refresh()
 
     def _on_play(self) -> None:
+        self._play_or_stop(self._session.play)
+
+    def _on_try_new(self) -> None:
+        self._play_or_stop(self._session.try_new)
+
+    def _play_or_stop(self, play: Callable[[], None]) -> None:
         if self._view is not None and self._view.playing:
             self._session.stop_play()
         else:
-            self._session.play()
+            play()
         self.refresh()
 
     def _on_keep(self, run_id: str) -> None:
@@ -458,6 +498,8 @@ class LearnWindow(QMainWindow):
         view = self._view = self._session.view()
         self._game.setText(view.game or "No game chosen")
         self._knows_game.setText(view.game)
+        self._runs_game.setText(view.game)
+        self._best.setText(view.best or "No best run yet.")
         self._status.setText(view.status)
         self._choose.setEnabled(not view.busy)
         self._take_over.setEnabled(view.can_take_over)
@@ -470,8 +512,9 @@ class LearnWindow(QMainWindow):
         for mode, made in self._modes.items():
             made.setChecked(mode == view.mode)
         self._mode_note.setText(MODE_NOTES[view.mode])
-        self._play.setText("Stop" if view.playing else "Play what it has learnt")
-        self._play.setEnabled(view.playing or view.can_play)
+        for made, text in ((self._play, PLAY), (self._try_new, TRY_NEW)):
+            made.setText("Stop" if view.playing else text)
+            made.setEnabled(view.playing or view.can_play)
         self._time.setText(frames_text(view.frames))
         self._frames.setText(f"of play, practised in {time_text(view.seconds)}")
         self._lead.setText(view.headline[0])

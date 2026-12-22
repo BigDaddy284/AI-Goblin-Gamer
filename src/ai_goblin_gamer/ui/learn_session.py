@@ -91,6 +91,7 @@ class SessionView:
     runs: tuple[RunRow, ...]
     disk: str
     picture: ScreenImage | None
+    best: str = ""
 
 
 def _working_on(point: CurvePoint) -> int:
@@ -142,10 +143,15 @@ def _facts(a_map: ValueMap) -> tuple[Fact, ...]:
     )
 
 
-def _row(run_id: str, run: Run) -> RunRow:
-    text = f"Run {int(run_id)}: got {run.progress:,.0f}"
+def _got(run: Run) -> str:
+    text = f"got {run.progress:,.0f}"
     if run.levels:
-        text += ", cleared a level"
+        text += ", cleared " + ("a level" if run.levels == 1 else f"{run.levels} levels")
+    return text
+
+
+def _row(run_id: str, run: Run) -> RunRow:
+    text = f"Run {int(run_id)}: {_got(run)}"
     if run.lost_life:
         text += ", lost a life"
     return RunRow(run_id, text)
@@ -216,6 +222,7 @@ class LearnSession:
         try:
             adapter.take_over()
             adapter.save_state_file(store.start_path)
+            store.forget_best()  # made from the old starting point
             self._note = ""
         except GoblinError as exc:
             self._note = f"The starting point could not be saved: {exc}"
@@ -279,6 +286,18 @@ class LearnSession:
             self._farm.set_rest(REST[mode])
 
     def play(self) -> None:
+        """Show the best run so far; with none yet, make a try (T-796)."""
+        if not self._can_play():
+            return
+        assert self._store is not None
+        best = self._store.best()
+        if best is None:
+            self.try_new()
+            return
+        self._show(f"Showing its best run in EmuHawk: {_got(best)}.", lambda: self._again(best))
+
+    def try_new(self) -> None:
+        """Play fresh tries, one after another, from the latest learning."""
         if not self._can_play():
             return
         self._show("Playing live in EmuHawk.", self._play)
@@ -304,14 +323,15 @@ class LearnSession:
             self._note = f"There is no run {run_id} any more."
             return
 
-        def again() -> None:
-            from ai_goblin_gamer.player.live_play import replay  # noqa: PLC0415
+        self._show(f"Watching run {int(run_id)} again in EmuHawk.", lambda: self._again(run))
 
-            assert self._adapter is not None
-            pace = self._play_settings.get("pace")
-            replay(self._adapter, store, run, self._stop_play.is_set, pace=pace)
+    def _again(self, run: Run) -> None:
+        from ai_goblin_gamer.player.live_play import replay  # noqa: PLC0415
 
-        self._show(f"Watching run {int(run_id)} again in EmuHawk.", again)
+        assert self._adapter is not None
+        assert self._store is not None
+        pace = self._play_settings.get("pace")
+        replay(self._adapter, self._store, run, self._stop_play.is_set, pace=pace)
 
     def keep(self, run_id: str, to: Path) -> Path | None:
         """Copy a run into the user's folder ``to``; where it went, or None with the reason
@@ -406,7 +426,7 @@ class LearnSession:
         if self._farm is not None and self._farm.status().state == "failed":
             return self._farm.status().message
         if self._can_play():
-            return "Ready. Press Learn to learn more, or Play to watch what it has learnt."
+            return "Ready. Press Learn to learn more, or Play to watch its best run."
         return "Starting point saved. Press Learn."
 
     def _headline(
@@ -429,6 +449,7 @@ class LearnSession:
         picture = farm.picture() if farm is not None and learning else None
         size = store.size_bytes() if store is not None and ready else 0
         runs = tuple(_row(*kept) for kept in store.runs()) if store is not None and ready else ()
+        best = store.best() if store is not None and ready else None
         return SessionView(
             game=f"{game.system} game {game.digest[:8]}" if game is not None and ready else "",
             status=self._status(curve),
@@ -453,4 +474,5 @@ class LearnSession:
             runs=runs,
             disk=f"Disk used: {_size(size)} of {DISK_CAP // 2**30} GB · {TIDIED}",
             picture=picture,
+            best=f"Its best run {_got(best)}." if best is not None else "",
         )

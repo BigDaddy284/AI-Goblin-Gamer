@@ -4,7 +4,7 @@ AI Goblin Gamer
 AI Goblin Gamer learns to play a retro game by playing it, over and over, in
 the BizHawk emulator. You show it where the game starts and press "Learn".
 It practises for hours on copies of EmuHawk kept out of sight. Whenever you
-like, press "Play what it has learnt" and watch it play in your EmuHawk.
+like, press "Play its best run" and watch it in your EmuHawk.
 
 Every button it presses comes from its own practice: it never plays back
 anyone's recording, route or guide. To tell good play from bad it uses a
@@ -62,9 +62,12 @@ Getting started
    game picture and the controls can be dragged. Both are remembered.
    You can close the app at any time: what it has learnt is kept, and
    "Learn" carries on next time.
-7. Press "Play what it has learnt" at any time. The lab plays live in your
-   EmuHawk, reacting to what is on the screen. Early on it plays badly:
-   that is normal. Press "Stop" to end it.
+7. Press "Play its best run" at any time. Your EmuHawk shows the furthest
+   run the lab has made so far from your starting point, in practice or in
+   play: its own button presses, made again. Press "Stop" to end it.
+   To see it play afresh, press "Last 100 runs" and then "Try a new run":
+   it plays live, reacting to what is on the screen, so a try may get
+   further than its best run or not so far.
 
 How long learning takes
 Expect nothing much for the first few hours, then steady improvement. As a
@@ -74,7 +77,8 @@ the chart in the window is the real answer for your game.
 
 Runs it keeps
 The app keeps the last 100 runs it played for you and deletes older ones
-by itself. "Watch" plays one again; "Keep" copies it to a folder you choose.
+by itself, but never its best run. "Watch" plays one again; "Keep" copies it
+to a folder you choose.
 Everything it stores for a game stays under 5 GB.
 
 Where things are kept

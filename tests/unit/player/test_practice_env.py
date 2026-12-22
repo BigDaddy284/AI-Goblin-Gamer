@@ -671,3 +671,37 @@ def test_about_half_the_tries_from_a_spot_choose_adventurously_and_none_from_the
     hot = sum(heat == SPOT_HEAT for heat in heats[False])
     assert 0.35 < hot / len(heats[False]) < 0.65
     assert SPOT_HEAT > 1
+
+
+# --- T-796: the moves of a try from the start, so that the best one can be shown again
+
+
+def test_a_try_from_the_start_carries_its_moves_and_they_play_it_again() -> None:
+    env, game = env_at(x=10)
+    start = game.save_state()
+    env = PracticeEnv(game, MAP, start)
+    env.reset()
+    begun = env.idle_begun
+    right, a, down = move(env, "Right"), move(env, "A"), move(env, "Down")
+    for made in (right, a, right):
+        assert env.step(made)[3] is None
+    attempt = env.step(down)[3]
+    assert attempt is not None
+    assert attempt.moves == (*[0] * begun, right, a, right, down)
+    game.load_state(start)
+    for made in attempt.moves:
+        game.play_step(env.moves[made], 4)
+    assert (game.ram[X], game.ram[LIVES]) == (10 + 16, 2)
+    # and the next try's moves are its own
+    again = env.idle_begun
+    after = env.step(down)[3]
+    assert after is not None
+    assert after.moves == (*[0] * again, down)
+
+
+def test_a_try_from_a_trouble_spot_carries_no_moves() -> None:
+    env, _ = env_at()
+    tries = [walk_then_die(env, 60) for _ in range(12)]
+    assert {t.from_start for t in tries} == {True, False}
+    for t in tries:
+        assert bool(t.moves) is t.from_start

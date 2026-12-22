@@ -333,7 +333,7 @@ def test_the_command_line_takes_a_flavour(
 
 def test_the_readme_describes_the_new_window() -> None:
     readme = (PACKAGING / README).read_text(encoding="ascii")
-    for said in ('"Choose game"', '"Take over from here"', '"Learn"', '"Play what it has learnt"'):
+    for said in ('"Choose game"', '"Take over from here"', '"Learn"', '"Play its best run"'):
         assert said in readme, said
     for gone in ("Challenges tab", "Game tab", "Sections menu", "Start attempt"):
         assert gone not in readme, gone

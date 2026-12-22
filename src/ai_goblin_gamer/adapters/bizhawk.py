@@ -474,6 +474,12 @@ class BizHawkAdapter(EmulatorAdapter):
                 return payload
             self._fill()
 
+    def _receive_picture(self) -> bytes:
+        began = time.monotonic()
+        payload = self._receive_binary()
+        self.stats.picture(time.monotonic() - began, len(payload))
+        return payload
+
     def advance_timeout(self, count: int) -> float:
         return self._reply_timeout + count * self.seconds_per_frame
 
@@ -765,7 +771,7 @@ class BizHawkAdapter(EmulatorAdapter):
         kind = self._request("SCREEN")
         if kind != "PNG":
             raise AdapterError(f"protocol error: unexpected screenshot kind {kind!r}")
-        width, height, pixels = decode_png(self._receive_binary())
+        width, height, pixels = decode_png(self._receive_picture())
         return ScreenImage(width, height, pixels)
 
     def _do_play_step(self, pressed: frozenset[Button], frames: int) -> ScreenImage:
@@ -787,7 +793,7 @@ class BizHawkAdapter(EmulatorAdapter):
             self._take_changes(changes)
         except ValueError:
             raise self._lose_bridge(f"protocol error: bad PRACTICE reply {reply[:60]!r}") from None
-        width, height, pixels = decode_png(self._receive_binary())
+        width, height, pixels = decode_png(self._receive_picture())
         self._held = pressed
         return ScreenImage(width, height, pixels)
 

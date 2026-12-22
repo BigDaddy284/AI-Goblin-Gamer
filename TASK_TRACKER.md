@@ -4438,3 +4438,9 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - What changed, tests first: `BizHawkAdapter._listen` sends the request again within the usual wait, after `ask_sooner` (1 s, plus the time allowed for its frames), then at twice as long, and so on. The bridge already does a request once whatever the number of copies. How long the lab waits before it warns or gives up is unchanged. `docs/bizhawk_bridge.md` says so.
 - Tests: 5 new in `tests/bizhawk/test_bizhawk_resend.py`; 3 failed first (the lost request, the times it is asked at, the app's setting), 2 guard what must not change (a slow step done once, a request for many frames given its time). 111 bridge tests pass.
 - Check on a real EmuHawk (the stand, NES 33d23c2f): with the wait forced down to 0.02 s, 295 of about 460 requests were sent two or three times; the first 100 pictures of a fixed run are the same as without (4ece8890c2b2).
+
+## T-792: the log says how long the pictures take (22 December 2026)
+
+- Why: making the practice copies cheaper needs to know where a move's time goes on the user's PC. The log already timed the PRACTICE reply (its frames run: 25 ms with 0.2.0rc8), but not the picture EmuHawk makes and sends after it. On the stand: about 27 ms for the 4 frames and 43 ms for the picture.
+- What changed, tests first: `RequestStats.picture`; the 10-second line ends "; then N pictures (average X ms, longest Y ms, Z kB)".
+- Reading on the stand, not built: telling EmuHawk not to draw the three frames of each step nobody looks at (`client.invisibleemulation`) gave the same pictures and no gain (12.4 against 12.5 steps a second, and 13.2 against 12.9 at full speed). Whether it is worth doing on the user's PC waits for this reading.

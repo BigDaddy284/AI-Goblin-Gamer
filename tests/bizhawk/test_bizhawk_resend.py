@@ -281,3 +281,12 @@ def test_a_request_for_many_frames_is_given_their_time_before_it_is_asked_for_ag
 
 def test_the_app_asks_again_after_a_second() -> None:
     assert BizHawkAdapter.ask_sooner == 1.0
+
+
+def test_the_wait_for_each_picture_is_timed(make_pair: MakePair) -> None:
+    # T-792
+    adapter, _bridge = make_pair()
+    adapter.stats.flush()
+    adapter.screen()
+    adapter.play_step(frozenset(), 2)
+    assert "; then 2 pictures (average " in adapter.stats.summary()

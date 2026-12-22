@@ -108,3 +108,23 @@ def test_bad_settings(kwargs: dict[str, object], match: str) -> None:
         RequestStats(print, **kwargs)  # type: ignore[arg-type]
     with pytest.raises(InvalidValueError, match="callables"):
         RequestStats(None)  # type: ignore[arg-type]
+
+
+def test_the_wait_for_pictures_is_said_beside_the_requests() -> None:
+    # T-792: a practice step's reply comes when its frames have run; EmuHawk then makes the
+    # picture. Without the second time the log couldn't say which of the two is slow.
+    clock = Clock()
+    reports: list[str] = []
+    stats = RequestStats(reports.append, every=60, clock=clock)
+    clock.now += 1
+    stats.record("PRACTICE", 0.025, 30)
+    stats.picture(0.010, 4000)
+    stats.record("PRACTICE", 0.025, 30)
+    stats.picture(0.030, 5000)
+    assert stats.summary() == (
+        "EmuHawk answered 2 requests in 0.0 s: PRACTICE 2 (average 25 ms, longest 25 ms, 60 B); "
+        "then 2 pictures (average 20 ms, longest 30 ms, 9.0 kB)"
+    )
+    stats.flush()
+    stats.record("READ", 0.02, 10)
+    assert "picture" not in stats.summary()  # counted afresh after each report

@@ -321,8 +321,8 @@ def test_asking_for_no_copies_is_refused(store: LearningStore) -> None:
 def test_how_many_copies_each_way_of_working_runs() -> None:
     assert copies_for("pc", 16) == 2
     assert copies_for("pc", 2) == 2
-    # was: at most 12 (T-793: the user's 20 threads were 34 to 39% busy with 12)
-    assert [copies_for("away", cpus) for cpus in (1, 4, 8, 14, 20, 32)] == [2, 2, 6, 12, 18, 18]
+    # was: at most 18 (T-793); 18 were no faster than 12 on the user's PC (T-800)
+    assert [copies_for("away", cpus) for cpus in (1, 4, 8, 14, 20, 32)] == [2, 2, 6, 12, 12, 12]
     with pytest.raises(InvalidValueError):
         copies_for("asleep", 8)
 
@@ -679,7 +679,7 @@ def test_a_copy_that_asks_with_heat_is_answered_with_heat_and_the_others_without
 
 
 def test_copies_are_added_only_while_memory_is_left(store: LearningStore) -> None:
-    # T-793: up to 18 copies on a processor with room, but never so many that the user's
+    # T-793: a copy more on a processor with room, but never so many that the user's
     # computer runs short of memory. Here each copy takes 1 GB of the 8 that are free.
     copies = Copies()
     farm = farm_of(store, copies, count=9, free_memory=lambda: 8 * GB - len(copies.made) * GB)
@@ -718,7 +718,7 @@ def test_a_copy_that_fails_is_not_opened_again_while_memory_is_short(
 
 
 def test_a_farm_told_to_stop_opens_no_more_copies(store: LearningStore) -> None:
-    # T-793 review: closing the window while 18 emulators are being started must not wait for
+    # T-793 review: closing the window while many emulators are being started must not wait for
     # all of them.
     opening, go_on = threading.Event(), threading.Event()
     made: list[int] = []

@@ -50,7 +50,7 @@ __all__ = [
     "rest_seconds",
 ]
 
-COPIES_MOST = 18
+COPIES_MOST = 12  # 18 were no faster on the user's PC (T-800)
 # Copies beyond the first COPIES_ALWAYS are opened only while more than MEMORY_LEFT bytes are
 # free (T-793); beyond COPIES_UNSURE only where the computer says how much is free.
 COPIES_ALWAYS = 2

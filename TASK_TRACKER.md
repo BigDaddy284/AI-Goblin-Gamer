@@ -4534,3 +4534,9 @@ Throwaway, outside the repository, on the stable-retro test emulator (16 copies,
 ## T-799: many threads reading their first picture at once (23 December 2026)
 
 - Found by a trial script: the picture reader (`adapters/png.py`) ended the whole program when several threads used Qt's picture type for the very first time together (31 to 40 times of 40 here). The app opens its copies one at a time, so its first use is alone; no crash of this kind is known from the user. Until one picture has been read, pictures are now read one at a time. The test runs 12 threads in a program of its own, and failed before.
+
+## T-800: twelve copies when away, not eighteen (23 December 2026)
+
+- **Reading, the user's app.log and learning file (0.2.0rc12, "I'm away", 18 copies, NES 33d23c2f):** 17 hours, no errors or lost copies, 113 to 165 million frames. Level 4 cleared in about 4 tries of 10 at the start, 6 to 8 of 10 at the end; level 5 in 1 to 8 of 100. Furthest mean of a reading 16,183 of ground.
+- Pace with 18 copies 846 frames a second on average, 840 to 888 by the full hour, also while the PC stood idle; with 12 copies (their log of 22 December) 784 to 1,066, 950 or so. So the quarter more that the model here promised (T-793) did not come: 18 give no more, and take more memory and processor. Not a clean comparison: the learner was further on in the game and the user's other programs differ.
+- **Change:** `COPIES_MOST` is 12 again, test first. For the next build; none is made for this alone.

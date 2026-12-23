@@ -469,8 +469,8 @@ def test_each_save_writes_the_size_of_the_learning_steps_in_the_log(
     assert lines
     for line in lines:
         found = re.fullmatch(
-            r"Learning steps: (\d+) since the last save; each moved the play by (\d+\.\d{4}) on "
-            r"average \(the aim is 0\.01\); their size is now (\d\.\de-\d\d)\.",
+            r"Learning steps: (\d+) since the last save; each moved the play by about "
+            r"(\d+\.\d{4}) \(the aim is 0\.01\); their size is now (\d\.\de-\d\d)\.",
             line,
         )
         assert found, line

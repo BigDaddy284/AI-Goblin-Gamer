@@ -263,7 +263,10 @@ def test_a_number_of_imitation_steps_that_makes_no_sense_is_refused(steps: objec
         (6e-5, 0.005, 6e-5),
         (6e-5, 0.004, 9e-5),  # hardly at all: larger
         (1e-6, 5.0, 1e-6),  # never below the least
-        (1e-3, 0.0, 1e-3),  # nor above the most
+        # nor above the size steps had before: after a long while with no reward at all the
+        # first one would move the policy 10 to 20 times further than it did then
+        (2e-4, 0.0, 2.5e-4),
+        (2.5e-4, 0.0, 2.5e-4),
         (6e-5, float("inf"), 4e-5),
         (6e-5, float("nan"), 4e-5),  # can't be told: the careful way
     ],
@@ -285,6 +288,31 @@ def test_an_update_says_how_far_it_moved_the_policy_and_sizes_the_next_step() ->
     assert stats.moved == pytest.approx(float(np.mean(np.exp(change) - 1 - change)), rel=1e-3)
     assert stats.moved > 0
     assert learner.lr == pytest.approx(right_sized(1e-3, stats.moved))
+
+
+def test_a_large_rollout_is_measured_on_some_of_its_moves_and_carries_on_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As with a dozen copies: more moves than are measured. Which ones is part of what is kept.
+    monkeypatch.setattr("ai_goblin_gamer.player.learner.SIZED_ON", 50)
+    policy = Policy(3, seed=8)
+    learner = Learner(policy, seed=8)
+    asked: list[int] = []
+    real = Policy.log_chance
+
+    def log_chance(self: Policy, pictures: np.ndarray, moves: np.ndarray) -> np.ndarray:
+        asked.append(len(moves))
+        return real(self, pictures, moves)
+
+    monkeypatch.setattr(Policy, "log_chance", log_chance)
+    rng = np.random.default_rng(8)
+    learner.update(play(policy, rng, reward_for=1))
+    assert asked == [50]
+    batch = play(policy, rng, reward_for=1)
+    learner.save(tmp_path / "learning.pt")
+    again = Learner.load(tmp_path / "learning.pt")
+    assert again.update(batch) == learner.update(batch)
+    assert again.lr == learner.lr
 
 
 def test_the_size_of_the_steps_is_kept_with_the_learner(tmp_path: Path) -> None:

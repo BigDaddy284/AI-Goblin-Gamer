@@ -22,6 +22,7 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from statistics import median
 from typing import Any
 
 import numpy as np
@@ -631,10 +632,10 @@ class Farm:
         self._spent = [0.0, 0.0, 0.0, 0]
         if self._moved and self._learner is not None:
             _LOG.info(
-                "Learning steps: %d since the last save; each moved the play by %.4f on average "
+                "Learning steps: %d since the last save; each moved the play by about %.4f "
                 "(the aim is %g); their size is now %.1e.",
                 len(self._moved),
-                sum(self._moved) / len(self._moved),
+                median(self._moved),
                 STEP_AIM,
                 self._learner.lr,
             )

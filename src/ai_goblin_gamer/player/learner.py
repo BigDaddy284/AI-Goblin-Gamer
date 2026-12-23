@@ -47,7 +47,7 @@ IMITATION_BATCH = 128
 STEP_AIM = 0.01
 STEP_CHANGE = 1.5
 SIZED_ON = 768
-LR_FIRST, LR_LEAST, LR_MOST = 5e-5, 1e-6, 1e-3
+LR_FIRST, LR_LEAST, LR_MOST = 5e-5, 1e-6, 2.5e-4
 IMITATION_VALUE = 0.01  # how much the value is moved towards a remembered return
 
 
@@ -174,7 +174,8 @@ class Learner:
         return float(self._optimiser.param_groups[0]["lr"])
 
     def _size_steps(self, rollout: Rollout) -> float:
-        """Make the next steps larger or smaller by how far these moved the policy; how far."""
+        """Make the next steps larger or smaller by how far these moved the policy; how far.
+        Moves drawn adventurously (T-789) make it read somewhat high, as it did in the trial."""
         seen = rollout.observations.reshape(-1, LAYERS, SIDE, SIDE)
         moves, before = rollout.moves.reshape(-1), rollout.log_probs.reshape(-1)
         if len(moves) > SIZED_ON:

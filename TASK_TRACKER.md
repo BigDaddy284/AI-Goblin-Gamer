@@ -4526,6 +4526,8 @@ Throwaway, outside the repository, on the stable-retro test emulator (16 copies,
 
 - **Objective:** each update moves the policy by about 0.01 (`STEP_AIM`), measured after it on up to 768 of the rollout's moves; the step size (`lr`) goes down by 1.5 when it moved more than twice that, up by 1.5 when less than half. A learner's file from before starts at 5e-5. The log says the steps' size at each save.
 - **Tests first:** the sizing rule and its limits, that an update measures and sizes, the size kept in the file, a file from before.
+- **Fresh review of d05f65d:** nothing critical or important. Taken up: the largest step is the old fixed size, 2.5e-4 (it was 1e-3: after a long while with no reward at all the first one moved a made-up game's policy 0.96 and 2.43, against 0.08 and 0.12 before); the log gives the middle value, which one wild update can't swamp; a test with more moves than are measured. Known and left: moves drawn adventurously (T-789) make the measure read somewhat high for a learner that is sure, as they did in the trial.
+- Version 0.2.0rc14.
 
 ## T-799: many threads reading their first picture at once (23 December 2026)
 

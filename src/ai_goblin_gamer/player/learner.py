@@ -27,7 +27,15 @@ from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player.policy import LAYERS, SIDE, Policy, PolicyError, read_file
 from ai_goblin_gamer.player.self_imitation import Memory
 
-__all__ = ["LR_FIRST", "STEP_AIM", "LearnStats", "Learner", "Rollout", "advantages", "right_sized"]
+__all__ = [
+    "LR_TRAINED",
+    "STEP_AIM",
+    "LearnStats",
+    "Learner",
+    "Rollout",
+    "advantages",
+    "right_sized",
+]
 
 Floats = npt.NDArray[np.float32]
 REWARD_MOST = 10.0  # a scaled reward is held within this
@@ -47,7 +55,9 @@ IMITATION_BATCH = 128
 STEP_AIM = 0.01
 STEP_CHANGE = 1.5
 SIZED_ON = 768
-LR_FIRST, LR_LEAST, LR_MOST = 5e-5, 1e-6, 2.5e-4
+# A new learner starts with the largest step: it has nothing to undo yet, and from 5e-5 it learnt
+# slower. One trained with steps of one size goes on from 5e-5, as in the trial.
+LR_TRAINED, LR_LEAST, LR_MOST = 5e-5, 1e-6, 2.5e-4
 IMITATION_VALUE = 0.01  # how much the value is moved towards a remembered return
 
 
@@ -136,7 +146,7 @@ class Learner:
         *,
         epochs: int = 3,
         minibatches: int = 4,
-        lr: float = LR_FIRST,
+        lr: float = LR_MOST,
         gamma: float = 0.99,
         lam: float = 0.95,
         clip: float = 0.1,
@@ -329,7 +339,7 @@ class Learner:
             )
             learner._optimiser.load_state_dict(kept["optimiser"])
             if not kept.get("sized", False):  # from 0.2.0rc13 or before: far too large
-                learner._set_lr(LR_FIRST)
+                learner._set_lr(LR_TRAINED)
             learner._shuffles.bit_generator.state = kept["shuffles"]
             learner._running = np.array(kept["running"], dtype=np.float64)
             learner._spread = [float(v) for v in kept["spread"]]

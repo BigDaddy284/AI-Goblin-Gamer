@@ -10,7 +10,7 @@ import torch
 
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.learner import (
-    LR_FIRST,
+    LR_TRAINED,
     Learner,
     LearnStats,
     Rollout,
@@ -321,10 +321,17 @@ def test_the_size_of_the_steps_is_kept_with_the_learner(tmp_path: Path) -> None:
     assert Learner.load(tmp_path / "learning.pt").lr == pytest.approx(7e-5)
 
 
+def test_a_new_learner_starts_with_the_largest_steps() -> None:
+    # It knows nothing that a large step could undo; from small ones it learnt slower.
+    learner = Learner(Policy(2, seed=1), seed=1)
+    assert learner.lr == pytest.approx(2.5e-4)
+    assert learner.lr > LR_TRAINED
+
+
 def test_a_learner_kept_before_steps_were_sized_starts_with_small_ones(tmp_path: Path) -> None:
     path = tmp_path / "learning.pt"
     Learner(Policy(2, seed=1), seed=1, lr=2.5e-4).save(path)
     content = torch.load(path, weights_only=True)
     del content["learner"]["sized"]  # as 0.2.0rc13 and before left it
     torch.save(content, path)
-    assert Learner.load(path).lr == pytest.approx(LR_FIRST)
+    assert Learner.load(path).lr == pytest.approx(LR_TRAINED)

@@ -26,7 +26,9 @@ MAP = ValueMap(
 
 class Line(EmulatorAdapter):
     """Right walks 2 a frame along a one-byte line that wraps; A scores 10 a frame; the
-    frame Down goes down costs a life; the frame Up goes down is a level further."""
+    frame Down goes down costs a life; the frame Up goes down is a level further. Every count
+    goes round, as a game's do (was: the level broke the game at 256, which a lab that had
+    learnt to press Up reached; T-797)."""
 
     def __init__(self, pad: tuple[str, ...] = PAD) -> None:
         super().__init__()
@@ -65,12 +67,12 @@ class Line(EmulatorAdapter):
             if "Left" in names:
                 self.ram[X] = (self.ram[X] - 2) % 256
             if "A" in names:
-                score = int.from_bytes(self.ram[SCORE : SCORE + 2], "little") + 10
+                score = (int.from_bytes(self.ram[SCORE : SCORE + 2], "little") + 10) % 65536
                 self.ram[SCORE : SCORE + 2] = score.to_bytes(2, "little")
             if "Down" in names and "Down" not in was:
-                self.ram[LIVES] -= 1
+                self.ram[LIVES] = (self.ram[LIVES] - 1) % 256
             if "Up" in names and "Up" not in was:
-                self.ram[LEVEL] += 1
+                self.ram[LEVEL] = (self.ram[LEVEL] + 1) % 256
             self.before = self.held
 
     def _do_set_speed(self, percent: int) -> None:

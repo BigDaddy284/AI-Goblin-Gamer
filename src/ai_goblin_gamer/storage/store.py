@@ -46,6 +46,11 @@ def _encode(record: Mapping[str, Any]) -> str:
         raise InvalidValueError(f"a record must be plain JSON data: {exc}") from exc
 
 
+# How many 4 KB pages of writes may wait beside the notebook (64 MB) before SQLite moves them
+# into it, for which it waits for the disk. All are moved when the notebook is closed.
+WAL_PAGES = 16_000
+
+
 class GameStore:
     """The records of one game, in ``<folder>/<game key>.sqlite``."""
 
@@ -76,6 +81,7 @@ class GameStore:
             with contextlib.suppress(sqlite3.OperationalError):  # a file that may only be read
                 self._db.execute("PRAGMA journal_mode = WAL").fetchone()
             self._db.execute("PRAGMA synchronous = NORMAL")
+            self._db.execute(f"PRAGMA wal_autocheckpoint = {WAL_PAGES}")
             with self._db:
                 self._db.execute(
                     "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)"

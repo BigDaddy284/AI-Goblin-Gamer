@@ -132,7 +132,6 @@ def test_t1_the_window_keeps_responding_through_20000_findings(
         assert view.busy
         waits = [b - a for a, b in itertools.pairwise(fired)]
         assert len(fired) > 2  # it fired while the job ran and its findings were taken in
-        print("WAITS", sorted(round(w, 2) for w in waits)[-8:])
         assert max(waits) <= MOST_WAIT_S, f"the window's timer waited {max(waits):.2f} s"
         assert all(n <= BATCH for n in taken)  # handed over in batches
         wait_until(qapp, lambda: not view.busy, MOST_TOTAL_S)  # then the job's end is heard

@@ -34,13 +34,24 @@ FARM = {  # the memory is said to be free whatever this computer has (T-793)
 }
 
 
+class Timed(Line):
+    """Its clock runs out every 800 frames, which costs a life: a try ends however good the
+    lab has become at it (T-797)."""
+
+    def _do_advance_frames(self, count: int) -> None:
+        for _ in range(count):
+            super()._do_advance_frames(1)
+            if self.frame % 800 == 0:
+                self.ram[LIVES] = (self.ram[LIVES] - 1) % 256
+
+
 class Maker:
     def __init__(self) -> None:
         self.shown: list[Line] = []
         self.copies: list[tuple[int, Line]] = []
         self.closed = 0
         self.fail = False
-        self.kind: type[Line] = Line
+        self.kind: type[Line] = Timed  # was: Line
 
     def open_game(self, path: Path) -> Line:
         if self.fail:

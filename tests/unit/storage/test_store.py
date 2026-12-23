@@ -296,3 +296,19 @@ def test_a_notebook_that_may_only_be_read_still_opens(
     )
     with GameStore(tmp_path, GAME) as store:
         assert store.get("finding", "one") == {"n": 1}
+
+
+def test_a_long_job_s_findings_are_not_moved_into_the_notebook_until_it_closes(
+    tmp_path: Path,
+) -> None:
+    # T-797: moving them waits for the disk, on the window's thread (up to a second on
+    # GitHub's Windows machines), and by itself it is done after every 4 MB written.
+    with GameStore(tmp_path, GAME) as store:
+        before = store.path.stat().st_size
+        for n in range(12):
+            store.put("finding", f"{n}", {"text": "x" * 1_000_000})
+        assert store.path.stat().st_size == before
+        path = store.path
+    assert path.stat().st_size > 12_000_000
+    with GameStore(tmp_path, GAME) as store:
+        assert store.get("finding", "11") == {"text": "x" * 1_000_000}

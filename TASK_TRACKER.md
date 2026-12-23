@@ -4529,7 +4529,7 @@ Throwaway, outside the repository, on the stable-retro test emulator (16 copies,
 - **Fresh review of d05f65d:** nothing critical or important. Taken up: the largest step is the old fixed size, 2.5e-4 (it was 1e-3: after a long while with no reward at all the first one moved a made-up game's policy 0.96 and 2.43, against 0.08 and 0.12 before); the log gives the middle value, which one wild update can't swamp; a test with more moves than are measured. Known and left: moves drawn adventurously (T-789) make the measure read somewhat high for a learner that is sure, as they did in the trial.
 - **CI for 8a66321** failed on two machines (Windows 3.13: a remembered rare success; Linux 3.11: walking the line, 119.9 against more than 120). Not chance: from 5e-5 a new learner learns slower. Measured here with steps of one size / from 5e-5 / from 2.5e-4 and sized: walking the line, 4 seeds, 138 / 123 / 137 of 160; the gain from remembering a rare success, 6 seeds, smallest 0.10 / 0.11 / 0.67. **Ruling:** a new learner starts with the largest step (2.5e-4); only one trained before with steps of one size goes on from 5e-5. No test was changed for it.
 - Learning NES 33d23c2f from nothing on the test emulator (one run each, from 5e-5): after 1.5 million frames 700 to 800 of ground with either kind of steps, no level cleared: no difference to be seen.
-- Version 0.2.0rc14.
+- Version 0.2.0rc14. CI for 18e58cc green on all four machines; merged to `main` and handed over on 23 December 2026.
 
 ## T-799: many threads reading their first picture at once (23 December 2026)
 

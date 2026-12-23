@@ -6,9 +6,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from ai_goblin_gamer.core import InvalidValueError
-from ai_goblin_gamer.player.learner import Learner, LearnStats, Rollout, advantages
+from ai_goblin_gamer.player.learner import (
+    LR_FIRST,
+    Learner,
+    LearnStats,
+    Rollout,
+    advantages,
+    right_sized,
+)
 from ai_goblin_gamer.player.policy import Policy, PolicyError
 
 COPIES, STEPS = 4, 32
@@ -241,3 +249,54 @@ def test_the_memory_is_not_kept_in_the_learners_file(tmp_path: Path) -> None:
 def test_a_number_of_imitation_steps_that_makes_no_sense_is_refused(steps: object) -> None:
     with pytest.raises(InvalidValueError, match="imitation"):
         Learner(Policy(2), imitation_steps=steps)  # type: ignore[arg-type]
+
+
+# --- T-798: learning steps of the right size ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("lr", "moved", "then"),
+    [
+        (6e-5, 0.03, 4e-5),  # too far: smaller
+        (6e-5, 0.02, 6e-5),  # twice the aim, and half of it, are near enough
+        (6e-5, 0.01, 6e-5),
+        (6e-5, 0.005, 6e-5),
+        (6e-5, 0.004, 9e-5),  # hardly at all: larger
+        (1e-6, 5.0, 1e-6),  # never below the least
+        (1e-3, 0.0, 1e-3),  # nor above the most
+        (6e-5, float("inf"), 4e-5),
+        (6e-5, float("nan"), 4e-5),  # can't be told: the careful way
+    ],
+)
+def test_a_learning_step_is_made_smaller_or_larger_by_how_far_the_last_one_went(
+    lr: float, moved: float, then: float
+) -> None:
+    assert right_sized(lr, moved) == pytest.approx(then)
+
+
+def test_an_update_says_how_far_it_moved_the_policy_and_sizes_the_next_step() -> None:
+    policy = Policy(3, seed=4)
+    learner = Learner(policy, seed=4, lr=1e-3)
+    rollout = play(policy, np.random.default_rng(4), reward_for=1)
+    stats = learner.update(rollout)
+    seen = rollout.observations.reshape(-1, 12, 84, 84)
+    now = policy.log_chance(seen, rollout.moves.reshape(-1))
+    change = now - rollout.log_probs.reshape(-1)
+    assert stats.moved == pytest.approx(float(np.mean(np.exp(change) - 1 - change)), rel=1e-3)
+    assert stats.moved > 0
+    assert learner.lr == pytest.approx(right_sized(1e-3, stats.moved))
+
+
+def test_the_size_of_the_steps_is_kept_with_the_learner(tmp_path: Path) -> None:
+    learner = Learner(Policy(2, seed=1), seed=1, lr=7e-5)
+    learner.save(tmp_path / "learning.pt")
+    assert Learner.load(tmp_path / "learning.pt").lr == pytest.approx(7e-5)
+
+
+def test_a_learner_kept_before_steps_were_sized_starts_with_small_ones(tmp_path: Path) -> None:
+    path = tmp_path / "learning.pt"
+    Learner(Policy(2, seed=1), seed=1, lr=2.5e-4).save(path)
+    content = torch.load(path, weights_only=True)
+    del content["learner"]["sized"]  # as 0.2.0rc13 and before left it
+    torch.save(content, path)
+    assert Learner.load(path).lr == pytest.approx(LR_FIRST)

@@ -3,7 +3,9 @@ The copies here are a made-up game (``line_game``)."""
 
 from __future__ import annotations
 
+import logging
 import random
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -437,9 +439,6 @@ def test_each_save_writes_where_the_time_went_in_the_log(
 ) -> None:
     """The user's PC (20 December 2026) used a sixth of its graphics card: the log must say
     whether the time goes on choosing moves, on the games, or on learning."""
-    import logging  # noqa: PLC0415
-    import re  # noqa: PLC0415
-
     caplog.set_level(logging.INFO, logger="ai_goblin_gamer.player.farm")
     farm = farm_of(store, Copies())
     farm.start()
@@ -455,6 +454,27 @@ def test_each_save_writes_where_the_time_went_in_the_log(
     assert found, lines[-1]
     assert int(found.group(1)) > 0
     assert 98 <= sum(int(found.group(n)) for n in (2, 3, 4)) <= 102
+
+
+def test_each_save_writes_the_size_of_the_learning_steps_in_the_log(
+    store: LearningStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T-798: so that the user's log says whether the steps find their size on a real game.
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer.player.farm")
+    farm = farm_of(store, Copies())
+    farm.start()
+    wait_for(lambda: farm.status().frames >= 3 * ROLLOUT * 2 * HOLD)
+    farm.stop()
+    lines = [r.getMessage() for r in caplog.records if "Learning steps" in r.getMessage()]
+    assert lines
+    for line in lines:
+        found = re.fullmatch(
+            r"Learning steps: (\d+) since the last save; each moved the play by (\d+\.\d{4}) on "
+            r"average \(the aim is 0\.01\); their size is now (\d\.\de-\d\d)\.",
+            line,
+        )
+        assert found, line
+        assert int(found[1]) >= 1
 
 
 # --- T-776: only tries from the starting point count (the user: "prove to it's self it can

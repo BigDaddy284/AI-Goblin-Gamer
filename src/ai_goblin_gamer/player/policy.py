@@ -174,6 +174,19 @@ class Policy:
             found: npt.NDArray[np.float32] = self.net(seen)[1].cpu().numpy().astype(np.float32)
         return found
 
+    def log_chance(
+        self, pictures: npt.NDArray[np.uint8], moves: npt.NDArray[np.int64]
+    ) -> npt.NDArray[np.float32]:
+        """The log of the chance the policy now gives to each picture's move."""
+        found = []
+        with torch.no_grad():
+            for at in range(0, len(moves), 256):
+                seen = torch.from_numpy(_pictures(pictures[at : at + 256])).to(self.device)
+                chosen = torch.from_numpy(moves[at : at + 256]).to(self.device).unsqueeze(-1)
+                log_chances = torch.log_softmax(self.net(seen)[0], dim=-1)
+                found.append(log_chances.gather(1, chosen).squeeze(-1).cpu().numpy())
+        return np.concatenate(found).astype(np.float32)
+
     def save(self, path: Path, extra: Mapping[str, object] | None = None) -> None:
         """Keep the policy in ``path``: written beside it first, then renamed over it."""
         content = {

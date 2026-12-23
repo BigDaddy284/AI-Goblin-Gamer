@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import random
 import struct
+import subprocess
+import sys
 import zlib
 
 import pytest
@@ -151,3 +153,42 @@ def test_see_through_pixels_keep_their_colours() -> None:
     )
     del body
     assert decode_png(png) == (width, height, rgb)
+
+
+FIRST_USE = """
+import sys, threading
+import PySide6.QtGui
+from ai_goblin_gamer.adapters.png import decode_png
+
+picture = bytes.fromhex(sys.stdin.read())
+together = threading.Barrier(12)
+got = []
+
+def read():
+    together.wait()
+    got.append(decode_png(picture)[:2])
+
+sys.setswitchinterval(1e-6)
+threads = [threading.Thread(target=read) for _ in range(12)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+assert got == [(64, 48)] * 12, got
+"""
+
+
+def test_many_threads_may_read_their_first_picture_at_the_same_moment() -> None:
+    # T-799: Qt's Python library makes its picture type ready when it is first used, and
+    # ended the whole program if several threads did that at once (37 of 40 times here).
+    picture = encode_png(64, 48, image(64, 48))
+    for _ in range(4):
+        done = subprocess.run(
+            [sys.executable, "-c", FIRST_USE],
+            input=picture.hex(),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr[-600:]

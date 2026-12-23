@@ -30,7 +30,7 @@ import numpy.typing as npt
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError, StorageError
 from ai_goblin_gamer.player.free_memory import free_memory
-from ai_goblin_gamer.player.learner import Learner, Rollout
+from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
 from ai_goblin_gamer.storage.busy import is_there, patiently
@@ -246,6 +246,7 @@ class Farm:
         self._learner: Learner | None = None
         self._thread: threading.Thread | None = None
         self._spent = [0.0, 0.0, 0.0, 0]
+        self._moved: list[float] = []  # how far each update moved the play, since the last save
         self._order: list[int] = []  # the copies of the latest rollout, in order
         self._acting = threading.Lock()  # seconds choosing moves, in the games, learning; frames
         self._stopping = threading.Event()
@@ -341,7 +342,7 @@ class Farm:
                     rollout, paused = played
                     assert self._learner is not None
                     learning = time.monotonic()
-                    self._learner.update(rollout)
+                    self._moved.append(self._learner.update(rollout).moved)
                     self._spent[2] += time.monotonic() - learning
                     self._spent[3] += rollout.moves.size * self._hold
                     self.updates = self._learner.updates
@@ -628,6 +629,16 @@ class Farm:
             round(100 * learning / whole),
         )
         self._spent = [0.0, 0.0, 0.0, 0]
+        if self._moved and self._learner is not None:
+            _LOG.info(
+                "Learning steps: %d since the last save; each moved the play by %.4f on average "
+                "(the aim is %g); their size is now %.1e.",
+                len(self._moved),
+                sum(self._moved) / len(self._moved),
+                STEP_AIM,
+                self._learner.lr,
+            )
+        self._moved = []
 
     def _save(self) -> None:
         """Save the learning, add a point to the curve, and keep the folder under its cap."""

@@ -27,7 +27,7 @@ from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player.policy import LAYERS, SIDE, Policy, PolicyError, read_file
 from ai_goblin_gamer.player.self_imitation import Memory
 
-__all__ = ["LearnStats", "Learner", "Rollout", "advantages"]
+__all__ = ["LR_FIRST", "STEP_AIM", "LearnStats", "Learner", "Rollout", "advantages", "right_sized"]
 
 Floats = npt.NDArray[np.float32]
 REWARD_MOST = 10.0  # a scaled reward is held within this
@@ -38,6 +38,16 @@ VALUE_WEIGHT = 0.5
 MEMORY_KEEP = 5000  # about 420 MB of pictures, and up to 25 MB a copy for tries under way
 IMITATION_STEPS = 8
 IMITATION_BATCH = 128
+# T-798: how large the learner's steps are. After each update it is measured how far the policy
+# moved (the divergence of the new chances from the old, over SIZED_ON of the rollout's moves):
+# more than twice STEP_AIM makes the next step smaller, less than half of it larger. With steps
+# of one size (2.5e-4) the user's learner moved 4 to 10 times too far at every update, undoing
+# part of what it knew. In the trial of 23 December 2026, 3 million frames each on from the
+# same learner, 63 of 80 tries then cleared four levels, against 43 with steps of one size.
+STEP_AIM = 0.01
+STEP_CHANGE = 1.5
+SIZED_ON = 768
+LR_FIRST, LR_LEAST, LR_MOST = 5e-5, 1e-6, 1e-3
 IMITATION_VALUE = 0.01  # how much the value is moved towards a remembered return
 
 
@@ -61,6 +71,16 @@ class LearnStats:
     policy_loss: float
     value_loss: float
     entropy: float
+    moved: float  # how far the update moved the policy (T-798)
+
+
+def right_sized(lr: float, moved: float) -> float:
+    """The next learning step's size, from how far the last one of ``lr`` moved the policy."""
+    if not moved <= 2 * STEP_AIM:  # not a number is too far as well
+        return max(LR_LEAST, lr / STEP_CHANGE)
+    if moved < STEP_AIM / 2:
+        return min(LR_MOST, lr * STEP_CHANGE)
+    return lr
 
 
 def advantages(
@@ -116,7 +136,7 @@ class Learner:
         *,
         epochs: int = 3,
         minibatches: int = 4,
-        lr: float = 2.5e-4,
+        lr: float = LR_FIRST,
         gamma: float = 0.99,
         lam: float = 0.95,
         clip: float = 0.1,
@@ -147,6 +167,28 @@ class Learner:
         self._shuffles = np.random.default_rng(seed)
         self._running = np.zeros(0)  # each copy's discounted return so far
         self._spread = [0.0, 1.0, 1e-4]  # the returns' mean, variance and count
+
+    @property
+    def lr(self) -> float:
+        """The size of the next learning step."""
+        return float(self._optimiser.param_groups[0]["lr"])
+
+    def _size_steps(self, rollout: Rollout) -> float:
+        """Make the next steps larger or smaller by how far these moved the policy; how far."""
+        seen = rollout.observations.reshape(-1, LAYERS, SIDE, SIDE)
+        moves, before = rollout.moves.reshape(-1), rollout.log_probs.reshape(-1)
+        if len(moves) > SIZED_ON:
+            some = self._shuffles.choice(len(moves), SIZED_ON, replace=False)
+            seen, moves, before = seen[some], moves[some], before[some]
+        change = self.policy.log_chance(seen, moves).astype(np.float64) - before
+        with np.errstate(over="ignore", invalid="ignore"):
+            moved = float(np.mean(np.exp(change) - 1 - change))
+        self._set_lr(right_sized(self.lr, moved))
+        return moved
+
+    def _set_lr(self, lr: float) -> None:
+        for group in self._optimiser.param_groups:
+            group["lr"] = lr
 
     def _scaled(self, rewards: Floats, ends: npt.NDArray[np.bool_]) -> Floats:
         if len(self._running) != rewards.shape[1]:
@@ -217,7 +259,9 @@ class Learner:
         self.memory.add(rollout.observations, rollout.moves, rewards, rollout.values, rollout.ends)
         self._imitate()
         self.updates += 1
-        return LearnStats(*(float(total) / count for total in sums))
+        moved = self._size_steps(rollout)
+        whole, chosen_well, foreseen, open_minded = (float(total) / count for total in sums)
+        return LearnStats(whole, chosen_well, foreseen, open_minded, moved)
 
     def _imitate(self) -> None:
         """Move the policy towards remembered moves whose return still beats the value, by as
@@ -249,6 +293,7 @@ class Learner:
         learner = {
             "optimiser": self._optimiser.state_dict(),
             "updates": self.updates,
+            "sized": True,  # its steps are of the right size (T-798): their size is kept
             "shuffles": self._shuffles.bit_generator.state,
             "running": self._running.tolist(),
             "spread": list(self._spread),
@@ -282,6 +327,8 @@ class Learner:
                 entropy=entropy,
             )
             learner._optimiser.load_state_dict(kept["optimiser"])
+            if not kept.get("sized", False):  # from 0.2.0rc13 or before: far too large
+                learner._set_lr(LR_FIRST)
             learner._shuffles.bit_generator.state = kept["shuffles"]
             learner._running = np.array(kept["running"], dtype=np.float64)
             learner._spread = [float(v) for v in kept["spread"]]

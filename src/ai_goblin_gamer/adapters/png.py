@@ -6,12 +6,17 @@ Supports what emulators produce: 8-bit RGB or RGBA, not interlaced. Output is pa
 from __future__ import annotations
 
 import struct
+import threading
 import zlib
 
 from ai_goblin_gamer.core import AdapterError
 
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _CHANNELS = {2: 3, 6: 4}  # colour type -> bytes per pixel at 8 bits
+# Qt's Python library makes its picture type ready when it is first used, and the whole program
+# ends if two threads do that at once (T-799): until one picture has been read, one at a time.
+_first_picture = threading.Lock()
+_used_before = threading.Event()
 
 
 def png_end(data: bytes | bytearray) -> int | None:
@@ -107,6 +112,16 @@ def _quick_pixels(data: bytes, width: int, height: int) -> bytes | None:
     milliseconds and only one thread can do it at a time, so a dozen copies queued for it:
     each gave a third of the frames it could (the user's PC, 20 December 2026). The checks
     above (the chunks, their sums, the kind of picture, its size) are made either way."""
+    if _used_before.is_set():
+        return _unpicked_by_qt(data, width, height)
+    with _first_picture:
+        pixels = _unpicked_by_qt(data, width, height)
+        if pixels is not None:
+            _used_before.set()
+        return pixels
+
+
+def _unpicked_by_qt(data: bytes, width: int, height: int) -> bytes | None:
     try:
         from PySide6.QtGui import QImage  # noqa: PLC0415 - only for this, and may be absent
     except ImportError:

@@ -4500,3 +4500,33 @@ The user: "it should replay it's self to prove to it's self it can make it to th
 - The user chose what comes next (22 December 2026, "ok lets do A first"): a trial of a better network (residual, after IMPALA) before anything else; then the lab working out for itself what counts as progress.
 - CI for 076c0b2: green on Linux; on Windows, two session tests ("waited too long", both Pythons) and the 20,000-findings timing test (1.0014 s, 3.13 only). A throwaway probe on GitHub's Windows machine gave the reason for the first: `Play stopped: ... byte must be in range(0, 256)`. The tests' made-up game broke when its level count passed 255, which a lab that had learnt to press Up reached on a slower machine. The app said so rightly. So the session tests' earlier Windows failure (3f17a5f), put down to a busy file, was most likely this one. Busy files do happen, though: in the probe a file being replaced again and again refused 62 of 1,383 reads and 262 of 790 replacements. The made-up game's counts now go round, and in the session tests its clock ends every try.
 - The timing test: SQLite moves its waiting writes into the notebook after every 4 MB, waiting for the disk on the window's thread. Now after 64 MB, or on closing. Here, with each disk sync made to take 400 ms: longest wait 1.25 s before (2 runs of 2 failed), 0.06 s after (2 of 2 passed).
+- CI for ae764c6 (0.2.0rc13): green on all four machines; merged to `main` and handed over on 23 December 2026.
+
+## Trial: a better-designed network (23 December 2026, the user's choice)
+
+Throwaway, outside the repository, on the stable-retro test emulator (16 copies, the app's own practice, learner and trouble spots) with NES 33d23c2f and the user's learner of 111.4 million frames. "Tested" means 80 whole tries from the start.
+
+- **The network:** residual, after IMPALA, twice as wide, 2.4 million weights; about 14 times the sums of the present one a picture. Taught from the user's network by watching it play: 84 minutes of lessons here, same likeliest move 96 times in 100. Tested: 7,463 (give or take 501) of ground against the user's own 9,960 (520).
+- **On its own it forgot the lesson** within 0.4 million frames (to about 1,400 in practice). With the user's network as a tutor that fades out it lasted a little longer. The reason: one update moved its policy by 0.07 to 0.23, where 0.01 is usual; the user's own network is moved by 0.04 to 0.10.
+- **With steps sized to move the policy by about 0.01**, 3 million frames each:
+
+| | Ground, tested | Tries with 4 or more levels |
+|---|---|---|
+| the user's network as it is | 9,960 (520) | 24 of 80 |
+| + 3 million frames, steps of one size (as 0.2.0rc13) | 12,724 (463) | 43 of 80 |
+| + 3 million frames, right-sized steps | 13,476 (424) | 63 of 80 |
+| the new network, 3 million frames, right-sized steps | 12,604 (350) | 33 of 80 |
+
+- One run of each. The new network gained more ground (5,100 against 3,500) but began lower and did not pass the old one. Its practice readings misled me for a while: short tries end first and are counted first. Only whole tries, the same number from every copy, are a fair test.
+- **Ruling:** the bigger network is not built now. Right-sized steps are (T-798).
+- **What is learnt on the test emulator holds in EmuHawk:** whole tries on the EmuHawk stand from the user's own start: the network with right-sized steps 14,800 of ground on average and 4 levels in 10 of 13 tries; the user's network as it is 10,640 and 5 of 18.
+- **Speed:** the stable-retro emulator with the whole practice (pictures, values, spots) ran 1,268 frames a second in one process and 4,720 in four on this machine's 4 processors. The user's PC gives about 1,000 with 12 EmuHawks. The user is asked whether the hidden copies should use such an emulator (stable-retro itself is not made for Windows; cynes is, but is far slower: 265 a second on a busy processor here).
+
+## T-798: learning steps of the right size (23 December 2026)
+
+- **Objective:** each update moves the policy by about 0.01 (`STEP_AIM`), measured after it on up to 768 of the rollout's moves; the step size (`lr`) goes down by 1.5 when it moved more than twice that, up by 1.5 when less than half. A learner's file from before starts at 5e-5. The log says the steps' size at each save.
+- **Tests first:** the sizing rule and its limits, that an update measures and sizes, the size kept in the file, a file from before.
+
+## T-799: many threads reading their first picture at once (23 December 2026)
+
+- Found by a trial script: the picture reader (`adapters/png.py`) ended the whole program when several threads used Qt's picture type for the very first time together (31 to 40 times of 40 here). The app opens its copies one at a time, so its first use is alone; no crash of this kind is known from the user. Until one picture has been read, pictures are now read one at a time. The test runs 12 threads in a program of its own, and failed before.

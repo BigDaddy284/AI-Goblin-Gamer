@@ -327,6 +327,12 @@ class Farm:
         log. None for a way not found, and for a game whose value map has its own ground."""
         return (self._found[0], self._found[1])
 
+    @property
+    def finder(self) -> GroundFinder | None:
+        """The finder the copies add to, for Play to go by (T-805). None before a copy has
+        been opened, and for a game whose value map has its own ground."""
+        return self._ground
+
     def picture(self) -> ScreenImage | None:
         """The latest screen of the copy that has got furthest in its attempt."""
         copies = list(self._copies.values())

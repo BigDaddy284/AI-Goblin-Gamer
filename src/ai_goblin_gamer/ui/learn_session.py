@@ -342,6 +342,8 @@ class LearnSession:
         assert self._store is not None
         assert self._map is not None
         settings = {"device": self._best_device(), **self._play_settings}
+        if self._farm is not None:
+            settings["ground"] = self._farm.finder  # what this session's practice found
         LivePlayer(self._adapter, self._store, self._map, **settings).play(self._stop_play.is_set)
 
     def stop_play(self) -> None:

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 from line_game import LIVES, MAP, PAD, Line, X
+from room_game import ROOM_MAP, Rooms
+from room_game import SIZE as ROOM_SIZE
 
 from ai_goblin_gamer.core import Button, GameId
 from ai_goblin_gamer.player.learner import Learner
@@ -13,6 +15,7 @@ from ai_goblin_gamer.player.live_play import LivePlayer, NothingLearntError, Pla
 from ai_goblin_gamer.player.policy import Policy, PolicyError
 from ai_goblin_gamer.player.practice_env import moves_for
 from ai_goblin_gamer.storage.learning import LearningStore, Run
+from ai_goblin_gamer.understanding.ground import GroundFinder
 
 GAME = GameId("TEST", "crc32", "763a0001")
 MOVES = moves_for(tuple(Button(name) for name in PAD))
@@ -218,3 +221,54 @@ def test_every_play_try_starts_at_the_starting_point_so_its_run_plays_back(
     the_player.play(lambda: len(store.runs()) >= 8)
     assert len(starts) >= 8
     assert set(game.states) == set()  # no moment was kept for a trouble spot
+
+
+# --- T-805: Play goes by the ground practice found --------------------------------------------
+
+ARROWS = ("P1 Up", "P1 Down", "P1 Left", "P1 Right", "P1 Start", "P1 Select")
+
+
+def a_room_with_arrows_only(tmp_path: Path) -> tuple[Rooms, LearningStore]:
+    """A made-up room whose pad has no button that scores or costs a life: only the ground
+    gained can keep a try going."""
+    store = LearningStore(tmp_path, GameId("TEST", "crc32", "802a0001"))
+    game = Rooms(ARROWS)
+    game.connect()
+    game.take_over()
+    game.save_state_file(store.start_path)
+    moves = moves_for(tuple(Button(name) for name in ARROWS))
+    Learner(Policy(len(moves), seed=1), seed=1).save(store.checkpoint_path)
+    return game, store
+
+
+def first_try(game: Rooms, store: LearningStore, **settings: object) -> int:
+    """How many moves the first try of a Play lasted, the idle ones that begin it left out."""
+    play = LivePlayer(game, store, ROOM_MAP, pace=0.0, seed=4, **settings)  # type: ignore[arg-type]
+    play.play(lambda: len(store.runs()) >= 1)
+    run = store.runs()[0][1]
+    return len(run.moves) - next(i for i, move in enumerate(run.moves) if move)
+
+
+def test_with_no_finder_a_try_that_scores_nothing_ends_after_450_moves(tmp_path: Path) -> None:
+    game, store = a_room_with_arrows_only(tmp_path)
+    assert 442 <= first_try(game, store) <= 450  # its first moves may be "nothing" too
+
+
+def test_play_goes_by_the_ground_that_practice_found(tmp_path: Path) -> None:
+    finder = GroundFinder(ROOM_SIZE)
+    path = finder.path()
+    teacher = Rooms(ARROWS)
+    teacher.connect()
+    for held in (["P1 Right"], [], ["P1 Left"], [], ["P1 Down"], [], ["P1 Up"], []) * 4:
+        for _ in range(20):
+            before, shown = teacher.read_memory("RAM", 0, ROOM_SIZE), teacher.shown
+            teacher.set_buttons(
+                frozenset(b for b in teacher.capabilities.buttons if b.name in held)
+            )
+            teacher.advance_frames(4)
+            shift = (teacher.shown[0] - shown[0], teacher.shown[1] - shown[1])
+            path.watch(shift, before, teacher.read_memory("RAM", 0, ROOM_SIZE))
+    assert None not in finder.counters()
+    game, store = a_room_with_arrows_only(tmp_path)
+    assert first_try(game, store, ground=finder) > 460  # new ground kept the try going
+    assert game.wrote is False

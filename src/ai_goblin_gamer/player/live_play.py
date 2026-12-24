@@ -21,6 +21,7 @@ from ai_goblin_gamer.player.policy import Policy
 from ai_goblin_gamer.player.practice_env import PracticeEnv, moves_for
 from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import LearningStore, Run
+from ai_goblin_gamer.understanding.ground import GroundFinder
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
 __all__ = ["FRAMES_A_SECOND", "LivePlayer", "NothingLearntError", "PlayResult", "replay"]
@@ -66,10 +67,14 @@ class LivePlayer:
         seed: int | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        ground: GroundFinder | None = None,
     ) -> None:
         self._adapter = adapter
         self._store = store
         self._map = value_map
+        # what practice found of the game's ground (T-805): a try here goes on while ground
+        # is gained by it, as a try in practice does
+        self._ground = ground
         self._device = device
         self._hold = hold
         self._step_seconds = hold / FRAMES_A_SECOND if pace is None else pace
@@ -96,6 +101,7 @@ class LivePlayer:
             hold=self._hold,
             seed=self._seed,
             spots=False,  # every Play try starts at the starting point, so its run plays back
+            ground=self._ground,
         )
         policy = self._policy(len(env.moves), 0)
         pace = _Pace(self._step_seconds, self._sleep, self._clock)

@@ -9,11 +9,14 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from room_game import ROOM_MAP, VIEW_Y, Rooms
 
+from ai_goblin_gamer.player import live_play
 from ai_goblin_gamer.ui.learn_session import SOURCE_LAB, SOURCE_MAP, LearnSession
+from ai_goblin_gamer.understanding.ground import GroundFinder
 
 BODY = b"a made-up game with rooms" * 20
 FARM = {
@@ -88,3 +91,32 @@ def test_ground_the_lab_finds_is_listed_as_found_by_the_lab(
     assert " kept step with the picture on " in facts[2].detail
     assert facts[3].detail.startswith(f"memory 0x{VIEW_Y:04X} kept step with the picture on ")
     assert " moving steps and rested on " in facts[3].detail
+
+
+def test_play_is_handed_the_finder_that_practice_added_to(
+    session: LearnSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handed: list[object] = []
+
+    class Seen(live_play.LivePlayer):
+        def __init__(self, *args: Any, **settings: Any) -> None:
+            handed.append(settings.get("ground"))
+            super().__init__(*args, **settings)
+
+    monkeypatch.setattr(live_play, "LivePlayer", Seen)
+    game_file = tmp_path / "game.bin"
+    game_file.write_bytes(BODY)
+    session.choose_game(game_file)
+    wait_for(lambda: not session.view().busy)
+    session.take_over()
+    wait_for(lambda: session.view().can_learn)
+    session.learn()
+    wait_for(lambda: session.view().can_play)
+    session.pause()
+    session.try_new()
+    wait_for(lambda: bool(handed))
+    session.stop_play()
+    wait_for(lambda: not session.view().playing)
+    finder = handed[0]
+    assert isinstance(finder, GroundFinder)
+    assert finder.watched > 0  # the one the practice copies added to, not a new one

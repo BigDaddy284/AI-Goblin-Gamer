@@ -78,7 +78,9 @@ def found_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def test_before_anything_is_found_the_farm_says_nothing_is(tmp_path: Path) -> None:
-    assert farm_of(tmp_path, a_room).ground == (None, None)
+    farm = farm_of(tmp_path, a_room)
+    assert farm.ground == (None, None)
+    assert farm.finder is None  # no copy has been opened yet
 
 
 def test_every_copy_of_a_farm_adds_to_one_finder(
@@ -99,6 +101,7 @@ def test_every_copy_of_a_farm_adds_to_one_finder(
     assert len(made) == 3
     assert made[0].finder is not None
     assert all(env.finder is made[0].finder for env in made)
+    assert farm.finder is made[0].finder  # and Play can be handed it (T-805)
 
 
 def test_what_the_copies_find_is_said_by_the_farm_and_written_in_the_log(
@@ -158,4 +161,5 @@ def test_a_game_whose_map_has_its_own_ground_has_none_found_for_it(
     wait_for(lambda: farm.updates >= 3)
     farm.stop()
     assert farm.ground == (None, None)
+    assert farm.finder is None
     assert found_lines(caplog) == []

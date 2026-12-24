@@ -4,6 +4,7 @@ out. The game here is made up for the test (a line to walk along), and so is its
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,14 @@ from line_game import LEVEL, LIVES, MAP, OVER, PAD, SCORE, Line, X
 
 from ai_goblin_gamer.adapters import ScreenImage
 from ai_goblin_gamer.core import Button, InvalidValueError
-from ai_goblin_gamer.player.practice_env import Attempt, PracticeEnv, moves_for, shrink
+from ai_goblin_gamer.player.practice_env import (
+    LEVEL_REWARD,
+    LIFE_REWARD,
+    Attempt,
+    PracticeEnv,
+    moves_for,
+    shrink,
+)
 from ai_goblin_gamer.understanding.value_maps import DoneRule, ValueMap, ValueSpec
 
 
@@ -165,7 +173,45 @@ def test_the_maps_own_end_rule_ends_the_attempt() -> None:
     env, game = env_at(0)
     game.ram[OVER] = 1
     _, reward, done, attempt = env.step(move(env))
-    assert (reward, done) == (0.0, True)
+    # was: (0.0, True) and not lost. Every end rule of the maps shipped is a way of losing,
+    # so the go it ends is a lost go, as a lost life is (T-803).
+    assert (reward, done) == (LIFE_REWARD, True)
+    assert attempt is not None
+    assert attempt.lost_life is True
+
+
+def test_a_life_lost_as_the_rule_ends_the_go_costs_once() -> None:
+    env, game = env_at(0)
+    game.ram[OVER] = 1
+    _, reward, done, attempt = env.step(move(env, "Down"))  # Down costs a life
+    assert (reward, done) == (LIFE_REWARD, True)
+    assert attempt is not None
+    assert attempt.lost_life is True
+
+
+def test_what_was_gained_on_the_step_the_rule_ends_the_go_still_counts() -> None:
+    env, game = env_at(0)
+    game.ram[OVER] = 1
+    _, reward, _, attempt = env.step(move(env, "Right"))
+    assert reward == 1.0 + LIFE_REWARD  # 8 along the line, and the lost go
+    assert attempt == Attempt(progress=8.0, score=0.0, steps=1, levels=0, lost_life=True)
+
+
+@pytest.mark.parametrize("name", ["level", "xscrollLo"])
+def test_an_end_rule_on_a_level_or_on_ground_is_no_loss(name: str) -> None:
+    """A map may end its go where a level is reached or a place is got to. No shipped map
+    does; one that did would not be saying the go was lost."""
+    reached = replace(MAP, done={name: DoneRule("equal", 8)})
+    game = Line()
+    game.connect()
+    game.take_over()
+    game.ram[LEVEL] = 7
+    env = PracticeEnv(game, reached, game.save_state())
+    env.reset()
+    pressed = "Up" if name == "level" else "Right"  # Up is a level further, Right 8 along
+    _, reward, done, attempt = env.step(move(env, pressed))
+    assert done
+    assert reward == (LEVEL_REWARD if name == "level" else 1.0)
     assert attempt is not None
     assert attempt.lost_life is False
 
@@ -342,8 +388,6 @@ def test_how_many_idle_steps_began_the_attempt_can_be_asked() -> None:
 
 def test_a_map_value_outside_main_memory_is_left_out(tmp_path: Path) -> None:
     """Found by the review (T-768): a value the memory doesn't hold must not stop the practice."""
-    from dataclasses import replace  # noqa: PLC0415
-
     far = ValueSpec(5000, "|u1")
     odd = replace(
         MAP,
@@ -501,8 +545,34 @@ def test_at_most_spots_most_are_kept_and_the_rest_are_let_go() -> None:
 
 def test_without_a_lives_value_there_are_no_spots_and_nothing_is_kept() -> None:
     values = {k: v for k, v in MAP.values.items() if k != "lives"}
-    no_lives = ValueMap(values=values, reward=MAP.reward, done=MAP.done)
+    # was: done=MAP.done. A map with an end rule of its own now keeps spots for the goes
+    # that rule ends (T-803); this one has neither lives nor a rule.
+    no_lives = ValueMap(values=values, reward=MAP.reward, done={})
     env, game = env_at(0, no_lives, seed=1, max_steps=3 * SPOT_EVERY)
+    for _ in range(3 * SPOT_EVERY):
+        env.step(move(env, "Right"))
+    assert env.spots == 0
+    assert len(game.states) == 1
+
+
+def test_a_map_with_no_lives_keeps_a_spot_for_a_go_its_own_rule_ended() -> None:
+    values = {k: v for k, v in MAP.values.items() if k != "lives"}
+    no_lives = ValueMap(values=values, reward=MAP.reward, done=MAP.done)
+    env, game = env_at(0, no_lives, seed=3, idle_steps=10_000)
+    for _ in range(ENOUGH):
+        assert env.step(move(env, "Right"))[2] is False
+    game.ram[OVER] = 1
+    _, _reward, done, attempt = env.step(move(env, "Right"))
+    assert done
+    assert attempt is not None
+    assert attempt.lost_life is True
+    assert env.spots == 1
+
+
+def test_a_map_whose_only_end_rule_is_on_a_level_keeps_no_spots() -> None:
+    values = {k: v for k, v in MAP.values.items() if k != "lives"}
+    reached = ValueMap(values=values, reward=MAP.reward, done={"level": DoneRule("equal", 8)})
+    env, game = env_at(0, reached, seed=1, max_steps=3 * SPOT_EVERY)
     for _ in range(3 * SPOT_EVERY):
         env.step(move(env, "Right"))
     assert env.spots == 0

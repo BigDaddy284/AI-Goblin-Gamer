@@ -97,7 +97,8 @@ _NOT_PLAY = frozenset({"Start", "Select", "Reset", "Power"})
 
 @dataclass(frozen=True)
 class Attempt:
-    """One attempt, start to end: ground gained, score gained, steps, levels, how it ended."""
+    """One attempt, start to end: ground gained, score gained, steps, levels, how it ended.
+    ``lost_life`` says the go was lost: a life went, or the map's own end rule came true."""
 
     progress: float
     score: float
@@ -223,11 +224,16 @@ class PracticeEnv:
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._made: list[int] = []  # this try's moves so far
-        # Trouble spots need a way to keep a moment, and a lives count to see a death by.
+        # The map's own end rules that are a way of losing (T-803): all but one on a value
+        # the map counts as a level or as ground, which would be a place got to.
+        reached = {*self._map.level_names, *self._map.progress_names}
+        self._losing = frozenset(name for name in self._map.done if name not in reached)
+        # Trouble spots need a way to keep a moment, and a way to see a lost go by: a lives
+        # count, or an end rule of the map's own.
         self._spotting = (
             bool(spots)
             and Capability.SAVE_STATES in adapter.capabilities.supported
-            and self._map.lives_name is not None
+            and (self._map.lives_name is not None or bool(self._losing))
         )
         # this try's latest moments, oldest first, each with the step it was kept at and
         # where the try then was (T-802)
@@ -387,6 +393,10 @@ class PracticeEnv:
         before, now = self._values, self._read()
         self._values = now
         reward, lost = self._reward(before, now)
+        ended = [name for name, rule in self._rules.items() if _true(rule, now[name])]
+        if not lost and any(name in self._losing for name in ended):
+            lost = True  # the game's own rule ended the go: a lost go, as a lost life is
+            reward += LIFE_REWARD
         if self.finder is not None:
             reward += self._ground(memory, screen)
         self._made.append(int(move))
@@ -394,8 +404,7 @@ class PracticeEnv:
         self._idle = 0 if reward > 0 else self._idle + 1
         if reward > 0:
             self._gained_at = self._steps  # the step ground (or score) was last gained at
-        over = any(_true(rule, now[name]) for name, rule in self._rules.items())
-        if lost or over or self._idle >= self._idle_steps or self._steps >= self._max_steps:
+        if lost or ended or self._idle >= self._idle_steps or self._steps >= self._max_steps:
             attempt = Attempt(
                 self._progress,
                 self._score,

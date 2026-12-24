@@ -128,6 +128,9 @@ def test_what_the_copies_find_is_said_by_the_farm_and_written_in_the_log(
     # the latest line of each way is what the farm says now, with what was seen
     assert f"memory 0x{along.address:04X} kept step with the picture on " in side[-1]
     assert f"memory 0x{up_down.address:04X} kept step with the picture on " in up[-1]
+    # and how far practice goes by it (T-806; was: "Practice now pays for getting further
+    # that way.", which a game whose own points pay in every try would make untrue)
+    assert all("as far as the game's own points tell it little." in line for line in lines)
     # and a line is written when what is found changes, never again for the same find
     for said in (side, up):
         named = [line.split(" kept step")[0] for line in said]

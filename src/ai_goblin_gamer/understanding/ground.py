@@ -15,7 +15,7 @@ to find: the finder then says nothing rather than guess."""
 from __future__ import annotations
 
 import threading
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -27,6 +27,7 @@ from ai_goblin_gamer.core import InvalidValueError
 __all__ = [
     "LAG",
     "LEAST_STEPS",
+    "TRIES",
     "WAYS",
     "Grey",
     "GroundCount",
@@ -63,6 +64,7 @@ CHANGED = 0.5  # of the moving steps the byte itself changed on
 # count. Of the bytes within NEAR_BEST of the best, the one that took the widest spread of
 # values is the whole count.
 NEAR_BEST = 0.05
+TRIES = 40  # the tries from the start that say what found ground is worth (T-806)
 
 
 def grey(screen: ScreenImage) -> Grey:
@@ -159,6 +161,24 @@ class GroundFinder:
         self._watched = 0
         # the way (0 forwards, 1 backwards) and the byte last answered, along x and along y
         self._answered: list[tuple[int, int] | None] = [None, None]
+        # whether the map's own values paid in each of the latest tries from the start (T-806)
+        self._told: deque[bool] = deque(maxlen=TRIES)
+
+    def told(self, paid: bool) -> None:
+        """A try from the start has ended: whether the game's own values (points, a level)
+        paid anything in it."""
+        with self._lock:
+            self._told.append(bool(paid))
+
+    @property
+    def worth(self) -> float:
+        """How much found ground is to count in practice, 0 to 1 (T-806): the share of the
+        latest ``TRIES`` tries from the start in which the game's own values paid nothing;
+        1 before any was told. Where the game's own values tell practice what doing well
+        is, found ground is not set against them: the user's learner, paid for both, got
+        twice as far and scored a third less."""
+        with self._lock:
+            return 1.0 if not self._told else self._told.count(False) / len(self._told)
 
     @property
     def watched(self) -> int:

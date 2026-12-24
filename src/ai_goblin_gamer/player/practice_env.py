@@ -257,6 +257,7 @@ class PracticeEnv:
         self._counts: _Counts = (None, None)  # the bytes this try's ground is counted by
         self._place = [0, 0]  # where this try is from the starting point, along x and y
         self._far = [0, 0]  # and the furthest it has been
+        self._worth = 1.0  # how much this try's found ground is paid, 0 to 1 (T-806)
         self._placed = [False, False]  # whether this try knows where it began
         self._spot_places: dict[str, _Places] = {}  # by a spot's id: where it was kept
         self._ram = b""  # the main memory as last read
@@ -416,6 +417,9 @@ class PracticeEnv:
             )
             if self._spotting:
                 self._end_try(lost)
+            if self.finder is not None and self._from_start:
+                # what found ground is worth goes by whether the map's own values pay (T-806)
+                self.finder.told(self._score > 0 or self._levels > 0)
             return self.reset(), reward, True, attempt
         if self._spotting and self._steps % SPOT_EVERY == 0:
             self._keep_moment()
@@ -432,6 +436,7 @@ class PracticeEnv:
         if self.finder is None or self._path is None:
             return
         self._counts = self.finder.counters()
+        self._worth = self.finder.worth
         kept: _Places = (None, None)
         if self._spot is not None:
             kept = self._spot_places.get(self._spot.id, kept)
@@ -451,7 +456,8 @@ class PracticeEnv:
     def _ground(self, before: bytes, screen: ScreenImage) -> float:
         """Have the finder watch this step, if it is one of those watched, and pay for the
         new ground of it: an eighth a pixel further from the starting point than this try
-        had been, each way apart. A jump is the game's doing, as with a map's own ground."""
+        had been, each way apart, times what found ground was worth when the try began
+        (T-806). A jump is the game's doing, as with a map's own ground."""
         was, self._was = self._was, screen
         if self._path is not None and self._watching():
             same = was is not None and (was.width, was.height) == (screen.width, screen.height)
@@ -474,7 +480,7 @@ class PracticeEnv:
                 self._far[axis] += gained
                 self._progress += gained
                 paid += gained / 8
-        return paid
+        return paid * self._worth
 
     def _reward(self, before: dict[str, int], now: dict[str, int]) -> tuple[float, bool]:
         a_map = self._map

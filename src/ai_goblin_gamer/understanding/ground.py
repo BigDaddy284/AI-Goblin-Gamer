@@ -38,9 +38,11 @@ __all__ = [
 
 Grey = npt.NDArray[np.float32]
 
-# The picture is cut into ROWS x COLS blocks and each says how far it moved; the view moved
-# by what most of them agree on. A strip that stays put, or a figure walking across, is
-# outvoted.
+# The picture is cut into ROWS x COLS blocks and each says how far it moved. Much of a picture
+# stays put while the view moves (a score panel, the figures the view follows), so the two
+# answers are not weighed alike (T-804): the view moved by what BLOCKS_LEAST blocks or more
+# agree on, if no fewer than say it rested; it rested if enough blocks say so and no two
+# agree that it moved; otherwise the picture can't tell.
 ROWS, COLS = 3, 4
 BLOCK_LEAST = 8  # a block narrower or lower than this can say nothing
 FLAT = 12.0  # nor can one whose shades vary less than this
@@ -53,6 +55,9 @@ LAG = 8  # a game counts a move a frame or two before its picture shows it
 WINDOW = 64  # the byte's count and the picture's travel are laid side by side afresh this often
 LEAST_STEPS = 60  # steps the picture moved on, and steps it rested on, before anything is said
 SHARE = 0.9  # of the moving steps the byte kept step on, and of the still ones it rested on
+# A find stays the find while its byte does so on this share (T-804): a find that came and
+# went would pay one try for its ground and not the next.
+KEEP = 0.75
 CHANGED = 0.5  # of the moving steps the byte itself changed on
 # A view that only creeps is followed as well by a count within one tile as by the whole
 # count. Of the bytes within NEAR_BEST of the best, the one that took the widest spread of
@@ -69,8 +74,9 @@ def grey(screen: ScreenImage) -> Grey:
 
 def camera_shift(before: Grey, after: Grey) -> tuple[int, int] | None:
     """How far the view moved from one screen to the next, (right, down) in pixels: the move
-    most blocks of the picture agree on. None when the picture can't tell (it is plain, or the
-    two screens show different places)."""
+    enough blocks of the picture agree on, or (0, 0) where all but stray blocks say it
+    rested. None when the picture can't tell: it is plain, the two screens show different
+    places, or some of it moved and as much or more of it stayed put."""
     if before.shape != after.shape:
         raise InvalidValueError("two screens of different sizes can't be compared")
     height, width = before.shape
@@ -99,8 +105,15 @@ def camera_shift(before: Grey, after: Grey) -> tuple[int, int] | None:
             votes[(across, down)] += 1
     if telling < BLOCKS_LEAST or not votes:
         return None
-    move, agreeing = votes.most_common(1)[0]
-    return move if agreeing >= max(BLOCKS_LEAST, (telling + 1) // 2) else None
+    rested = votes.pop((0, 0), 0)
+    moves = votes.most_common(2)
+    agreeing = moves[0][1] if moves else 0
+    alone = len(moves) < 2 or moves[1][1] < agreeing  # no other move is said as often
+    if agreeing >= BLOCKS_LEAST and agreeing >= rested and alone:
+        return moves[0][0]
+    if rested >= max(BLOCKS_LEAST, (telling + 1) // 2) and agreeing < 2:
+        return (0, 0)
+    return None
 
 
 @dataclass(frozen=True)
@@ -144,6 +157,8 @@ class GroundFinder:
         self._low = np.full(size, 255, dtype=np.uint8)  # the least and the most each byte held
         self._high = np.zeros(size, dtype=np.uint8)
         self._watched = 0
+        # the way (0 forwards, 1 backwards) and the byte last answered, along x and along y
+        self._answered: list[tuple[int, int] | None] = [None, None]
 
     @property
     def watched(self) -> int:
@@ -174,19 +189,27 @@ class GroundFinder:
 
     def counters(self) -> tuple[GroundCount | None, GroundCount | None]:
         """The byte that counts the view's place from side to side, and the one for up and
-        down; None for a way nothing is sure of yet."""
+        down; None for a way nothing is sure of yet. A byte answered before stays the answer
+        while it holds up well enough (``KEEP``) and no other is found."""
         with self._lock:
-            moving, still = tuple(self._moving), tuple(self._still)
-            agreed, changed, rested = (
-                self._agreed.copy(),
-                self._changed.copy(),
-                self._rested.copy(),
-            )
             spread = self._high.astype(np.int64) - self._low
-        return (
-            _best(moving[0], still[0], agreed[0], changed[0], rested[0], spread),
-            _best(moving[1], still[1], agreed[1], changed[1], rested[1], spread),
-        )
+            found = [
+                _best(
+                    self._moving[axis],
+                    self._still[axis],
+                    self._agreed[axis],
+                    self._changed[axis],
+                    self._rested[axis],
+                    spread,
+                    self._answered[axis],
+                )
+                for axis in (0, 1)
+            ]
+            self._answered = [
+                None if count is None else ((0 if count.sign == 1 else 1), count.address)
+                for count in found
+            ]
+        return (found[0], found[1])
 
 
 def _best(
@@ -196,24 +219,41 @@ def _best(
     changed: npt.NDArray[np.int64],
     rested: npt.NDArray[np.int64],
     spread: npt.NDArray[np.int64],
+    answered: tuple[int, int] | None,
 ) -> GroundCount | None:
     if moving < LEAST_STEPS or still < LEAST_STEPS:
         return None
     fit = (changed >= CHANGED * moving) & (rested >= SHARE * still)
     good = (agreed >= SHARE * moving) & fit[None, :]
-    if not good.any():
+    if good.any():
+        worth = np.where(good, agreed / moving + rested[None, :] / still, -1.0)
+        near = good & (worth >= worth.max() - NEAR_BEST)
+        reach = np.where(near, spread[None, :], -1)
+        found = np.unravel_index(int(np.argmax(reach)), reach.shape)  # the first of the best
+        way, address = int(found[0]), int(found[1])
+    elif answered is not None and _holds(answered, moving, still, agreed, changed, rested):
+        way, address = answered
+    else:
         return None
-    worth = np.where(good, agreed / moving + rested[None, :] / still, -1.0)
-    near = good & (worth >= worth.max() - NEAR_BEST)
-    reach = np.where(near, spread[None, :], -1)
-    way, address = np.unravel_index(int(np.argmax(reach)), reach.shape)  # the first of the best
     return GroundCount(
-        int(address),
-        (1, -1)[int(way)],
-        moving,
-        int(agreed[way, address]),
-        still,
-        int(rested[address]),
+        address, (1, -1)[way], moving, int(agreed[way, address]), still, int(rested[address])
+    )
+
+
+def _holds(
+    answered: tuple[int, int],
+    moving: int,
+    still: int,
+    agreed: npt.NDArray[np.int64],
+    changed: npt.NDArray[np.int64],
+    rested: npt.NDArray[np.int64],
+) -> bool:
+    """Whether the byte answered before still keeps step well enough to stay the answer."""
+    way, address = answered
+    return bool(
+        agreed[way, address] >= KEEP * moving
+        and rested[address] >= KEEP * still
+        and changed[address] >= CHANGED * KEEP * moving
     )
 
 

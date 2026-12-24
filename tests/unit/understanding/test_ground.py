@@ -57,6 +57,43 @@ def test_a_small_thing_moving_is_not_the_view_moving() -> None:
     assert moved(before, after) == (0, 0)
 
 
+_PANEL = np.random.default_rng(6).integers(0, 256, (HIGH, WIDE, 3)).astype(np.uint8)
+
+
+def put(picture: np.ndarray, rows: slice, columns: slice) -> None:
+    """A made-up panel, or a figure, drawn over part of a picture: the same wherever the
+    view is."""
+    picture[rows, columns] = _PANEL[rows, columns]
+
+
+def test_a_panel_and_figures_that_stay_put_do_not_outvote_the_move() -> None:
+    """Found with the user's own learner at play (T-804): a score panel along the top and two
+    figures the view follows said "nothing moved" as loudly as the room said it had."""
+    before, after = view(200), view(204)
+    for picture in (before, after):
+        put(picture, slice(0, 32), slice(0, WIDE))  # the top third: a panel
+        put(picture, slice(34, 62), slice(34, 94))  # most of the two blocks in the middle
+    assert moved(before, after) == (4, 0)
+
+
+def test_one_big_thing_moving_is_still_not_the_view_moving() -> None:
+    before, after = view(200), view(200)
+    put(before, slice(34, 62), slice(2, 30))  # it fills a block
+    after[34:62, 8:36] = _PANEL[34:62, 2:30]  # and has moved 6 to the right
+    assert moved(before, after) == (0, 0)
+
+
+def test_a_few_blocks_moving_alike_in_a_picture_that_rests_cannot_tell() -> None:
+    """Three blocks agree that something moved and the rest say nothing did: a big thing
+    crossing a room that rests, or a room moving behind much that stays put. The picture
+    can't say which."""
+    before, after = view(200), view(204)
+    for picture in (before, after):
+        put(picture, slice(0, 64), slice(0, WIDE))  # the top two thirds stay put
+        put(picture, slice(64, HIGH), slice(0, 32))  # and one block of the last third
+    assert moved(before, after) is None
+
+
 def test_a_plain_picture_cannot_tell() -> None:
     plain = np.full((HIGH, WIDE, 3), 120, dtype=np.uint8)
     assert moved(plain, plain) is None
@@ -108,14 +145,24 @@ class Walk:
         ram[UPDOWN] = self.y % 256
         return bytes(ram)
 
-    def step(self, right: int = 0, down: int = 0, *, coming: int | None = None) -> None:
-        """The view moves by (right, down) and the finder is shown the step."""
+    def step(
+        self, right: int = 0, down: int = 0, *, coming: int | None = None, shown: int | None = None
+    ) -> None:
+        """The view moves by (right, down) and the finder is shown the step; ``shown`` is how
+        far to the right the picture says it moved, where the picture misreads it."""
         self.x += right
         self.y += down
         self.next_x = self.x + (right if coming is None else coming)
         self.clock += 4
         before, self.ram = self.ram, self._ram()
-        self.path.watch((right, down), before, self.ram)
+        self.path.watch((right if shown is None else shown, down), before, self.ram)
+
+    def misread(self, times: int) -> None:
+        """The picture says the view moved 3 when it moved 23, ``times`` over; the path is
+        laid afresh after each, as at a new try, so each is one step the byte did not keep."""
+        for _ in range(times):
+            self.step(right=23, shown=3)
+            self.path.begin()
 
     def walk(self, steps: int, right: int = 0, down: int = 0) -> None:
         for _ in range(steps):
@@ -138,6 +185,44 @@ def test_the_byte_that_keeps_step_with_the_picture_is_found_with_what_was_seen()
     seen = GroundCount(address=PLACE, sign=1, moving=160, agreed=160, still=160, rested=160)
     assert along == seen
     assert up_down is None  # the view never moved up or down
+
+
+def test_a_find_stays_while_its_byte_keeps_step_on_three_steps_in_four() -> None:
+    """Found with the user's own learner at play (T-804): a find that came and went paid one
+    try for its ground and not the next."""
+    finder = GroundFinder(SIZE)
+    walk = Walk(finder)
+    back_and_forth(walk)
+    assert finder.counters()[0] is not None
+    walk.misread(30)  # 160 of 190: fewer than nine in ten
+    along = finder.counters()[0]
+    assert along is not None
+    assert (along.address, along.agreed, along.moving) == (PLACE, 160, 190)
+    walk.misread(30)  # 160 of 220: fewer than three in four
+    assert finder.counters()[0] is None
+
+
+def test_a_byte_is_not_found_at_first_on_fewer_than_nine_steps_in_ten() -> None:
+    finder = GroundFinder(SIZE)
+    walk = Walk(finder)
+    back_and_forth(walk)
+    walk.misread(30)  # nobody asked in between, so nothing was found to hold on to
+    assert finder.counters()[0] is None
+
+
+def test_a_find_let_go_of_is_found_again_only_on_nine_steps_in_ten() -> None:
+    finder = GroundFinder(SIZE)
+    walk = Walk(finder)
+    back_and_forth(walk)
+    assert finder.counters()[0] is not None
+    walk.misread(60)
+    assert finder.counters()[0] is None  # 160 of 220
+    back_and_forth(walk, rounds=10)  # 360 of 420: more than three in four, fewer than nine in ten
+    assert finder.counters()[0] is None
+    back_and_forth(walk, rounds=10)  # 560 of 620
+    along = finder.counters()[0]
+    assert along is not None
+    assert along.address == PLACE
 
 
 def test_nothing_is_found_before_enough_moving_and_enough_still_steps() -> None:

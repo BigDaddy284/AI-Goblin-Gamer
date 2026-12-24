@@ -166,3 +166,21 @@ def test_a_game_whose_map_has_its_own_ground_has_none_found_for_it(
     assert farm.ground == (None, None)
     assert farm.finder is None
     assert found_lines(caplog) == []
+
+
+def test_a_find_the_finder_lets_go_is_no_longer_said_by_the_farm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-807, from the fresh review: the page went on listing a find practice no longer
+    went by."""
+    farm = farm_of(tmp_path, a_room)
+    farm.start()
+    wait_for(lambda: None not in farm.ground)
+    farm.stop()
+    assert farm.finder is not None
+    monkeypatch.setattr(farm.finder, "counters", lambda: (None, None))
+    updates = farm.updates
+    farm.start()
+    wait_for(lambda: farm.updates >= updates + 2)
+    farm.stop()
+    assert farm.ground == (None, None)

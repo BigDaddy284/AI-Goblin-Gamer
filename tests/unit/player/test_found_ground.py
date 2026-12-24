@@ -16,6 +16,7 @@ from ai_goblin_gamer.player.practice_env import (
     GROUND_SEARCH,
     GROUND_SELDOM,
     GROUND_WATCH,
+    LIFE_REWARD,
     SPOT_EVERY,
     PracticeEnv,
 )
@@ -207,12 +208,14 @@ def test_one_step_in_four_is_watched_in_runs_and_then_far_fewer() -> None:
     assert finder.watched - watched == 2 * GROUND_RUN
 
 
-def test_once_both_ways_are_found_nothing_more_is_watched() -> None:
+def test_once_both_ways_are_found_far_fewer_steps_are_watched_and_still_some() -> None:
+    """Was: nothing more is watched (T-802). A find that stops keeping step could then never
+    be let go, however wrong (T-807, from the fresh review)."""
     env, _ = taught(max_steps=100_000)
     assert env.finder is not None
     watched = env.finder.watched
-    rewards(env, 3 * GROUND_WATCH, "Right")
-    assert env.finder.watched == watched
+    rewards(env, 2 * GROUND_SELDOM, "Right")
+    assert env.finder.watched == watched + 2 * GROUND_RUN
 
 
 def test_copies_share_what_one_of_them_found() -> None:
@@ -344,3 +347,28 @@ def test_with_ground_worth_nothing_a_try_that_only_gains_ground_ends_idle() -> N
     attempt = ends[-1][1]
     assert attempt is not None
     assert (attempt.lost_life, attempt.steps, attempt.progress) == (False, 12, 12 * STEP)
+
+
+# T-807: from the fresh review.
+
+
+def test_no_found_ground_is_paid_on_the_step_a_go_is_lost() -> None:
+    """A game may put its view back as a life goes. Further from the start than the try had
+    been, that would be paid as ground, and the lost life would cost less than it should."""
+    env, game = taught(spots=False)
+    rewards(env, 2, "Right")
+    lives = game.ram[LIVES]
+    before = env.progress
+
+    def lose_a_life_and_put_the_view_back(count: int) -> None:
+        Rooms._do_advance_frames(game, count)
+        game.x -= 40
+        game._count()
+        game.ram[LIVES] = lives - 1
+
+    game._do_advance_frames = lose_a_life_and_put_the_view_back  # type: ignore[method-assign]
+    _, reward, done, attempt = env.step(move(env))
+    assert done
+    assert reward == LIFE_REWARD
+    assert attempt is not None
+    assert attempt.progress > before  # counted with the try as it was before

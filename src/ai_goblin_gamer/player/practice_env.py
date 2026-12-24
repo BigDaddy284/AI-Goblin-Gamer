@@ -81,9 +81,10 @@ STACK = 4  # and it sees the last STACK of them, so that movement shows
 FURTHEST_STEP = 64  # ground gained in one step beyond this is the game's doing: a new screen
 # Ground the lab finds by itself (T-802), for a game whose map has none. While it looks, a
 # copy has the finder watch GROUND_RUN steps on end out of every GROUND_WATCH; once the copies
-# together have watched GROUND_SEARCH steps, out of every GROUND_SELDOM (a way that is found
-# late, a game that starts to scroll in a later level, is still found). Measuring the picture
-# costs a few thousandths of a second a step, so none of it is done once both ways are known.
+# together have watched GROUND_SEARCH steps, or both ways are found, out of every
+# GROUND_SELDOM (a way that is found late, a game that starts to scroll in a later level, is
+# still found; a find that stops keeping step is let go). Measuring the picture costs a few
+# thousandths of a second a step.
 GROUND_RUN = 16
 GROUND_WATCH = 64
 GROUND_SELDOM = 512
@@ -399,7 +400,9 @@ class PracticeEnv:
             lost = True  # the game's own rule ended the go: a lost go, as a lost life is
             reward += LIFE_REWARD
         if self.finder is not None:
-            reward += self._ground(memory, screen)
+            found = self._ground(memory, screen)
+            if not lost:  # a view the game puts back as the go is lost is no ground (T-807)
+                reward += found
         self._made.append(int(move))
         self._steps += 1
         self._idle = 0 if reward > 0 else self._idle + 1
@@ -448,10 +451,12 @@ class PracticeEnv:
         self._was = screen
 
     def _watching(self) -> bool:
-        if self.finder is None or None not in self._counts:
+        if self.finder is None:
             return False
-        every = GROUND_WATCH if self.finder.watched < GROUND_SEARCH else GROUND_SELDOM
-        return self._all_steps % every < GROUND_RUN
+        # Seldom once both ways are found (T-807; it was never: a find that stopped keeping
+        # step could not be let go), or once the copies have long looked.
+        looking = None in self._counts and self.finder.watched < GROUND_SEARCH
+        return self._all_steps % (GROUND_WATCH if looking else GROUND_SELDOM) < GROUND_RUN
 
     def _ground(self, before: bytes, screen: ScreenImage) -> float:
         """Have the finder watch this step, if it is one of those watched, and pay for the

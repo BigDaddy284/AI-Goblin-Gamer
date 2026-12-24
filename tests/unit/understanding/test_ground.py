@@ -462,3 +462,24 @@ def test_tries_told_from_many_threads_are_all_counted() -> None:
     for thread in threads:
         thread.join()
     assert finder.worth == 0.5
+
+
+# T-807: from the fresh review.
+
+
+def test_a_byte_that_only_flickers_as_the_view_moves_a_little_is_not_named() -> None:
+    """A path's travel that stays within LAG says nothing: any byte that changes a little on
+    the moving steps and rests on the others is "in step" with it."""
+    finder = GroundFinder(SIZE)
+    path = finder.path()
+    flicker = 0
+    for step in range(20 * 4 * LEAST_STEPS):
+        ram = bytearray(SIZE)
+        ram[PLACE] = flicker
+        before = bytes(ram)
+        moved = step % 20 == 0
+        if moved:
+            flicker = (flicker + 1) % 4
+        ram[PLACE] = flicker
+        path.watch((2 if moved else 0, 0), before, bytes(ram))
+    assert finder.counters() == (None, None)

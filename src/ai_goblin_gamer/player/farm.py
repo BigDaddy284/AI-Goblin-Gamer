@@ -246,7 +246,7 @@ class Farm:
         # What the copies find of the game's ground, together (T-802): the first copy's finder
         # is every later copy's, and it is kept while practice is stopped.
         self._ground: GroundFinder | None = None
-        self._found: list[GroundCount | None] = [None, None]  # as last written in the log
+        self._found: list[GroundCount | None] = [None, None]  # as written in the log
         self._copies: dict[int, _Copy] = {}
         self._tried: dict[int, float] = {}  # when a copy that would not start was last tried
         self._learner: Learner | None = None
@@ -667,7 +667,10 @@ class Farm:
             return
         for axis, count in enumerate(self._ground.counters()):
             said = self._found[axis]
-            if count is None or (said is not None and said.address == count.address):
+            if count is None:
+                self._found[axis] = None  # the finder let the find go (T-807)
+                continue
+            if said is not None and said.address == count.address:
                 continue
             self._found[axis] = count
             _LOG.info(

@@ -243,7 +243,9 @@ def _best(
 ) -> GroundCount | None:
     if moving < LEAST_STEPS or still < LEAST_STEPS:
         return None
-    fit = (changed >= CHANGED * moving) & (rested >= SHARE * still)
+    # A byte whose values never spread beyond what "in step" forgives has shown nothing: one
+    # that flickers as the view moves a little keeps step as well as a count would (T-807).
+    fit = (changed >= CHANGED * moving) & (rested >= SHARE * still) & (spread > 2 * LAG)
     good = (agreed >= SHARE * moving) & fit[None, :]
     if good.any():
         worth = np.where(good, agreed / moving + rested[None, :] / still, -1.0)

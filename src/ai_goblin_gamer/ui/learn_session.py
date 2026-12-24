@@ -13,6 +13,7 @@ PyTorch) is loaded only when Learn or Play is first pressed.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -43,6 +44,7 @@ SOURCE_MAP = "From a value map"
 MODES = ("pc", "away")
 NO_GAME = "Choose a game to begin."
 TIDIED = "old runs are deleted automatically"
+STEADY = 10  # curve points taken together to say which level it is working on
 STUCK_AFTER = 3  # checks in a row with nothing gained
 STUCK = (
     "No try has got anywhere yet. If the game was paused or on a menu when you took over, "
@@ -95,9 +97,14 @@ class SessionView:
     best: str = ""
 
 
-def _working_on(point: CurvePoint) -> int:
-    """The first level this point has not cleared 10 times in 10."""
-    shares = point.by_level or (point.cleared,)
+def _together(points: Sequence[CurvePoint]) -> list[float]:
+    """The share of tries that cleared each level, over all of ``points``."""
+    kept = [point.by_level or (point.cleared,) for point in points]
+    return [sum(at) / len(kept) for at in itertools.zip_longest(*kept, fillvalue=0.0)]
+
+
+def _working_on(shares: Sequence[float]) -> int:
+    """The first level not cleared 10 times in 10."""
     for level, share in enumerate(shares, start=1):
         if round(share * 10) < 10:
             return level
@@ -105,12 +112,19 @@ def _working_on(point: CurvePoint) -> int:
 
 
 def level_headline(point: CurvePoint, curve: Sequence[CurvePoint] = ()) -> tuple[str, str]:
-    """The level it is working on, counted from the starting point, and how often the latest
-    point clears it (T-776; the user: "once ... completes the first level 10/10, it moves on
+    """The level it is working on, counted from the starting point, and how often its latest
+    tries clear it (T-776; the user: "once ... completes the first level 10/10, it moves on
     to Clearing level 2"). Once a level is reached the headline stays on it, though the share
-    before it wobbles below 10 of 10 (the user: "or all i'll ever see is Level one")."""
-    level = max([_working_on(point), *(_working_on(p) for p in curve)])
-    shares = point.by_level or (point.cleared,)
+    before it wobbles below 10 of 10 (the user: "or all i'll ever see is Level one").
+
+    ``STEADY`` points are taken together (T-801): one may stand on a single whole try, and a
+    lucky one must not move the headline on for good."""
+    points = curve or (point,)
+    shares = _together(points[-STEADY:])
+    reached = (
+        _working_on(_together(points[end - STEADY : end])) for end in range(STEADY, len(points) + 1)
+    )
+    level = max([_working_on(shares), *reached])
     share = shares[level - 1] if level <= len(shares) else 0.0
     return (f"Clears level {level} in", f"{round(share * 10)} of 10 tries")
 

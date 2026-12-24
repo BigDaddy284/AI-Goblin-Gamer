@@ -477,15 +477,35 @@ def test_the_headline_names_the_first_level_not_cleared_ten_times_in_ten(
     assert level_headline(point) == said
 
 
+def reading(*by_level: float) -> CurvePoint:
+    return CurvePoint(100, 2.0, 5.0, by_level[0], by_level=by_level)
+
+
 def test_once_a_level_is_reached_the_headline_stays_on_it() -> None:
     """The user (20 December 2026), seeing it go back from level 2 to level 1 at 9 of 10:
     "yes please or all i'll ever see is Level one"."""
-    mastered = CurvePoint(100, 2.0, 5.0, 1.0, by_level=(1.0, 0.1))
-    wobble = CurvePoint(200, 4.0, 5.0, 0.9, by_level=(0.9, 0.2))
-    assert level_headline(wobble) == ("Clears level 1 in", "9 of 10 tries")
-    assert level_headline(wobble, [mastered, wobble]) == ("Clears level 2 in", "2 of 10 tries")
-    beyond = CurvePoint(300, 6.0, 5.0, 1.0, by_level=(1.0, 1.0))
-    assert level_headline(wobble, [beyond, wobble]) == ("Clears level 3 in", "0 of 10 tries")
+    # was: one point was enough to move on (T-801: ten together are)
+    mastered, wobble = [reading(1.0, 0.1)] * 10, [reading(0.9, 0.2)] * 10
+    assert level_headline(wobble[-1], wobble) == ("Clears level 1 in", "9 of 10 tries")
+    kept = [*mastered, *wobble]
+    assert level_headline(kept[-1], kept) == ("Clears level 2 in", "2 of 10 tries")
+    beyond = [*[reading(1.0, 1.0)] * 10, *wobble]
+    assert level_headline(beyond[-1], beyond) == ("Clears level 3 in", "0 of 10 tries")
+
+
+def test_one_lucky_reading_does_not_move_the_headline_on() -> None:
+    # T-801: a point can stand on a single whole try. The user's window said "level 7" for a
+    # night because of one, while level 5 was cleared in 2 tries of 10.
+    usual, lucky = reading(1.0, 1.0, 0.2), reading(1.0, 1.0, 1.0, 1.0, 1.0)
+    curve = [*[usual] * 9, lucky, *[usual] * 10]
+    assert level_headline(curve[-1], curve) == ("Clears level 3 in", "2 of 10 tries")
+    started = [reading(1.0, 1.0, 1.0), reading(0.0)]  # nor at the start of a new game
+    assert level_headline(started[-1], started) == ("Clears level 1 in", "5 of 10 tries")
+
+
+def test_the_headlines_share_is_of_the_last_ten_readings_together() -> None:
+    curve = [*[reading(0.0)] * 5, *[reading(0.2), reading(0.8)] * 5]
+    assert level_headline(curve[-1], curve) == ("Clears level 1 in", "5 of 10 tries")
 
 
 def test_play_shows_the_best_run_once_and_says_how_far_it_got(

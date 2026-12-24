@@ -24,9 +24,14 @@ import numpy.typing as npt
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.base import PLAY_STEP_MOST
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.understanding.ground import GroundCount, GroundFinder, camera_shift, grey
 from ai_goblin_gamer.understanding.value_maps import DoneRule, ValueMap
 
 __all__ = [
+    "GROUND_RUN",
+    "GROUND_SEARCH",
+    "GROUND_SELDOM",
+    "GROUND_WATCH",
     "SIDE",
     "SPOTS_MOST",
     "SPOT_BEFORE",
@@ -44,6 +49,9 @@ __all__ = [
 ]
 
 Picture = npt.NDArray[np.uint8]
+_Counts = tuple[GroundCount | None, GroundCount | None]
+# where a try was, along x and along y: (its place, the furthest it had been), None if unknown
+_Places = tuple[tuple[int, int] | None, tuple[int, int] | None]
 
 # Trouble spots (T-775): every SPOT_EVERY moves the emulator keeps the moment, in memory; the
 # last SPOT_KEEP are held. When a life is lost, the latest of them that is at least SPOT_BEFORE
@@ -71,6 +79,15 @@ START_SHARE = 0.5
 SIDE = 84  # the picture the learner sees is SIDE x SIDE, in colour (T-784)
 STACK = 4  # and it sees the last STACK of them, so that movement shows
 FURTHEST_STEP = 64  # ground gained in one step beyond this is the game's doing: a new screen
+# Ground the lab finds by itself (T-802), for a game whose map has none. While it looks, a
+# copy has the finder watch GROUND_RUN steps on end out of every GROUND_WATCH; once the copies
+# together have watched GROUND_SEARCH steps, out of every GROUND_SELDOM (a way that is found
+# late, a game that starts to scroll in a later level, is still found). Measuring the picture
+# costs a few thousandths of a second a step, so none of it is done once both ways are known.
+GROUND_RUN = 16
+GROUND_WATCH = 64
+GROUND_SELDOM = 512
+GROUND_SEARCH = 30_000
 LEVEL_REWARD = 5.0
 LIFE_REWARD = -3.0
 MAIN_MEMORY = "RAM"
@@ -159,7 +176,7 @@ def _true(rule: DoneRule, value: int) -> bool:
 
 
 class PracticeEnv:
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         adapter: EmulatorAdapter,
         value_map: ValueMap,
@@ -170,6 +187,7 @@ class PracticeEnv:
         idle_steps: int = 450,
         seed: int = 0,
         spots: bool = True,
+        ground: GroundFinder | None = None,
     ) -> None:
         if not isinstance(value_map, ValueMap):
             raise InvalidValueError("practice needs the game's value map")
@@ -211,24 +229,50 @@ class PracticeEnv:
             and Capability.SAVE_STATES in adapter.capabilities.supported
             and self._map.lives_name is not None
         )
-        # this try's latest moments, oldest first, each with the step it was kept at
-        self._moments: list[tuple[int, StateHandle]] = []
+        # this try's latest moments, oldest first, each with the step it was kept at and
+        # where the try then was (T-802)
+        self._moments: list[tuple[int, StateHandle, _Places]] = []
         self._spots: list[StateHandle] = []  # trouble spots, oldest first
         self._strikes: dict[str, int] = {}  # by a spot's id: its tries in a row that were no use
         self._spot: StateHandle | None = None  # the spot this try began at
         self._from_start = True
         self._played = {True: 0, False: 0}  # moves played from the start, and from spots
         self.heat = 1.0  # how adventurously this try's moves are to be drawn (1: as they are)
+        # Ground the lab finds by itself, where the map has none (T-802). ``ground`` is the
+        # finder every copy of the game adds to; a copy given none looks by itself.
+        if ground is not None and (
+            not isinstance(ground, GroundFinder) or ground.size != self._region.size
+        ):
+            raise InvalidValueError("the ground finder is not one for this game's main memory")
+        self.finder: GroundFinder | None = None
+        if not self._map.progress_names:
+            self.finder = ground if ground is not None else GroundFinder(self._region.size)
+        self._path = None if self.finder is None else self.finder.path()
+        self._counts: _Counts = (None, None)  # the bytes this try's ground is counted by
+        self._place = [0, 0]  # where this try is from the starting point, along x and y
+        self._far = [0, 0]  # and the furthest it has been
+        self._placed = [False, False]  # whether this try knows where it began
+        self._spot_places: dict[str, _Places] = {}  # by a spot's id: where it was kept
+        self._ram = b""  # the main memory as last read
+        self._was: ScreenImage | None = None  # the screen before the latest
+        self._all_steps = 0
 
     @property
     def spots(self) -> int:
         """How many trouble spots this copy keeps."""
         return len(self._spots)
 
+    @property
+    def ground(self) -> tuple[GroundCount | None, GroundCount | None]:
+        """The bytes this try's ground is counted by, from side to side and up and down, as
+        the lab found them; None for a way it has not found (or the map has its own)."""
+        return self._counts
+
     def let_go(self) -> None:
         """Free every moment and spot this practice kept (not the starting point)."""
-        kept = [*(handle for _, handle in self._moments), *self._spots]
+        kept = [*(handle for _, handle, _ in self._moments), *self._spots]
         self._moments, self._spots, self._strikes, self._spot = [], [], {}, None
+        self._spot_places = {}
         for handle in kept:
             self._release(handle)
 
@@ -237,9 +281,13 @@ class PracticeEnv:
             self._adapter.release_state(handle)
 
     def _keep_moment(self) -> None:
-        self._moments.append((self._steps, self._adapter.save_state()))
+        where: _Places = (self._where(0), self._where(1))
+        self._moments.append((self._steps, self._adapter.save_state(), where))
         while len(self._moments) > SPOT_KEEP:
             self._release(self._moments.pop(0)[1])
+
+    def _where(self, axis: int) -> tuple[int, int] | None:
+        return (self._place[axis], self._far[axis]) if self._placed[axis] else None
 
     def _end_try(self, lost: bool) -> None:
         """At the end of a try: on a death, the latest kept moment that is at least
@@ -248,12 +296,14 @@ class PracticeEnv:
         self._played[self._from_start] += self._steps
         self._judge_spot(lost)
         latest = self._gained_at - SPOT_BEFORE
-        before = [k for k, (step, _) in enumerate(moments) if step <= latest]
+        before = [k for k, (step, _, _) in enumerate(moments) if step <= latest]
         if lost and self._gained_at and before:
-            self._spots.append(moments.pop(before[-1])[1])
+            _, spot, where = moments.pop(before[-1])
+            self._spots.append(spot)
+            self._spot_places[spot.id] = where
             while len(self._spots) > SPOTS_MOST:
                 self._drop_spot(self._spots[0])
-        for _, handle in moments:
+        for _, handle, _ in moments:
             self._release(handle)
 
     def _judge_spot(self, lost: bool) -> None:
@@ -273,6 +323,7 @@ class PracticeEnv:
     def _drop_spot(self, spot: StateHandle) -> None:
         self._spots.remove(spot)
         self._strikes.pop(spot.id, None)
+        self._spot_places.pop(spot.id, None)
         self._release(spot)
 
     @property
@@ -317,6 +368,7 @@ class PracticeEnv:
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._made = [0] * self.idle_begun
+        self._begin_ground(screen)
         self.screen = screen
         self._frames = [shrink(screen)] * STACK
         return np.concatenate(self._frames)
@@ -331,9 +383,12 @@ class PracticeEnv:
         if not 0 <= move < len(self.moves):
             raise InvalidValueError(f"there is no move {move}: 0 to {len(self.moves) - 1}")
         screen = self.screen = self._adapter.play_step(self.moves[int(move)], self._hold)
+        memory = self._ram
         before, now = self._values, self._read()
         self._values = now
         reward, lost = self._reward(before, now)
+        if self.finder is not None:
+            reward += self._ground(memory, screen)
         self._made.append(int(move))
         self._steps += 1
         self._idle = 0 if reward > 0 else self._idle + 1
@@ -359,7 +414,58 @@ class PracticeEnv:
         return np.concatenate(self._frames), reward, False, None
 
     def _read(self) -> dict[str, int]:
-        return self._map.read(self._adapter.read_memory(self._region.name, 0, self._region.size))
+        self._ram = self._adapter.read_memory(self._region.name, 0, self._region.size)
+        return self._map.read(self._ram)
+
+    def _begin_ground(self, screen: ScreenImage) -> None:
+        """A try begins: what the copies have found so far is taken up, and the try is placed
+        (the starting point is where ground is counted from; a spot is where it was kept)."""
+        if self.finder is None or self._path is None:
+            return
+        self._counts = self.finder.counters()
+        kept: _Places = (None, None)
+        if self._spot is not None:
+            kept = self._spot_places.get(self._spot.id, kept)
+        for axis in (0, 1):
+            where = (0, 0) if self._from_start else kept[axis]
+            self._placed[axis] = self._counts[axis] is not None and where is not None
+            self._place[axis], self._far[axis] = where if where is not None else (0, 0)
+        self._path.begin()
+        self._was = screen
+
+    def _watching(self) -> bool:
+        if self.finder is None or None not in self._counts:
+            return False
+        every = GROUND_WATCH if self.finder.watched < GROUND_SEARCH else GROUND_SELDOM
+        return self._all_steps % every < GROUND_RUN
+
+    def _ground(self, before: bytes, screen: ScreenImage) -> float:
+        """Have the finder watch this step, if it is one of those watched, and pay for the
+        new ground of it: an eighth a pixel further from the starting point than this try
+        had been, each way apart. A jump is the game's doing, as with a map's own ground."""
+        was, self._was = self._was, screen
+        if self._path is not None and self._watching():
+            same = was is not None and (was.width, was.height) == (screen.width, screen.height)
+            shift = camera_shift(grey(was), grey(screen)) if was is not None and same else None
+            if shift is None:
+                self._path.begin()
+            else:
+                self._path.watch(shift, before, self._ram)
+        self._all_steps += 1
+        paid = 0.0
+        for axis, count in enumerate(self._counts):
+            if count is None or not self._placed[axis]:
+                continue
+            moved = (self._ram[count.address] - before[count.address] + 128) % 256 - 128
+            if abs(moved) > FURTHEST_STEP:
+                continue
+            self._place[axis] += count.sign * moved
+            gained = abs(self._place[axis]) - self._far[axis]
+            if gained > 0:
+                self._far[axis] += gained
+                self._progress += gained
+                paid += gained / 8
+        return paid
 
     def _reward(self, before: dict[str, int], now: dict[str, int]) -> tuple[float, bool]:
         a_map = self._map

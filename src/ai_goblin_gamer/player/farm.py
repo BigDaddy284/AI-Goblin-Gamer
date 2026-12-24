@@ -36,6 +36,7 @@ from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
 from ai_goblin_gamer.storage.busy import is_there, patiently
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
+from ai_goblin_gamer.understanding.ground import WAYS, GroundCount, GroundFinder
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
 _LOG = logging.getLogger(__name__)
@@ -242,6 +243,10 @@ class Farm:
         self._env_settings = {"hold": hold, "max_steps": max_steps, "idle_steps": idle_steps}
         self._disk_cap = disk_cap
         self._seed = seed
+        # What the copies find of the game's ground, together (T-802): the first copy's finder
+        # is every later copy's, and it is kept while practice is stopped.
+        self._ground: GroundFinder | None = None
+        self._found: list[GroundCount | None] = [None, None]  # as last written in the log
         self._copies: dict[int, _Copy] = {}
         self._tried: dict[int, float] = {}  # when a copy that would not start was last tried
         self._learner: Learner | None = None
@@ -314,6 +319,13 @@ class Farm:
             self._last_point,
             message,
         )
+
+    @property
+    def ground(self) -> tuple[GroundCount | None, GroundCount | None]:
+        """What the copies have found of the game's ground, from side to side and up and down
+        (T-802): found by the lab, each with what had been seen when it was written in the
+        log. None for a way not found, and for a game whose value map has its own ground."""
+        return (self._found[0], self._found[1])
 
     def picture(self) -> ScreenImage | None:
         """The latest screen of the copy that has got furthest in its attempt."""
@@ -425,7 +437,9 @@ class Farm:
                 hold=self._env_settings["hold"],
                 max_steps=self._env_settings["max_steps"],
                 idle_steps=self._env_settings["idle_steps"],
+                ground=self._ground,
             )
+            self._ground = env.finder
             self._ensure_learner(len(env.moves))
             self._copies[index] = _Copy(adapter, env, env.reset())
         except GoblinError as exc:
@@ -641,6 +655,21 @@ class Farm:
             )
         self._moved = []
 
+    def _say_found(self) -> None:
+        """Write in the log what the copies have newly found of the game's ground (T-802)."""
+        if self._ground is None:
+            return
+        for axis, count in enumerate(self._ground.counters()):
+            said = self._found[axis]
+            if count is None or (said is not None and said.address == count.address):
+                continue
+            self._found[axis] = count
+            _LOG.info(
+                "Found by the lab: %s, %s. Practice now pays for getting further that way.",
+                count.evidence,
+                WAYS[axis],
+            )
+
     def _save(self) -> None:
         """Save the learning, add a point to the curve, and keep the folder under its cap."""
         if self._learner is None:
@@ -658,6 +687,7 @@ class Farm:
             self._store.trim(self._disk_cap)
             self._save_note = ""
             self._say_pace()
+            self._say_found()
         except (GoblinError, OSError) as exc:
             # Another program may hold the file for a moment; the next save tries again.
             self._save_note = f"The learning could not be saved just now ({exc})."

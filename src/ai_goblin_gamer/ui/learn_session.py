@@ -25,6 +25,7 @@ from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
+from ai_goblin_gamer.understanding.ground import WAYS, GroundCount
 from ai_goblin_gamer.understanding.value_maps import ValueMap, file_keys, find
 
 if TYPE_CHECKING:
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MODES",
+    "SOURCE_LAB",
     "SOURCE_MAP",
     "Fact",
     "LearnSession",
@@ -41,6 +43,7 @@ __all__ = [
 ]
 
 SOURCE_MAP = "From a value map"
+SOURCE_LAB = "Found by the lab"
 MODES = ("pc", "away")
 NO_GAME = "Choose a game to begin."
 TIDIED = "old runs are deleted automatically"
@@ -155,6 +158,15 @@ def _facts(a_map: ValueMap) -> tuple[Fact, ...]:
             SOURCE_MAP,
         )
         for name, spec in a_map.values.items()
+    )
+
+
+def _found(ground: Sequence[GroundCount | None]) -> tuple[Fact, ...]:
+    """The ground the lab found by itself (T-802), each way with what was seen."""
+    return tuple(
+        Fact(f"How far it has got, {way}", count.evidence, SOURCE_LAB)
+        for way, count in zip(WAYS, ground, strict=True)
+        if count is not None
     )
 
 
@@ -491,7 +503,11 @@ class LearnSession:
             frames=max(status.frames if status else 0, last.frames if last else 0),
             headline=self._headline(last, curve),
             curve=curve,
-            facts=_facts(self._map) if self._map is not None and ready else (),
+            facts=(
+                _facts(self._map) + _found(farm.ground if farm is not None else (None, None))
+                if self._map is not None and ready
+                else ()
+            ),
             runs=runs,
             disk=f"Disk used: {_size(size)} of {DISK_CAP // 2**30} GB · {TIDIED}",
             picture=picture,

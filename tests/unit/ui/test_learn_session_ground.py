@@ -1,0 +1,90 @@
+"""T-802: what the lab finds of a game's ground by itself is listed with what it knows, marked
+as found by the lab, beside the values that came from the map. The game is made up
+(``room_game``), and so are its file and its value map."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from room_game import ROOM_MAP, VIEW_Y, Rooms
+
+from ai_goblin_gamer.ui.learn_session import SOURCE_LAB, SOURCE_MAP, LearnSession
+
+BODY = b"a made-up game with rooms" * 20
+FARM = {
+    "rollout": 32,
+    "checkpoint_seconds": 0.0,
+    "max_steps": 200,
+    "free_memory": lambda: 64 << 30,
+}
+
+
+def a_room(path: Path, index: int = 0) -> Rooms:
+    game = Rooms()
+    game.connect()
+    return game
+
+
+def wait_for(what: Callable[[], bool], seconds: float = 600.0) -> None:
+    end = time.monotonic() + seconds
+    while not what():
+        assert time.monotonic() < end, "waited too long"
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def session(tmp_path: Path) -> Iterator[LearnSession]:
+    maps = tmp_path / "maps"
+    maps.mkdir()
+    info = {n: {"address": s.address, "type": s.kind} for n, s in ROOM_MAP.values.items()}
+    scenario = {"reward": {"variables": {"score": {"reward": 1.0}}}, "done": {"variables": {}}}
+    games = {hashlib.sha1(BODY).hexdigest(): {"data": {"info": info}, "scenario": scenario}}
+    (maps / "test.json").write_text(json.dumps({"games": games}))
+    made = LearnSession(
+        tmp_path / "data",
+        a_room,
+        a_room,
+        maps_folder=maps,
+        cpus=8,
+        device="cpu",
+        farm_settings=FARM,
+    )
+    yield made
+    made.close()
+
+
+def test_ground_the_lab_finds_is_listed_as_found_by_the_lab(
+    session: LearnSession, tmp_path: Path
+) -> None:
+    game_file = tmp_path / "game.bin"
+    game_file.write_bytes(BODY)
+    session.choose_game(game_file)
+    wait_for(lambda: not session.view().busy)
+    session.take_over()
+    wait_for(lambda: session.view().can_learn)
+    # before anything is found, only what the map says is listed
+    assert [(fact.title, fact.source) for fact in session.view().facts] == [
+        ("Score", SOURCE_MAP),
+        ("Lives", SOURCE_MAP),
+    ]
+    session.learn()
+    wait_for(lambda: len(session.view().facts) == 4)
+    session.pause()
+    facts = session.view().facts
+    assert SOURCE_LAB == "Found by the lab"
+    assert [(fact.title, fact.source) for fact in facts] == [
+        ("Score", SOURCE_MAP),
+        ("Lives", SOURCE_MAP),
+        ("How far it has got, from side to side", SOURCE_LAB),
+        ("How far it has got, up and down", SOURCE_LAB),
+    ]
+    # each comes with what was seen
+    assert facts[2].detail.startswith("memory 0x00")
+    assert " kept step with the picture on " in facts[2].detail
+    assert facts[3].detail.startswith(f"memory 0x{VIEW_Y:04X} kept step with the picture on ")
+    assert " moving steps and rested on " in facts[3].detail

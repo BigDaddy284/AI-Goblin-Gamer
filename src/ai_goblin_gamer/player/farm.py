@@ -674,8 +674,7 @@ class Farm:
                 continue
             self._found[axis] = count
             _LOG.info(
-                "Found by the lab: %s, %s. Practice pays for getting further that way, as "
-                "far as the game's own points tell it little.",
+                "Found by the lab: %s, %s. Practice pays for getting further that way.",
                 count.evidence,
                 WAYS[axis],
             )

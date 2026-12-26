@@ -4701,3 +4701,35 @@ Second fix of the user's five hours on our side (see T-802).
 - **Being run now:** a learner from nothing for 75 minutes, another seed, ground at 1 and at 0.4.
 - **The longer run's reading (some 65 minutes, about 580,000 steps, a learner from nothing, seed 2):** ground paid at 1: median furthest place of a try from the start by windows of 50,000 steps 60, 86, 126, 148, 233, 412, 563, 610, 633, 656, 649, 663 pixels, most 1,471, points 640 to 880, every try lost on a life after some 360 steps. At 0.4: 36 to 396 by the end, still rising. Today's learner left as it is: 147 to 160. So the earlier run was not luck (its last window: 399). The rise at 1 had levelled off at about 650 by 400,000 steps: from there it has to learn to fight as it goes. No level was cleared by any run.
 - **What this says of T-806:** switching found ground off in a game whose points pay (decided on a 47-minute reading of a learner points had already shaped) let points teach this learner to stand still. Proposed to the user: found ground paid in full in every game, the headline, curve and best run by distance where ground was found, and for this game a new learner, the present one kept.
+
+## The user's word on the proposal (26 December 2026)
+
+- They chose "Yes, build it" (every game paid for moving on; this game from scratch; the old learning kept), and wrote: "Stop stopping and asking me stupid questions, i asked for the best this app could be so offering to improve it or leave it where it is is a mott point and stopped work for no good reason". So: an improvement is not asked about; it is built, tested, handed over and told. Built as T-809 to T-813.
+
+## T-809: found ground is paid in full in every game (26 December 2026)
+
+- **Objective:** undo T-806. Practice pays an eighth a pixel for new ground the lab found, whatever the game's own points pay.
+- **Scope:** `understanding/ground.py` (`told`, `worth`, `TRIES` go), `player/practice_env.py`, the log's sentence in `player/farm.py`.
+- **Acceptance criteria:** (1) a try after one that scored is paid in full for new ground; (2) the points are paid beside it, as before; (3) a map with its own ground is left as it is; (4) nothing else of T-802 to T-807 changes.
+- **Test plan:** `test_found_ground.py`: a try after a scoring try is paid in full, and a step that gains ground and points is paid both (seen to fail first). The T-806 tests of `told` and `worth` go with the rule they tested, with a "was:" note.
+
+## T-810: average, curve and best run by how far it gets, where the lab found ground (26 December 2026)
+
+- **Objective:** what the window says of a game's learning goes by what practice pays for: how far, once found ground is known; points until then.
+- **Scope:** `Attempt.found`, `practice_env.gained`, `CurvePoint.found`, `Run.found`, the farm's curve point and best run, Play's kept runs, the window's headline, curve, run rows and best run.
+- **Acceptance criteria:** (1) a try begun with the ground found tells it did; (2) a curve point goes by distance once the latest counted try did, over such tries only; (3) of two runs with as many levels, one with a known distance beats one with points, and further beats less far; (4) the window says "far" and not "points" for a point by distance, and its curve shows points of one kind only; (5) files from before are read as points; (6) a game with its own ground in the map: no change.
+- **Test plan:** unit tests of each in `test_found_ground.py`, `test_farm.py`, `test_learning_store.py`, `test_learn_session_ground.py`, `test_live_play.py` (seen to fail first).
+
+## T-811: what the lab found is kept from one run of the app to the next (26 December 2026)
+
+- **Objective:** a find is known the moment practice, Play or the window opens the game again.
+- **Scope:** `found.json` in the game's folder (`LearningStore.save_found`, `found`), `GroundFinder.recall`, the farm, Play and the window's list of facts.
+- **Acceptance criteria:** (1) a find is written at the next save, and taken back when it is let go; (2) a new farm, and Play with no farm, pay for and count ground from the first try; (3) the window lists it, "found by the lab", before Learn is pressed; (4) a recalled find is held lightly: one that no longer keeps step is let go within a few hundred watched steps; (5) a damaged file, or one that does not fit the game's memory, is no find and no error.
+- **Test plan:** unit tests of each (seen to fail first).
+
+## T-812: a game taught by the old rules begins afresh, the old learning kept (26 December 2026)
+
+- **Objective:** learning taught to go by points (0.2.0rc16 and before, a game whose map has no ground) is moved to a folder of its own and a new learner begins, when Learn is pressed.
+- **Scope:** `LearningStore.put_aside`, a mark in the learner's file saying what practice paid for, the farm.
+- **Acceptance criteria:** (1) learner's file, curve, best run and kept runs are moved, whole, to `before-1` (then `before-2` ...) in the game's folder, and the starting point stays; (2) the window says so; (3) time practised starts from 0; (4) learning with the mark is carried on, never put aside; (5) a game whose map has its own ground is never put aside; (6) a file that is busy leaves everything to be tried again, nothing lost, and a move cut half way is finished the next time; (7) `trim` never deletes from it.
+- **Test plan:** unit tests of each (seen to fail first); then on the stand with the user's own files.

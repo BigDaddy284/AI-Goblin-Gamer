@@ -284,69 +284,39 @@ def test_a_finder_for_another_size_of_memory_is_refused() -> None:
         PracticeEnv(game, ROOM_MAP, game.save_state(), ground="a finder")  # type: ignore[arg-type]
 
 
-# T-806: found ground is paid as far as the game's own values tell practice nothing.
+# T-809: found ground is paid in full in every game. Was (T-806): paid by the share of tries in
+# which the game's own values paid nothing, so not at all in a game with points. That taught
+# the user's learner to stand near the start and gather points; a learner paid in full from
+# its first minute got four times as far.
 
 
-def scoring_try(env: PracticeEnv, game: Rooms, *, score: bool) -> None:
-    """One try from the start, with or without points in it, ended by a lost life."""
-    if score:
-        env.step(move(env, "A"))
-    while True:
-        if env.step(move(env, "B"))[2]:
-            return
+def scoring_try(env: PracticeEnv) -> None:
+    """One try from the start with points in it, ended by a lost life."""
+    env.step(move(env, "A"))
+    while not env.step(move(env, "B"))[2]:
+        pass
 
 
-def test_a_try_after_one_that_scored_is_paid_nothing_for_ground_and_still_counts_it() -> None:
-    env, game = taught(spots=False)
-    assert rewards(env, 2, "Right") == [STEP / 8] * 2  # nothing told yet: in full
-    scoring_try(env, game, score=True)
-    assert env.finder is not None
-    assert env.finder.worth == 0.0
-    assert rewards(env, 3, "Right") == [0.0] * 3
+def test_a_try_after_many_that_scored_is_still_paid_in_full_for_ground() -> None:
+    env, _ = taught(spots=False)
+    for _ in range(5):
+        scoring_try(env)
+    assert rewards(env, 3, "Right") == [STEP / 8] * 3
     assert env.progress == 3 * STEP
 
 
-def test_found_ground_is_paid_by_the_share_of_tries_the_games_own_values_paid_nothing() -> None:
-    env, game = taught(spots=False)
-    scoring_try(env, game, score=True)
-    scoring_try(env, game, score=False)
-    assert env.finder is not None
-    assert env.finder.worth == 0.5
-    assert rewards(env, 2, "Right") == [STEP / 16] * 2
-
-
-def test_the_worth_is_taken_up_when_a_try_begins_and_kept_to_its_end() -> None:
+def test_ground_and_points_of_one_step_are_both_paid() -> None:
     env, _ = taught(spots=False)
-    assert env.finder is not None
-    env.finder.told(True)  # another copy's try scored while this one was under way
-    assert rewards(env, 2, "Right") == [STEP / 8] * 2
+    scoring_try(env)
+    points = rewards(env, 1, "A")[0]
+    assert points > 0
+    assert rewards(env, 1, "A", "Right") == [pytest.approx(points + STEP / 8)]
 
 
-def test_a_try_from_a_trouble_spot_does_not_tell_the_worth(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    env, game = taught()
-    rewards(env, SPOT_EVERY * 3, "Right")
-    scoring_try(env, game, score=False)  # a lost life after ground gained: a spot is kept
-    assert env.spots == 1
-    assert env.finder is not None
-    assert env.finder.worth == 1.0
-    told: list[bool] = []
-    monkeypatch.setattr(env.finder, "told", told.append)
-    for _ in range(6):  # tries from the start and from the spot, turn about
-        scoring_try(env, game, score=True)
-    assert 1 <= len(told) < 6
-    assert all(told)
-
-
-def test_with_ground_worth_nothing_a_try_that_only_gains_ground_ends_idle() -> None:
-    env, game = taught(spots=False, idle_steps=12)
-    scoring_try(env, game, score=True)
-    ends = [env.step(move(env, "Right"))[2:] for _ in range(12)]
-    assert [done for done, _ in ends] == [False] * 11 + [True]
-    attempt = ends[-1][1]
-    assert attempt is not None
-    assert (attempt.lost_life, attempt.steps, attempt.progress) == (False, 12, 12 * STEP)
+def test_ground_alone_keeps_a_try_going_in_a_game_with_points() -> None:
+    env, _ = taught(spots=False, idle_steps=12)
+    scoring_try(env)
+    assert not any(env.step(move(env, "Right"))[2] for _ in range(30))
 
 
 # T-807: from the fresh review.

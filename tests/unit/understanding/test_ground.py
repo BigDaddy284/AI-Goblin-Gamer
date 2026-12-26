@@ -13,7 +13,6 @@ from ai_goblin_gamer.adapters import ScreenImage
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.understanding.ground import (
     LEAST_STEPS,
-    TRIES,
     GroundCount,
     GroundFinder,
     camera_shift,
@@ -416,52 +415,6 @@ def test_of_two_bytes_that_keep_step_the_one_that_counts_further_is_taken() -> N
     along = finder.counters()[0]
     assert along is not None
     assert along.address == whole
-
-
-# T-806: how much found ground is worth, by how little the game's own values tell practice.
-
-
-def test_found_ground_is_worth_everything_before_any_try_was_told() -> None:
-    assert GroundFinder(16).worth == 1.0
-
-
-def test_the_worth_is_the_share_of_told_tries_that_the_games_own_values_paid_nothing() -> None:
-    finder = GroundFinder(16)
-    finder.told(True)
-    assert finder.worth == 0.0
-    finder.told(False)
-    assert finder.worth == 0.5
-    finder.told(False)
-    finder.told(False)
-    assert finder.worth == 0.75
-
-
-def test_only_the_latest_tries_count_towards_the_worth() -> None:
-    finder = GroundFinder(16)
-    for _ in range(TRIES):
-        finder.told(True)
-    assert finder.worth == 0.0
-    for _ in range(TRIES // 4):
-        finder.told(False)
-    assert finder.worth == 0.25
-    for _ in range(TRIES):
-        finder.told(False)
-    assert finder.worth == 1.0
-
-
-def test_tries_told_from_many_threads_are_all_counted() -> None:
-    finder = GroundFinder(16)
-
-    def tell(paid: bool) -> None:
-        for _ in range(5):
-            finder.told(paid)
-
-    threads = [threading.Thread(target=tell, args=(k % 2 == 0,)) for k in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert finder.worth == 0.5
 
 
 # T-807: from the fresh review.

@@ -445,31 +445,52 @@ KEPT = GroundCount(address=PLACE, sign=1, moving=5000, agreed=4900, still=9000, 
 
 def test_a_finder_told_of_an_earlier_find_answers_with_it_at_once() -> None:
     finder = GroundFinder(SIZE)
+    assert not finder.known
     finder.recall((KEPT, None))
-    along, up_down = finder.counters()
-    assert along is not None
-    assert (along.address, along.sign) == (PLACE, 1)
-    assert along.moving == along.still == LEAST_STEPS  # no more than it takes to say so
-    assert LEAST_STEPS * 0.95 < along.agreed <= along.moving
-    assert up_down is None
+    assert finder.counters() == (KEPT, None)  # with what was seen then, no more and no less
+    assert finder.known == (PLACE,)
 
 
-def test_an_earlier_find_that_still_keeps_step_stays_and_gathers_new_evidence() -> None:
+def test_an_earlier_find_that_still_keeps_step_stays_and_adds_to_its_evidence() -> None:
     finder = GroundFinder(SIZE)
     finder.recall((KEPT, None))
     back_and_forth(Walk(finder))
-    along = finder.counters()[0]
-    assert along is not None
-    assert (along.address, along.moving) == (PLACE, LEAST_STEPS + 160)
+    assert finder.counters()[0] == GroundCount(PLACE, 1, 5160, 5060, 9160, 9160)
 
 
-def test_an_earlier_find_that_no_longer_keeps_step_is_soon_let_go() -> None:
+def test_an_earlier_find_is_not_lost_over_a_few_bad_steps() -> None:
+    """From the fresh review: a find at nine steps in ten was let go after 13 bad steps on
+    end, and one run of watching is 16."""
     finder = GroundFinder(SIZE)
-    finder.recall((GroundCount(CLOCK, -1, 5000, 5000, 9000, 9000), None))
+    finder.recall((GroundCount(PLACE, 1, 5000, 4500, 9000, 9000), None))
     walk = Walk(finder)
-    back_and_forth(walk, rounds=2)  # 40 steps of each kind
-    assert finder.counters()[0] is None
-    back_and_forth(walk, rounds=30)  # and the right byte is found in the end
+    walk.misread(32)
     along = finder.counters()[0]
     assert along is not None
     assert along.address == PLACE
+
+
+def test_an_earlier_find_that_no_longer_keeps_step_is_let_go_in_a_few_hundred_steps() -> None:
+    finder = GroundFinder(SIZE)
+    finder.recall((GroundCount(CLOCK, -1, 5000, 5000, 9000, 9000), None))
+    walk = Walk(finder)
+    back_and_forth(walk, rounds=6)  # 120 steps of each kind
+    # what it was held by goes with it: the right byte needs no more than its own steps
+    assert finder.counters()[0] == GroundCount(PLACE, 1, 120, 120, 120, 120)
+    assert finder.known == (PLACE,)
+
+
+def test_an_earlier_find_let_go_with_no_other_to_take_its_place_leaves_none() -> None:
+    finder = GroundFinder(SIZE)
+    finder.recall((None, GroundCount(CLOCK, 1, 5000, 5000, 9000, 9000)))
+    walk = Walk(finder)
+    back_and_forth(walk, rounds=6)  # nothing moves up or down, and the clock never rests
+    assert finder.counters()[1] is None
+    assert UPDOWN not in finder.known
+
+
+def test_an_earlier_find_with_little_evidence_is_held_by_no_more_than_it_had() -> None:
+    finder = GroundFinder(SIZE)
+    few = GroundCount(PLACE, 1, 70, 65, 80, 80)
+    finder.recall((few, None))
+    assert finder.counters() == (few, None)

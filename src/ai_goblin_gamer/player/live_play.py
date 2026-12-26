@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import GoblinError
 from ai_goblin_gamer.player.found import kept_ground
-from ai_goblin_gamer.player.policy import Policy
+from ai_goblin_gamer.player.policy import Policy, PolicyError
 from ai_goblin_gamer.player.practice_env import PracticeEnv, gained, moves_for
 from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import LearningStore, Run
@@ -105,9 +105,12 @@ class LivePlayer:
             ground=self._ground,
         )
         if self._ground is None and env.finder is not None:
-            env.finder.recall(kept_ground(store))  # nothing practised yet since the app began
+            env.finder.recall(
+                kept_ground(store, wait=True)
+            )  # nothing practised yet since the app began
         policy = self._policy(len(env.moves), 0)
         pace = _Pace(self._step_seconds, self._sleep, self._clock)
+        put_aside = store.times_put_aside
         tries, frames = 0, 0
         best: float | None = None
         seen = env.reset()
@@ -120,7 +123,10 @@ class LivePlayer:
             frames += self._hold
             pace.wait()
             if ended and attempt is not None:
-                amount, found = gained(attempt, self._map)
+                if store.times_put_aside != put_aside:
+                    break  # this try was the earlier learning's (T-812)
+                known = () if env.finder is None else env.finder.known
+                amount, found = gained(attempt, self._map, known)
                 store.save_run(
                     Run(tuple(made), self._hold, amount, attempt.levels, attempt.lost_life, found)
                 )
@@ -128,7 +134,12 @@ class LivePlayer:
                 best = amount if best is None else max(best, amount)
                 made = [0] * env.idle_begun
                 frames += env.idle_begun * self._hold
-                policy = self._policy(len(env.moves), tries)
+                try:
+                    policy = self._policy(len(env.moves), tries)
+                except PolicyError:
+                    if store.times_put_aside != put_aside:
+                        break
+                    raise
         return PlayResult(tries, best or 0.0, frames)
 
 

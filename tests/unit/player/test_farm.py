@@ -491,7 +491,7 @@ def tried(levels: int, progress: float = 10.0, *, from_start: bool = True) -> At
 
 def test_a_curve_point_counts_only_tries_from_the_starting_point() -> None:
     tries = [tried(0, 10.0), tried(1, 30.0), tried(5, 999.0, from_start=False)]
-    point = point_of(100, 2.0, tries, MAP)
+    point = point_of(100, 2.0, tries, MAP, ())
     assert point is not None
     assert point.progress == 20.0
     assert point.cleared == 0.5
@@ -499,41 +499,52 @@ def test_a_curve_point_counts_only_tries_from_the_starting_point() -> None:
 
 
 def test_a_curve_point_keeps_the_share_that_cleared_at_least_each_level() -> None:
-    point = point_of(100, 2.0, [tried(0), tried(1), tried(2), tried(2)], MAP)
+    point = point_of(100, 2.0, [tried(0), tried(1), tried(2), tried(2)], MAP, ())
     assert point is not None
     assert point.by_level == (0.75, 0.5)
     assert point.cleared == 0.75
 
 
 def test_with_no_try_from_the_start_there_is_no_point() -> None:
-    assert point_of(100, 2.0, [tried(3, from_start=False)], MAP) is None
-    assert point_of(100, 2.0, [], MAP) is None
+    assert point_of(100, 2.0, [tried(3, from_start=False)], MAP, ()) is None
+    assert point_of(100, 2.0, [], MAP, ()) is None
 
 
 # T-810: by how far the tries got, once the lab has found the ground of the game.
 
 
+BY = (0x08,)  # the byte these made-up tries were counted by
+
+
 def by_ground(progress: float, score: float, *, found: bool = True) -> Attempt:
-    return Attempt(progress, score, 50, 0, lost_life=True, found=found)
+    return Attempt(progress, score, 50, 0, lost_life=True, ground=BY if found else ())
 
 
-def test_a_curve_point_goes_by_distance_once_the_latest_try_did() -> None:
+def test_a_curve_point_goes_by_distance_once_the_ground_is_found() -> None:
     tries = [by_ground(0.0, 900.0, found=False), by_ground(40.0, 10.0), by_ground(60.0, 0.0)]
-    point = point_of(100, 2.0, tries, ROOM_MAP)
-    assert point is not None
-    assert (point.progress, point.found) == (50.0, True)
+    # a try begun before the find may end after those begun with it
+    for order in (tries, tries[::-1]):
+        point = point_of(100, 2.0, order, ROOM_MAP, BY)
+        assert point is not None
+        assert (point.progress, point.found) == (50.0, True)
 
 
 def test_a_curve_point_goes_by_points_until_the_ground_is_found() -> None:
     tries = [by_ground(0.0, 900.0, found=False), by_ground(0.0, 100.0, found=False)]
-    point = point_of(100, 2.0, tries, ROOM_MAP)
+    point = point_of(100, 2.0, tries, ROOM_MAP, BY)
     assert point is not None
     assert (point.progress, point.found) == (500.0, False)
 
 
+def test_a_curve_point_goes_by_points_again_when_the_find_was_let_go() -> None:
+    point = point_of(100, 2.0, [by_ground(40.0, 10.0), by_ground(60.0, 0.0)], ROOM_MAP, ())
+    assert point is not None
+    assert (point.progress, point.found) == (5.0, False)
+
+
 def test_a_curve_point_by_distance_still_counts_the_levels_of_every_try() -> None:
     tries = [replace(by_ground(0.0, 9.0, found=False), levels=1), by_ground(60.0, 0.0)]
-    point = point_of(100, 2.0, tries, ROOM_MAP)
+    point = point_of(100, 2.0, tries, ROOM_MAP, BY)
     assert point is not None
     assert point.by_level == (0.5,)
 

@@ -354,9 +354,18 @@ def test_a_try_with_the_ground_found_says_so_and_is_counted_by_how_far_it_got() 
     rewards(env, 5, "A", "Right")
     attempt = env.step(move(env))[3]
     assert attempt is not None
-    assert attempt.found is True
+    assert attempt.ground == (VIEW_X, VIEW_Y)  # the bytes its distance was counted by
     assert attempt.score > 0
-    assert gained(attempt, ROOM_MAP) == (5.0 * STEP, True)
+    assert gained(attempt, ROOM_MAP, (VIEW_X, VIEW_Y)) == (5.0 * STEP, True)
+
+
+def test_a_try_counted_by_a_find_that_was_let_go_is_counted_by_its_points() -> None:
+    """From the fresh review: a distance by a byte the lab no longer goes by says nothing."""
+    attempt = Attempt(900.0, 50.0, 50, 0, lost_life=True, ground=(VIEW_X, VIEW_Y))
+    assert gained(attempt, ROOM_MAP, (VIEW_X,)) == (50.0, False)
+    assert gained(attempt, ROOM_MAP, ()) == (50.0, False)
+    attempt = Attempt(900.0, 50.0, 50, 0, lost_life=True, ground=(VIEW_X,))
+    assert gained(attempt, ROOM_MAP, (VIEW_X, VIEW_Y)) == (900.0, True)
 
 
 def test_a_try_begun_before_anything_was_found_is_counted_by_its_points() -> None:
@@ -364,10 +373,10 @@ def test_a_try_begun_before_anything_was_found_is_counted_by_its_points() -> Non
     rewards(env, 5, "A", "Right")
     attempt = env.step(move(env))[3]
     assert attempt is not None
-    assert attempt.found is False
-    assert gained(attempt, ROOM_MAP) == (attempt.score, False)
+    assert attempt.ground == ()
+    assert gained(attempt, ROOM_MAP, (VIEW_X, VIEW_Y)) == (attempt.score, False)
 
 
 def test_a_try_by_the_maps_own_ground_is_counted_by_it_as_before() -> None:
     attempt = Attempt(30.0, 500.0, 50, 0, lost_life=True)
-    assert gained(attempt, MAP) == (30.0, False)
+    assert gained(attempt, MAP, ()) == (30.0, False)

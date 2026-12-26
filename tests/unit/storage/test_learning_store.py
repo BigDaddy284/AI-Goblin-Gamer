@@ -3,6 +3,7 @@ far it got over time, and the last five runs."""
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import replace
@@ -542,7 +543,8 @@ def test_a_busy_file_leaves_the_learner_to_be_put_aside_the_next_time(
     monkeypatch.setattr(Path, "replace", real)
     aside = store.put_aside()
     assert aside.name == "before-1"
-    assert {p.name for p in aside.iterdir()} == {"learning.pt", "curve.jsonl", "best.json", "runs"}
+    names = {"learning.pt", "curve.jsonl", "best.json", "runs", "start.State"}
+    assert {p.name for p in aside.iterdir()} == names
     assert len(list((aside / "runs").iterdir())) == 2
 
 
@@ -553,3 +555,90 @@ def test_the_tidying_never_touches_what_was_put_aside(tmp_path: Path) -> None:
     store.save_run(a_run())
     store.trim(0)
     assert sorted(p.name for p in aside.rglob("*")) == before
+
+
+# --- from the fresh review of T-809 to T-812 ------------------------------------------------
+
+
+def test_a_best_run_by_found_ground_is_forgotten_with_the_find(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.save_run(a_run(900.0, moves=(1,)))
+    store.save_run(a_run(700.0, moves=(2,)))
+    store.save_run(replace(a_run(2500.0, moves=(3,)), found=True))
+    store.forget_found()
+    for now in (store, LearningStore(tmp_path, GAME)):
+        best = now.best()
+        assert best is not None
+        assert (best.moves, best.progress) == ((1,), 900.0)  # the best of the runs in points
+    assert store.save_best(a_run(1000.0))
+
+
+def test_with_no_run_in_points_kept_there_is_no_best_until_the_next(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.save_best(replace(a_run(2500.0), found=True))
+    store.forget_found()
+    assert store.best() is None
+    assert LearningStore(tmp_path, GAME).best() is None
+
+
+def test_forgetting_a_find_leaves_a_best_run_in_points(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.save_best(a_run(50.0))
+    store.forget_found()
+    best = store.best()
+    assert best is not None
+    assert best.progress == 50.0
+
+
+def test_a_move_finished_later_never_writes_over_what_was_put_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(busy, "PAUSE", 0.0)
+    store = a_full_store(tmp_path)
+    old_best, old_run = store.best_path.read_bytes(), store.runs()[-1][1]
+    real = Path.replace
+
+    def held(self: Path, target: Path) -> Path:
+        if self.name == "learning.pt":
+            raise PermissionError("in use")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", held)
+    with pytest.raises(StorageError):
+        store.put_aside()
+    monkeypatch.setattr(Path, "replace", real)
+    store.save_run(a_run(5.0))  # Play was still possible, and kept a run
+    aside = store.put_aside()
+    assert (aside / "best.json").read_bytes() == old_best
+    assert json.loads((aside / "runs" / "000001.json").read_text())["progress"] == old_run.progress
+    assert len(list((aside / "runs").iterdir())) == 3  # and the later run is there too
+
+
+def test_the_starting_point_is_kept_with_the_runs_that_play_from_it(tmp_path: Path) -> None:
+    store = a_full_store(tmp_path)
+    aside = store.put_aside()
+    assert (aside / "start.State").read_bytes() == b"the start"
+    assert store.start_path.read_bytes() == b"the start"
+
+
+def test_a_busy_file_of_finds_is_waited_for_and_never_taken_for_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(busy, "PAUSE", 0.0)
+    store = LearningStore(tmp_path, GAME)
+    store.save_found([{"address": 1}, None])
+    refusals, real = [3], Path.read_text
+
+    def held(self: Path, *args: Any, **options: Any) -> str:
+        if self.name == "found.json" and refusals[0]:
+            refusals[0] -= 1
+            raise PermissionError("in use")
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(Path, "read_text", held)
+    assert store.found() is None  # the window asks again half a second later
+    refusals[0] = 3
+    assert store.found(wait=True) == [{"address": 1}, None]
+    refusals[0] = 1000
+    with pytest.raises(StorageError):
+        store.found(wait=True)

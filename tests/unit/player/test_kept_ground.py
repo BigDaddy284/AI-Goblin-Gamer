@@ -135,21 +135,30 @@ def test_a_new_farm_goes_by_what_was_kept_from_its_first_try(store: LearningStor
     assert store.best() is not None
 
 
-def test_a_find_that_was_let_go_is_no_longer_kept(
-    store: LearningStore, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("left", [(None, UP_DOWN), (None, None)])
+def test_a_find_that_was_let_go_is_no_longer_kept_nor_the_best_run_by_it(
+    store: LearningStore,
+    monkeypatch: pytest.MonkeyPatch,
+    left: tuple[GroundCount | None, GroundCount | None],
 ) -> None:
     keep_ground(store, (ALONG, UP_DOWN))
+    store.save_best(Run((1, 2), 4, 99_999.0, 0, lost_life=True, found=True))
     farm = farm_of(store)
     farm.start()
-    wait_for(lambda: None not in farm.ground)
+    wait_for(lambda: len(store.curve()) >= 1)
     farm.stop()
+    best = store.best()
+    assert best is not None
+    assert best.progress == 99_999.0  # the same find: still the best
     assert farm.finder is not None
-    monkeypatch.setattr(farm.finder, "counters", lambda: (None, UP_DOWN))
+    monkeypatch.setattr(farm.finder, "counters", lambda: left)
     updates = farm.updates
     farm.start()
     wait_for(lambda: farm.updates >= updates + 2)
     farm.stop()
-    assert kept_ground(store) == (None, UP_DOWN)
+    assert kept_ground(store) == left
+    best = store.best()
+    assert best is None or best.progress != 99_999.0
 
 
 # --- T-812: a learner taught by the old rules (points, never the ground) begins afresh --------

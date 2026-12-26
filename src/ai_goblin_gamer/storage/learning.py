@@ -122,8 +122,13 @@ def _better(run: Run, than: Run | None) -> bool:
 
 
 def _move(path: Path, folder: Path) -> None:
+    """Into ``folder``, beside a file of the same name that is there already."""
+    to, n = folder / path.name, 1
+    while is_there(to):
+        n += 1
+        to = folder / f"{path.stem}-{n}{path.suffix}"
     with contextlib.suppress(FileNotFoundError):
-        patiently(lambda: path.replace(folder / path.name))
+        patiently(lambda: path.replace(to))
 
 
 def _read_run(path: Path) -> Run:
@@ -143,6 +148,7 @@ class LearningStore:
         self.curve_path = self.root / "curve.jsonl"
         self.best_path = self.root / "best.json"
         self.found_path = self.root / "found.json"
+        self.times_put_aside = 0  # by this store
         self._best_lock = threading.Lock()  # practice and play may both have a best run
         self._best: Run | None = None
         self._best_known = self._best_written = False  # read from the disk; on it as held
@@ -237,6 +243,16 @@ class LearningStore:
             self._write_best(None)
             self._best, self._best_known = None, True
 
+    def forget_found(self) -> None:
+        """The lab let go of the ground it had found, so distances by it say nothing (T-810):
+        a best run counted by them gives way to the best of the kept runs in points."""
+        with self._best_lock:
+            best = self._load_best()
+            if best is not None and best.found:
+                points = self._best_kept(points_only=True)
+                self._write_best(points)
+                self._best = points
+
     def _load_best(self) -> Run | None:
         """Read from the disk once, then held: the window asks several times a second, and on
         Windows a file being read can't be replaced. Not waited for if it is busy, since the
@@ -254,7 +270,7 @@ class LearningStore:
         self._best_known = True
         return self._best
 
-    def _best_kept(self) -> Run | None:
+    def _best_kept(self, *, points_only: bool = False) -> Run | None:
         """The best of the kept runs, where none was marked yet (0.2.0rc12 and before); not
         one from before the starting point was saved, whose moves do not play from it."""
         best: Run | None = None
@@ -263,6 +279,8 @@ class LearningStore:
             for path in self._run_files():
                 with contextlib.suppress(FileNotFoundError, ValueError, TypeError, KeyError):
                     run = _read_run(path)
+                    if points_only and run.found:
+                        continue
                     if path.stat().st_mtime >= since and _better(run, best):
                         best = run
         except OSError as exc:  # one is busy, and it may be the best: not known yet
@@ -312,8 +330,11 @@ class LearningStore:
             n += 1
         aside = self.root / f"before-{n}"
         runs = aside / self.runs_folder.name
+        self.times_put_aside += 1  # first: a try under way asks before it is kept
         try:
             runs.mkdir(parents=True, exist_ok=True)
+            if is_there(self.start_path):  # the runs play back from it and from no other
+                shutil.copy2(self.start_path, aside / self.start_path.name)
             for path in self._run_files():
                 _move(path, runs)
             _move(self.curve_path, aside)
@@ -336,12 +357,21 @@ class LearningStore:
         except OSError as exc:
             raise StorageError(f"what the lab found can't be saved: {exc}") from exc
 
-    def found(self) -> object:
-        """What was kept, as it was read and not checked; None if there is nothing to read."""
-        try:
+    def found(self, *, wait: bool = False) -> object:
+        """What was kept, as it was read and not checked; None if there is nothing to read.
+        ``wait``: for a file that is busy, and an error if it stays so."""
+
+        def read() -> object:
             return json.loads(self.found_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+
+        try:
+            return patiently(read) if wait else read()
+        except (FileNotFoundError, ValueError):
             return None
+        except OSError as exc:
+            if not wait:
+                return None
+            raise StorageError(f"what the lab found can't be read: {exc}") from exc
 
     # --- the disk -----------------------------------------------------------------------------
 

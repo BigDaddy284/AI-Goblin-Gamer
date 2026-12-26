@@ -19,7 +19,7 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from statistics import median
@@ -103,16 +103,20 @@ class _Copy:
 
 
 def point_of(
-    frames: int, seconds: float, attempts: Iterable[Attempt], value_map: ValueMap
+    frames: int,
+    seconds: float,
+    attempts: Iterable[Attempt],
+    value_map: ValueMap,
+    known: Collection[int],
 ) -> CurvePoint | None:
     """The curve point for these tries; only tries from the starting point count (a try from a
-    trouble spot teaches but proves nothing, T-776). None if there is none. Once the latest
-    went by ground the lab found, the average is of those that did (T-810)."""
+    trouble spot teaches but proves nothing, T-776). None if there is none. Once any went by
+    ``known`` ground that the lab found, the average is of those that did (T-810)."""
     counted = [a for a in attempts if a.from_start]
     if not counted:
         return None
-    amounts = [gained(a, value_map) for a in counted]
-    found = amounts[-1][1]
+    amounts = [gained(a, value_map, known) for a in counted]
+    found = any(by for _, by in amounts)
     most = max(a.levels for a in counted)
     by_level = tuple(
         sum(1 for a in counted if a.levels >= level) / len(counted) for level in range(1, most + 1)
@@ -468,7 +472,7 @@ class Farm:
 
     def _recall(self, finder: GroundFinder) -> None:
         """What was found in an earlier run of the app is known from the first try (T-811)."""
-        finder.recall(kept_ground(self._store))
+        finder.recall(kept_ground(self._store, wait=True))
         self._found = list(finder.counters())
         for axis, count in enumerate(self._found):
             if count is not None:
@@ -643,12 +647,16 @@ class Farm:
                     self._attempts += 1
         return paused
 
+    def _known(self) -> tuple[int, ...]:
+        """The bytes the ground is counted by now."""
+        return () if self._ground is None else self._ground.known
+
     def _consider(self, attempt: Attempt) -> None:
         """Keep a try from the starting point as the best run if it got further (T-796). A
         disk that won't take it is said, and practice goes on."""
         if not attempt.from_start or not attempt.moves:
             return
-        amount, found = gained(attempt, self._map)
+        amount, found = gained(attempt, self._map, self._known())
         hold = self._env_settings["hold"]
         run = Run(attempt.moves, hold, amount, attempt.levels, attempt.lost_life, found)
         try:
@@ -699,6 +707,9 @@ class Farm:
         counts = self._ground.counters()
         if counts != (None, None) or self._found != [None, None]:
             keep_ground(self._store, counts)
+        now = [None if count is None else count.address for count in counts]
+        if any(s is not None and s.address != a for s, a in zip(self._found, now, strict=True)):
+            self._store.forget_found()  # the best run's distance was by a byte let go since
         for axis, count in enumerate(counts):
             said = self._found[axis]
             if count is None:
@@ -726,7 +737,7 @@ class Farm:
             }
             self._learner.save(self._store.checkpoint_path, {"farm": kept})
             before = self._last_point.frames if self._last_point else -1
-            point = point_of(self._frames, self._seconds, self._recent, self._map)
+            point = point_of(self._frames, self._seconds, self._recent, self._map, self._known())
             if point is not None and self._frames > before:
                 self._store.append_curve(point)
                 self._last_point = point

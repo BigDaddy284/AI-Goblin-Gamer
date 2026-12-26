@@ -17,7 +17,7 @@ from __future__ import annotations
 import threading
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import numpy.typing as npt
@@ -59,6 +59,9 @@ SHARE = 0.9  # of the moving steps the byte kept step on, and of the still ones 
 # A find stays the find while its byte does so on this share (T-804): a find that came and
 # went would pay one try for its ground and not the next.
 KEEP = 0.75
+# The most a find from an earlier run of the app weighs, in steps of each kind (T-811): enough
+# that a few bad runs of watching don't lose it, little enough that a wrong one is soon gone.
+RECALLED = 300
 CHANGED = 0.5  # of the moving steps the byte itself changed on
 # A view that only creeps is followed as well by a count within one tile as by the whole
 # count. Of the bytes within NEAR_BEST of the best, the one that took the widest spread of
@@ -160,22 +163,44 @@ class GroundFinder:
         self._watched = 0
         # the way (0 forwards, 1 backwards) and the byte last answered, along x and along y
         self._answered: list[tuple[int, int] | None] = [None, None]
+        # a find from an earlier run of the app, along x and along y (T-811): as it was kept,
+        # and the smaller weight of it that is in the sums above
+        self._recalled: list[tuple[GroundCount, GroundCount] | None] = [None, None]
 
     def recall(self, counts: Sequence[GroundCount | None]) -> None:
         """Take up what was found in an earlier run of the app (T-811), each way, before
-        anything is watched. It is the answer at once, and is held lightly: it counts for
-        no more than ``LEAST_STEPS`` steps of each kind, so a byte that no longer keeps step
-        is let go within a few dozen. One outside this memory is left out."""
+        anything is watched. It is the answer at once, and is held lightly: it weighs no more
+        than ``RECALLED`` steps of each kind, so a byte that no longer keeps step is let go
+        within a few hundred. One outside this memory is left out."""
         with self._lock:
             for axis, count in enumerate(counts):
                 if count is None or count.address >= self.size:
                     continue
-                way, address = (0 if count.sign == 1 else 1), count.address
-                agreed = round(LEAST_STEPS * count.agreed / count.moving)
-                self._moving[axis] = self._still[axis] = LEAST_STEPS
-                self._agreed[axis, way, address] = self._changed[axis, address] = agreed
-                self._rested[axis, address] = round(LEAST_STEPS * count.rested / count.still)
-                self._answered[axis] = (way, address)
+                moving, still = min(count.moving, RECALLED), min(count.still, RECALLED)
+                light = GroundCount(
+                    count.address,
+                    count.sign,
+                    moving,
+                    round(moving * count.agreed / count.moving),
+                    still,
+                    round(still * count.rested / count.still),
+                )
+                self._recalled[axis] = (count, light)
+                self._weigh(axis, light, 1)
+                self._answered[axis] = (0 if count.sign == 1 else 1, count.address)
+
+    def _weigh(self, axis: int, light: GroundCount, sign: int) -> None:
+        """Put a recalled find's weight into the sums (1), or take it out again (-1)."""
+        self._moving[axis] += sign * light.moving
+        self._still[axis] += sign * light.still
+        self._agreed[axis, 0 if light.sign == 1 else 1, light.address] += sign * light.agreed
+        self._changed[axis, light.address] += sign * light.agreed
+        self._rested[axis, light.address] += sign * light.rested
+
+    @property
+    def known(self) -> tuple[int, ...]:
+        """The addresses of the bytes found now."""
+        return tuple(count.address for count in self.counters() if count is not None)
 
     @property
     def watched(self) -> int:
@@ -210,23 +235,42 @@ class GroundFinder:
         while it holds up well enough (``KEEP``) and no other is found."""
         with self._lock:
             spread = self._high.astype(np.int64) - self._low
-            found = [
-                _best(
-                    self._moving[axis],
-                    self._still[axis],
-                    self._agreed[axis],
-                    self._changed[axis],
-                    self._rested[axis],
-                    spread,
-                    self._answered[axis],
-                )
-                for axis in (0, 1)
-            ]
+            found = [self._answer(axis, spread) for axis in (0, 1)]
             self._answered = [
                 None if count is None else ((0 if count.sign == 1 else 1), count.address)
                 for count in found
             ]
         return (found[0], found[1])
+
+    def _answer(self, axis: int, spread: npt.NDArray[np.int64]) -> GroundCount | None:
+        def best(answered: tuple[int, int] | None) -> GroundCount | None:
+            return _best(
+                self._moving[axis],
+                self._still[axis],
+                self._agreed[axis],
+                self._changed[axis],
+                self._rested[axis],
+                spread,
+                answered,
+            )
+
+        count, recalled = best(self._answered[axis]), self._recalled[axis]
+        if recalled is None:
+            return count
+        kept, light = recalled
+        if count is None or (count.address, count.sign) != (kept.address, kept.sign):
+            # let go, and its weight with it: what is left is what was seen since
+            self._weigh(axis, light, -1)
+            self._recalled[axis] = None
+            return best(None)
+        # what was seen then, whole, and what was seen since
+        return replace(
+            count,
+            moving=count.moving - light.moving + kept.moving,
+            agreed=count.agreed - light.agreed + kept.agreed,
+            still=count.still - light.still + kept.still,
+            rested=count.rested - light.rested + kept.rested,
+        )
 
 
 def _best(

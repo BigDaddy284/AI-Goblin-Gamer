@@ -22,8 +22,12 @@ def keep_ground(store: LearningStore, counts: Sequence[GroundCount | None]) -> N
     store.save_found([None if count is None else asdict(count) for count in counts])
 
 
-def kept_ground(store: LearningStore) -> tuple[GroundCount | None, GroundCount | None]:
-    records = store.found()
+def kept_ground(
+    store: LearningStore, *, wait: bool = False
+) -> tuple[GroundCount | None, GroundCount | None]:
+    """What was kept. ``wait``: for a file that is busy, which is otherwise as good as none
+    (for the window, which asks again and must not wait)."""
+    records = store.found(wait=wait)
     if not isinstance(records, list) or len(records) != len(WAYS):
         return (None, None)
     return (_count(records[0]), _count(records[1]))

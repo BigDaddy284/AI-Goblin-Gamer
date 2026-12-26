@@ -169,3 +169,21 @@ def test_what_was_found_before_is_listed_before_learn_is_pressed(
     fact = session.view().facts[-1]
     assert (fact.title, fact.source) == ("How far it has got, up and down", SOURCE_LAB)
     assert fact.detail.startswith(f"memory 0x{VIEW_Y:04X} kept step with the picture on 299 of 300")
+
+
+def test_while_practising_the_window_lists_what_practice_says(
+    session: LearnSession, tmp_path: Path
+) -> None:
+    game_file = tmp_path / "game.bin"
+    game_file.write_bytes(BODY)
+    session.choose_game(game_file)
+    wait_for(lambda: not session.view().busy)
+    session.take_over()
+    wait_for(lambda: session.view().can_learn)
+    session.learn()
+    wait_for(lambda: len(session.view().facts) == 4)
+    assert session._store is not None
+    session.pause()
+    wait_for(lambda: session.view().paused)
+    keep_ground(session._store, (None, None))  # the file says otherwise; practice is asked
+    assert len(session.view().facts) == 4

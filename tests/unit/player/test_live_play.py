@@ -285,3 +285,24 @@ def test_play_goes_by_the_ground_kept_from_an_earlier_run_of_the_app(tmp_path: P
     keep_ground(store, (along, up_down))
     assert first_try(game, store) > 450
     assert store.runs()[0][1].found is True
+
+
+def test_a_try_whose_learning_is_put_aside_meanwhile_ends_play_quietly(
+    store: LearningStore,
+) -> None:
+    """From the fresh review of T-812: Learn pressed during a try moved the learner's file
+    away under it; Play ended with a raw error, and the old learner's try was kept as the
+    new one's best run."""
+    asked = [0]
+
+    def stop() -> bool:
+        asked[0] += 1
+        if asked[0] == 1:  # its first try has begun
+            store.put_aside()
+        return asked[0] > 20_000
+
+    result = player(watched(), store).play(stop)
+    assert result.tries == 0
+    assert asked[0] < 20_000
+    assert store.runs() == []
+    assert store.best() is None

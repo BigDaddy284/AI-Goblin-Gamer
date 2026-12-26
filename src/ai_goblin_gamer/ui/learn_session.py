@@ -171,7 +171,7 @@ def _found(ground: Sequence[GroundCount | None]) -> tuple[Fact, ...]:
 
 
 def _got(run: Run) -> str:
-    text = f"got {run.progress:,.0f}"
+    text = f"got {run.progress:,.0f}" + (" far" if run.found else "")
     if run.levels:
         text += ", cleared " + ("a level" if run.levels == 1 else f"{run.levels} levels")
     return text
@@ -471,7 +471,7 @@ class LearnSession:
             return ("", "Nothing yet")
         if self._map.level_names:
             return level_headline(point, curve)
-        unit = "far" if self._map.progress_names else "points"
+        unit = "far" if self._map.progress_names or point.found else "points"
         return ("Gets on average", f"{point.progress:,.0f} {unit}")
 
     def view(self) -> SessionView:
@@ -504,7 +504,8 @@ class LearnSession:
             seconds=max(status.seconds if status else 0.0, last.seconds if last else 0.0),
             frames=max(status.frames if status else 0, last.frames if last else 0),
             headline=self._headline(last, curve),
-            curve=curve,
+            # points and ground are never one line (T-810)
+            curve=tuple(point for point in curve if last and point.found == last.found),
             facts=(
                 _facts(self._map) + _found(farm.ground if farm is not None else (None, None))
                 if self._map is not None and ready

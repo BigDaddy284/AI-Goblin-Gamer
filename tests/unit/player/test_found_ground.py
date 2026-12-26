@@ -18,7 +18,9 @@ from ai_goblin_gamer.player.practice_env import (
     GROUND_WATCH,
     LIFE_REWARD,
     SPOT_EVERY,
+    Attempt,
     PracticeEnv,
+    gained,
 )
 from ai_goblin_gamer.understanding.ground import GroundFinder
 from ai_goblin_gamer.understanding.value_maps import ValueMap
@@ -342,3 +344,30 @@ def test_no_found_ground_is_paid_on_the_step_a_go_is_lost() -> None:
     assert reward == LIFE_REWARD
     assert attempt is not None
     assert attempt.progress > before  # counted with the try as it was before
+
+
+# T-810: how a try is counted: by how far it got, where the lab found the ground for it.
+
+
+def test_a_try_with_the_ground_found_says_so_and_is_counted_by_how_far_it_got() -> None:
+    env, _ = taught(max_steps=6)
+    rewards(env, 5, "A", "Right")
+    attempt = env.step(move(env))[3]
+    assert attempt is not None
+    assert attempt.found is True
+    assert attempt.score > 0
+    assert gained(attempt, ROOM_MAP) == (5.0 * STEP, True)
+
+
+def test_a_try_begun_before_anything_was_found_is_counted_by_its_points() -> None:
+    env, _ = room(max_steps=6)
+    rewards(env, 5, "A", "Right")
+    attempt = env.step(move(env))[3]
+    assert attempt is not None
+    assert attempt.found is False
+    assert gained(attempt, ROOM_MAP) == (attempt.score, False)
+
+
+def test_a_try_by_the_maps_own_ground_is_counted_by_it_as_before() -> None:
+    attempt = Attempt(30.0, 500.0, 50, 0, lost_life=True)
+    assert gained(attempt, MAP) == (30.0, False)

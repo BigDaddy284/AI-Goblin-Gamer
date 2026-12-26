@@ -33,7 +33,7 @@ from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError, Sto
 from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
-from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv
+from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv, gained
 from ai_goblin_gamer.storage.busy import is_there, patiently
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.ground import WAYS, GroundCount, GroundFinder
@@ -98,20 +98,23 @@ class _Copy:
 
 
 def point_of(
-    frames: int, seconds: float, attempts: Iterable[Attempt], *, by_score: bool
+    frames: int, seconds: float, attempts: Iterable[Attempt], value_map: ValueMap
 ) -> CurvePoint | None:
     """The curve point for these tries; only tries from the starting point count (a try from a
-    trouble spot teaches but proves nothing, T-776). None if there is none."""
+    trouble spot teaches but proves nothing, T-776). None if there is none. Once the latest
+    went by ground the lab found, the average is of those that did (T-810)."""
     counted = [a for a in attempts if a.from_start]
     if not counted:
         return None
-    gained = [a.score if by_score else a.progress for a in counted]
+    amounts = [gained(a, value_map) for a in counted]
+    found = amounts[-1][1]
     most = max(a.levels for a in counted)
     by_level = tuple(
         sum(1 for a in counted if a.levels >= level) / len(counted) for level in range(1, most + 1)
     )
     cleared = by_level[0] if by_level else 0.0
-    return CurvePoint(frames, seconds, float(np.mean(gained)), cleared, by_level)
+    average = float(np.mean([amount for amount, by in amounts if by == found]))
+    return CurvePoint(frames, seconds, average, cleared, by_level, found)
 
 
 def _number(value: object, name: str, least: float, below: float | None = None) -> None:
@@ -618,9 +621,9 @@ class Farm:
         disk that won't take it is said, and practice goes on."""
         if not attempt.from_start or not attempt.moves:
             return
-        gained = attempt.progress if self._map.progress_names else attempt.score
+        amount, found = gained(attempt, self._map)
         hold = self._env_settings["hold"]
-        run = Run(attempt.moves, hold, gained, attempt.levels, attempt.lost_life)
+        run = Run(attempt.moves, hold, amount, attempt.levels, attempt.lost_life, found)
         try:
             self._store.save_best(run)
             self._best_note = ""
@@ -687,9 +690,7 @@ class Farm:
             kept = {"frames": self._frames, "seconds": self._seconds, "attempts": self._attempts}
             self._learner.save(self._store.checkpoint_path, {"farm": kept})
             before = self._last_point.frames if self._last_point else -1
-            point = point_of(
-                self._frames, self._seconds, self._recent, by_score=not self._map.progress_names
-            )
+            point = point_of(self._frames, self._seconds, self._recent, self._map)
             if point is not None and self._frames > before:
                 self._store.append_curve(point)
                 self._last_point = point

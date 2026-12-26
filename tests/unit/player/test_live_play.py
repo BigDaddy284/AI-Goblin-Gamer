@@ -271,4 +271,7 @@ def test_play_goes_by_the_ground_that_practice_found(tmp_path: Path) -> None:
     assert None not in finder.counters()
     game, store = a_room_with_arrows_only(tmp_path)
     assert first_try(game, store, ground=finder) > 460  # new ground kept the try going
+    run = store.runs()[0][1]
+    assert run.found is True  # and the kept run is counted by it (T-810)
+    assert run.progress > 0
     assert game.wrote is False

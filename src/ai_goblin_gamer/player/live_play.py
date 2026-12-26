@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import GoblinError
 from ai_goblin_gamer.player.policy import Policy
-from ai_goblin_gamer.player.practice_env import PracticeEnv, moves_for
+from ai_goblin_gamer.player.practice_env import PracticeEnv, gained, moves_for
 from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import LearningStore, Run
 from ai_goblin_gamer.understanding.ground import GroundFinder
@@ -117,12 +117,12 @@ class LivePlayer:
             frames += self._hold
             pace.wait()
             if ended and attempt is not None:
-                gained = attempt.progress if self._map.progress_names else attempt.score
+                amount, found = gained(attempt, self._map)
                 store.save_run(
-                    Run(tuple(made), self._hold, gained, attempt.levels, attempt.lost_life)
+                    Run(tuple(made), self._hold, amount, attempt.levels, attempt.lost_life, found)
                 )
                 tries += 1
-                best = gained if best is None else max(best, gained)
+                best = amount if best is None else max(best, amount)
                 made = [0] * env.idle_begun
                 frames += env.idle_begun * self._hold
                 policy = self._policy(len(env.moves), tries)

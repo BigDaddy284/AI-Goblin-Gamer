@@ -428,3 +428,48 @@ def test_a_kept_run_that_is_busy_is_not_passed_over_for_a_worse_best(
         refuse(patch, "read_text", store.runs_folder / f"{good}.json")
         assert store.best() is None
     assert store.best() == a_run(500.0)
+
+
+# --- T-810: a run and a point of the curve say whether they go by ground the lab found -------
+
+
+def test_a_run_and_a_point_by_found_ground_say_so_after_a_new_start(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.append_curve(CurvePoint(1000, 60.0, 40.0, 0.0, found=True))
+    store.save_run(replace(a_run(), found=True))
+    again = LearningStore(tmp_path, GAME)
+    assert [point.found for point in again.curve()] == [True]
+    assert again.runs()[0][1].found is True
+    best = again.best()
+    assert best is not None
+    assert best.found is True
+
+
+def test_runs_and_points_from_before_go_by_points(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.curve_path.write_text(
+        '{"frames": 1, "seconds": 1.0, "progress": 9.0, "cleared": 0.0, "by_level": []}\n'
+    )
+    (store.runs_folder / "000001.json").write_text(
+        '{"moves": [1], "hold": 4, "progress": 9.0, "levels": 0, "lost_life": false}'
+    )
+    assert store.curve()[0].found is False
+    assert store.runs()[0][1].found is False
+
+
+def test_a_run_whose_distance_is_known_beats_one_counted_in_points(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    points, near, far = a_run(9000.0), a_run(40.0), a_run(60.0)
+    assert store.save_best(points)
+    assert store.save_best(replace(near, found=True))
+    assert not store.save_best(points)
+    assert store.save_best(replace(far, found=True))
+    assert not store.save_best(replace(near, found=True))
+    assert store.save_best(replace(points, levels=2))  # a level further beats any ground
+
+
+def test_found_is_yes_or_no() -> None:
+    with pytest.raises(InvalidValueError):
+        replace(a_run(), found=1)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        CurvePoint(1, 1.0, 1.0, 0.0, found="yes")  # type: ignore[arg-type]

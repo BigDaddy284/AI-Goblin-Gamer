@@ -46,23 +46,32 @@ def _amount(value: object, name: str, most: float = math.inf) -> None:
         raise InvalidValueError(f"{name} must be at most {most}")
 
 
+def _yes_or_no(value: object, name: str) -> None:
+    if not isinstance(value, bool):
+        raise InvalidValueError(f"{name} must be True or False")
+
+
 @dataclass(frozen=True)
 class CurvePoint:
     """After ``frames`` frames and ``seconds`` of practice: the mean ground gained in the
     latest attempts, and the share of them that cleared a level. ``by_level`` (T-776): the
-    share that cleared at least 1, 2, 3 ... levels; empty in points kept before it."""
+    share that cleared at least 1, 2, 3 ... levels; empty in points kept before it.
+    ``found`` (T-810): ``progress`` is ground the lab found by itself, not the game's points
+    (nor ground of its value map)."""
 
     frames: int
     seconds: float
     progress: float
     cleared: float
     by_level: tuple[float, ...] = ()
+    found: bool = False
 
     def __post_init__(self) -> None:
         _whole(self.frames, "frames")
         _amount(self.seconds, "seconds")
         _amount(self.progress, "progress")
         _amount(self.cleared, "cleared", 1.0)
+        _yes_or_no(self.found, "found")
         if self.seconds < 0 or self.cleared < 0:
             raise InvalidValueError("seconds and cleared must not be below 0")
         if not isinstance(self.by_level, tuple | list):
@@ -79,13 +88,15 @@ class CurvePoint:
 
 @dataclass(frozen=True)
 class Run:
-    """One run the lab played: its moves (each held ``hold`` frames) and how it went."""
+    """One run the lab played: its moves (each held ``hold`` frames) and how it went.
+    ``found`` as in ``CurvePoint``."""
 
     moves: tuple[int, ...]
     hold: int
     progress: float
     levels: int
     lost_life: bool
+    found: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.moves, tuple) or not self.moves:
@@ -95,13 +106,16 @@ class Run:
         _whole(self.hold, "hold", 1)
         _whole(self.levels, "levels")
         _amount(self.progress, "progress")
-        if not isinstance(self.lost_life, bool):
-            raise InvalidValueError("lost_life must be True or False")
+        _yes_or_no(self.lost_life, "lost_life")
+        _yes_or_no(self.found, "found")
 
 
 def _better(run: Run, than: Run | None) -> bool:
-    """A level further beats any amount of ground."""
-    return than is None or (run.levels, run.progress) > (than.levels, than.progress)
+    """A level further beats any amount of ground. Ground the lab found and points are never
+    set side by side: a run whose ground is known beats one that has only points (T-810)."""
+    return than is None or (
+        (run.levels, run.found, run.progress) > (than.levels, than.found, than.progress)
+    )
 
 
 def _read_run(path: Path) -> Run:

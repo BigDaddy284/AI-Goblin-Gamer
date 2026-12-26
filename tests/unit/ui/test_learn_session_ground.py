@@ -15,6 +15,7 @@ import pytest
 from room_game import ROOM_MAP, VIEW_Y, Rooms
 
 from ai_goblin_gamer.player import live_play
+from ai_goblin_gamer.storage.learning import CurvePoint, Run
 from ai_goblin_gamer.ui.learn_session import SOURCE_LAB, SOURCE_MAP, LearnSession
 from ai_goblin_gamer.understanding.ground import GroundFinder
 
@@ -120,3 +121,36 @@ def test_play_is_handed_the_finder_that_practice_added_to(
     finder = handed[0]
     assert isinstance(finder, GroundFinder)
     assert finder.watched > 0  # the one the practice copies added to, not a new one
+
+
+def test_the_window_goes_by_distance_once_the_ground_is_found(
+    session: LearnSession, tmp_path: Path
+) -> None:
+    """T-810: practice pays for getting further, so that is what the average, the line and the
+    best run say."""
+    game_file = tmp_path / "game.bin"
+    game_file.write_bytes(BODY)
+    session.choose_game(game_file)
+    wait_for(lambda: not session.view().busy)
+    session.take_over()
+    wait_for(lambda: session.view().can_learn)
+    store = session._store
+    assert store is not None
+    store.append_curve(CurvePoint(100, 1.0, 900.0, 0.0))
+    store.append_curve(CurvePoint(200, 2.0, 1100.0, 0.0))
+    store.save_run(Run((1, 2), 4, 1100.0, 0, lost_life=True))
+    view = session.view()
+    assert view.headline == ("Gets on average", "1,100 points")
+    assert view.best == "Its best run got 1,100."
+    assert len(view.curve) == 2
+    store.append_curve(CurvePoint(300, 3.0, 40.0, 0.0, found=True))
+    store.append_curve(CurvePoint(400, 4.0, 60.0, 0.0, found=True))
+    store.save_run(Run((3, 4), 4, 75.0, 0, lost_life=True, found=True))
+    view = session.view()
+    assert view.headline == ("Gets on average", "60 far")
+    assert [point.progress for point in view.curve] == [40.0, 60.0]  # never two units in a line
+    assert view.best == "Its best run got 75 far."
+    assert [row.text for row in view.runs] == [
+        "Run 2: got 75 far, lost a life",
+        "Run 1: got 1,100, lost a life",
+    ]

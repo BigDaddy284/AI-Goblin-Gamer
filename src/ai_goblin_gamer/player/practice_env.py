@@ -44,6 +44,7 @@ __all__ = [
     "Attempt",
     "Picture",
     "PracticeEnv",
+    "gained",
     "moves_for",
     "shrink",
 ]
@@ -110,6 +111,16 @@ class Attempt:
     # Every move of a try from the start, the idle ones that began it too: it can be shown
     # again from them (T-796). None from a spot: its beginning is nowhere on disk.
     moves: tuple[int, ...] = field(default=(), compare=False, repr=False)
+    # The ground gained is ground the lab found, and it was known as the try began (T-810).
+    found: bool = False
+
+
+def gained(attempt: Attempt, value_map: ValueMap) -> tuple[float, bool]:
+    """What a try is counted by, and whether that is ground the lab found (T-810): the map's
+    own ground; else, once the lab has found it, how far the try got; else its points."""
+    if value_map.progress_names:
+        return attempt.progress, False
+    return (attempt.progress, True) if attempt.found else (attempt.score, False)
 
 
 def _word(button: Button) -> str:
@@ -416,6 +427,7 @@ class PracticeEnv:
                 lost,
                 self._from_start,
                 tuple(self._made) if self._from_start else (),
+                found=any(self._placed),
             )
             if self._spotting:
                 self._end_try(lost)

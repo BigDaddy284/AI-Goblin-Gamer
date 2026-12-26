@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import GameId, GoblinError, InvalidValueError
+from ai_goblin_gamer.player.found import kept_ground
 from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.ground import WAYS, GroundCount
@@ -474,6 +475,14 @@ class LearnSession:
         unit = "far" if self._map.progress_names or point.found else "points"
         return ("Gets on average", f"{point.progress:,.0f} {unit}")
 
+    def _ground(self) -> tuple[GroundCount | None, GroundCount | None]:
+        """What the lab found: what practice says, or what was kept until it has begun."""
+        if self._farm is not None and self._farm.finder is not None:
+            return self._farm.ground
+        if self._store is None or self._map is None or self._map.progress_names:
+            return (None, None)
+        return kept_ground(self._store)
+
     def view(self) -> SessionView:
         store, farm, game = self._store, self._farm, self._game
         ready = store is not None and not self._busy()
@@ -507,7 +516,7 @@ class LearnSession:
             # points and ground are never one line (T-810)
             curve=tuple(point for point in curve if last and point.found == last.found),
             facts=(
-                _facts(self._map) + _found(farm.ground if farm is not None else (None, None))
+                _facts(self._map) + _found(self._ground())
                 if self._map is not None and ready
                 else ()
             ),

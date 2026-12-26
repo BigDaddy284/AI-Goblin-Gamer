@@ -5,7 +5,8 @@
 - ``curve.jsonl``: how far the lab got over time, a line a point;
 - ``runs/``: the last ``RUNS_KEPT`` runs, as the moves the lab made. Older ones are deleted
   as new ones come; a run the user wants is copied out with ``keep_run``;
-- ``best.json``: the run from the starting point that got furthest, in practice or in play.
+- ``best.json``: the run from the starting point that got furthest, in practice or in play;
+- ``found.json``: what the lab found of the game by itself, as ``player.found`` writes it.
 
 ``trim`` holds the folder under a cap by deleting what can be made again (a cut-off save,
 then the oldest runs); the learning itself, the starting point, the curve and the best run
@@ -134,6 +135,7 @@ class LearningStore:
         self.start_path = self.root / "start.State"
         self.curve_path = self.root / "curve.jsonl"
         self.best_path = self.root / "best.json"
+        self.found_path = self.root / "found.json"
         self._best_lock = threading.Lock()  # practice and play may both have a best run
         self._best: Run | None = None
         self._best_known = self._best_written = False  # read from the disk; on it as held
@@ -290,6 +292,24 @@ class LearningStore:
             return Path(shutil.copy2(path, to / f"{self.game.key}-run-{run_id}.json"))
         except OSError as exc:
             raise StorageError(f"the run can't be copied: {exc}") from exc
+
+    # --- what the lab found (T-811) -----------------------------------------------------------
+
+    def save_found(self, records: list[dict[str, int] | None]) -> None:
+        """Keep these records in place of those kept before."""
+        temp = self.found_path.with_suffix(".tmp")
+        try:
+            temp.write_text(json.dumps(records), encoding="utf-8")
+            patiently(lambda: temp.replace(self.found_path))
+        except OSError as exc:
+            raise StorageError(f"what the lab found can't be saved: {exc}") from exc
+
+    def found(self) -> object:
+        """What was kept, as it was read and not checked; None if there is nothing to read."""
+        try:
+            return json.loads(self.found_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
 
     # --- the disk -----------------------------------------------------------------------------
 

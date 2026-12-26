@@ -15,9 +15,10 @@ import pytest
 from room_game import ROOM_MAP, VIEW_Y, Rooms
 
 from ai_goblin_gamer.player import live_play
+from ai_goblin_gamer.player.found import keep_ground
 from ai_goblin_gamer.storage.learning import CurvePoint, Run
 from ai_goblin_gamer.ui.learn_session import SOURCE_LAB, SOURCE_MAP, LearnSession
-from ai_goblin_gamer.understanding.ground import GroundFinder
+from ai_goblin_gamer.understanding.ground import GroundCount, GroundFinder
 
 BODY = b"a made-up game with rooms" * 20
 FARM = {
@@ -154,3 +155,17 @@ def test_the_window_goes_by_distance_once_the_ground_is_found(
         "Run 2: got 75 far, lost a life",
         "Run 1: got 1,100, lost a life",
     ]
+
+
+def test_what_was_found_before_is_listed_before_learn_is_pressed(
+    session: LearnSession, tmp_path: Path
+) -> None:
+    game_file = tmp_path / "game.bin"
+    game_file.write_bytes(BODY)
+    session.choose_game(game_file)
+    wait_for(lambda: not session.view().busy)
+    assert session._store is not None
+    keep_ground(session._store, (None, GroundCount(VIEW_Y, 1, 300, 299, 900, 900)))
+    fact = session.view().facts[-1]
+    assert (fact.title, fact.source) == ("How far it has got, up and down", SOURCE_LAB)
+    assert fact.detail.startswith(f"memory 0x{VIEW_Y:04X} kept step with the picture on 299 of 300")

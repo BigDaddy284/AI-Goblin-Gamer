@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.core import GoblinError
+from ai_goblin_gamer.player.found import kept_ground
 from ai_goblin_gamer.player.policy import Policy
 from ai_goblin_gamer.player.practice_env import PracticeEnv, gained, moves_for
 from ai_goblin_gamer.storage.busy import is_there
@@ -103,6 +104,8 @@ class LivePlayer:
             spots=False,  # every Play try starts at the starting point, so its run plays back
             ground=self._ground,
         )
+        if self._ground is None and env.finder is not None:
+            env.finder.recall(kept_ground(store))  # nothing practised yet since the app began
         policy = self._policy(len(env.moves), 0)
         pace = _Pace(self._step_seconds, self._sleep, self._clock)
         tries, frames = 0, 0

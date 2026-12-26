@@ -436,3 +436,40 @@ def test_a_byte_that_only_flickers_as_the_view_moves_a_little_is_not_named() -> 
         ram[PLACE] = flicker
         path.watch((2 if moved else 0, 0), before, bytes(ram))
     assert finder.counters() == (None, None)
+
+
+# T-811: what was found in an earlier run of the app is taken up again, and held lightly.
+
+KEPT = GroundCount(address=PLACE, sign=1, moving=5000, agreed=4900, still=9000, rested=9000)
+
+
+def test_a_finder_told_of_an_earlier_find_answers_with_it_at_once() -> None:
+    finder = GroundFinder(SIZE)
+    finder.recall((KEPT, None))
+    along, up_down = finder.counters()
+    assert along is not None
+    assert (along.address, along.sign) == (PLACE, 1)
+    assert along.moving == along.still == LEAST_STEPS  # no more than it takes to say so
+    assert LEAST_STEPS * 0.95 < along.agreed <= along.moving
+    assert up_down is None
+
+
+def test_an_earlier_find_that_still_keeps_step_stays_and_gathers_new_evidence() -> None:
+    finder = GroundFinder(SIZE)
+    finder.recall((KEPT, None))
+    back_and_forth(Walk(finder))
+    along = finder.counters()[0]
+    assert along is not None
+    assert (along.address, along.moving) == (PLACE, LEAST_STEPS + 160)
+
+
+def test_an_earlier_find_that_no_longer_keeps_step_is_soon_let_go() -> None:
+    finder = GroundFinder(SIZE)
+    finder.recall((GroundCount(CLOCK, -1, 5000, 5000, 9000, 9000), None))
+    walk = Walk(finder)
+    back_and_forth(walk, rounds=2)  # 40 steps of each kind
+    assert finder.counters()[0] is None
+    back_and_forth(walk, rounds=30)  # and the right byte is found in the end
+    along = finder.counters()[0]
+    assert along is not None
+    assert along.address == PLACE

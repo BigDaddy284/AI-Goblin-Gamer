@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import threading
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -159,6 +160,22 @@ class GroundFinder:
         self._watched = 0
         # the way (0 forwards, 1 backwards) and the byte last answered, along x and along y
         self._answered: list[tuple[int, int] | None] = [None, None]
+
+    def recall(self, counts: Sequence[GroundCount | None]) -> None:
+        """Take up what was found in an earlier run of the app (T-811), each way, before
+        anything is watched. It is the answer at once, and is held lightly: it counts for
+        no more than ``LEAST_STEPS`` steps of each kind, so a byte that no longer keeps step
+        is let go within a few dozen. One outside this memory is left out."""
+        with self._lock:
+            for axis, count in enumerate(counts):
+                if count is None or count.address >= self.size:
+                    continue
+                way, address = (0 if count.sign == 1 else 1), count.address
+                agreed = round(LEAST_STEPS * count.agreed / count.moving)
+                self._moving[axis] = self._still[axis] = LEAST_STEPS
+                self._agreed[axis, way, address] = self._changed[axis, address] = agreed
+                self._rested[axis, address] = round(LEAST_STEPS * count.rested / count.still)
+                self._answered[axis] = (way, address)
 
     @property
     def watched(self) -> int:

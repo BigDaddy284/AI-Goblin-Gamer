@@ -30,6 +30,7 @@ import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError, StorageError
+from ai_goblin_gamer.player.found import keep_ground, kept_ground
 from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
@@ -448,6 +449,8 @@ class Farm:
                 idle_steps=self._env_settings["idle_steps"],
                 ground=self._ground,
             )
+            if self._ground is None and env.finder is not None:
+                self._recall(env.finder)
             self._ground = env.finder
             self._ensure_learner(len(env.moves))
             self._copies[index] = _Copy(adapter, env, env.reset())
@@ -458,6 +461,19 @@ class Farm:
             self._end_program(index)
             return f"copy {index} would not start ({exc})"
         return ""
+
+    def _recall(self, finder: GroundFinder) -> None:
+        """What was found in an earlier run of the app is known from the first try (T-811)."""
+        finder.recall(kept_ground(self._store))
+        self._found = list(finder.counters())
+        for axis, count in enumerate(self._found):
+            if count is not None:
+                _LOG.info(
+                    "Known from before, found by the lab: memory 0x%04X, %s. Practice pays "
+                    "for getting further that way.",
+                    count.address,
+                    WAYS[axis],
+                )
 
     def _close(self, index: int) -> None:
         copy = self._copies.pop(index)
@@ -665,10 +681,14 @@ class Farm:
         self._moved = []
 
     def _say_found(self) -> None:
-        """Write in the log what the copies have newly found of the game's ground (T-802)."""
+        """Write in the log what the copies have newly found of the game's ground (T-802),
+        and keep what is found now for the next run of the app (T-811)."""
         if self._ground is None:
             return
-        for axis, count in enumerate(self._ground.counters()):
+        counts = self._ground.counters()
+        if counts != (None, None) or self._found != [None, None]:
+            keep_ground(self._store, counts)
+        for axis, count in enumerate(counts):
             said = self._found[axis]
             if count is None:
                 self._found[axis] = None  # the finder let the find go (T-807)

@@ -6,16 +6,17 @@ from pathlib import Path
 
 import pytest
 from line_game import LIVES, MAP, PAD, Line, X
-from room_game import ROOM_MAP, Rooms
+from room_game import ROOM_MAP, VIEW_X, Rooms
 from room_game import SIZE as ROOM_SIZE
 
 from ai_goblin_gamer.core import Button, GameId
+from ai_goblin_gamer.player.found import keep_ground
 from ai_goblin_gamer.player.learner import Learner
 from ai_goblin_gamer.player.live_play import LivePlayer, NothingLearntError, PlayResult, replay
 from ai_goblin_gamer.player.policy import Policy, PolicyError
 from ai_goblin_gamer.player.practice_env import moves_for
 from ai_goblin_gamer.storage.learning import LearningStore, Run
-from ai_goblin_gamer.understanding.ground import GroundFinder
+from ai_goblin_gamer.understanding.ground import GroundCount, GroundFinder
 
 GAME = GameId("TEST", "crc32", "763a0001")
 MOVES = moves_for(tuple(Button(name) for name in PAD))
@@ -275,3 +276,12 @@ def test_play_goes_by_the_ground_that_practice_found(tmp_path: Path) -> None:
     assert run.found is True  # and the kept run is counted by it (T-810)
     assert run.progress > 0
     assert game.wrote is False
+
+
+def test_play_goes_by_the_ground_kept_from_an_earlier_run_of_the_app(tmp_path: Path) -> None:
+    """T-811: Play pressed before Learn has no farm's finder to go by."""
+    game, store = a_room_with_arrows_only(tmp_path)
+    along, up_down = GroundCount(VIEW_X, 1, 500, 500, 500, 500), None
+    keep_ground(store, (along, up_down))
+    assert first_try(game, store) > 450
+    assert store.runs()[0][1].found is True

@@ -6,11 +6,13 @@
 - ``runs/``: the last ``RUNS_KEPT`` runs, as the moves the lab made. Older ones are deleted
   as new ones come; a run the user wants is copied out with ``keep_run``;
 - ``best.json``: the run from the starting point that got furthest, in practice or in play;
-- ``found.json``: what the lab found of the game by itself, as ``player.found`` writes it.
+- ``found.json``: what the lab found of the game by itself, as ``player.found`` writes it;
+- ``before-1/``, ``before-2/`` ...: earlier learning that ``put_aside`` moved out of the way.
 
 ``trim`` holds the folder under a cap by deleting what can be made again (a cut-off save,
 then the oldest runs); the learning itself, the starting point, the curve and the best run
-are never deleted. Storage knows nothing about emulators or learners: paths and plain records only.
+are never deleted, nor is anything that was put aside. Storage knows nothing about emulators
+or learners: paths and plain records only.
 """
 
 from __future__ import annotations
@@ -117,6 +119,11 @@ def _better(run: Run, than: Run | None) -> bool:
     return than is None or (
         (run.levels, run.found, run.progress) > (than.levels, than.found, than.progress)
     )
+
+
+def _move(path: Path, folder: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        patiently(lambda: path.replace(folder / path.name))
 
 
 def _read_run(path: Path) -> Run:
@@ -292,6 +299,31 @@ class LearningStore:
             return Path(shutil.copy2(path, to / f"{self.game.key}-run-{run_id}.json"))
         except OSError as exc:
             raise StorageError(f"the run can't be copied: {exc}") from exc
+
+    # --- learning put aside (T-812) -----------------------------------------------------------
+
+    def put_aside(self) -> Path:
+        """Move the learner's file, the curve, the best run and the kept runs to a folder of
+        their own, so that the game's learning begins afresh; that folder. The starting point
+        and what the lab found stay: both are still so. The learner's file goes last: until
+        it has gone, whoever asks again finishes the same move."""
+        n = 1
+        while is_there(self.root / f"before-{n}" / self.checkpoint_path.name):
+            n += 1
+        aside = self.root / f"before-{n}"
+        runs = aside / self.runs_folder.name
+        try:
+            runs.mkdir(parents=True, exist_ok=True)
+            for path in self._run_files():
+                _move(path, runs)
+            _move(self.curve_path, aside)
+            with self._best_lock:
+                _move(self.best_path, aside)
+                self._best, self._best_known, self._best_written = None, True, True
+            _move(self.checkpoint_path, aside)
+        except OSError as exc:
+            raise StorageError(f"the learning so far can't be put aside: {exc}") from exc
+        return aside
 
     # --- what the lab found (T-811) -----------------------------------------------------------
 

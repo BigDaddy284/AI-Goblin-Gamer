@@ -4,17 +4,24 @@ when the game is next practised, played or looked at. The game is made up (``roo
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from room_game import ROOM_MAP, SIZE, VIEW_X, VIEW_Y, Rooms
+from line_game import MAP as LINE_MAP
+from line_game import PAD as LINE_PAD
+from line_game import Line
+from room_game import PAD, ROOM_MAP, SIZE, VIEW_X, VIEW_Y, Rooms
 
-from ai_goblin_gamer.core import GameId
+from ai_goblin_gamer.core import Button, GameId, StorageError
 from ai_goblin_gamer.player.farm import Farm
 from ai_goblin_gamer.player.found import keep_ground, kept_ground
-from ai_goblin_gamer.storage.learning import LearningStore
+from ai_goblin_gamer.player.learner import Learner
+from ai_goblin_gamer.player.policy import Policy
+from ai_goblin_gamer.player.practice_env import moves_for
+from ai_goblin_gamer.storage.learning import CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.ground import GroundCount
 
 GAME = GameId("TEST", "crc32", "802a0001")
@@ -143,3 +150,91 @@ def test_a_find_that_was_let_go_is_no_longer_kept(
     wait_for(lambda: farm.updates >= updates + 2)
     farm.stop()
     assert kept_ground(store) == (None, UP_DOWN)
+
+
+# --- T-812: a learner taught by the old rules (points, never the ground) begins afresh --------
+
+
+def taught_before(store: LearningStore, moves: int, **farm: object) -> bytes:
+    """A learner's file as 0.2.0rc16 left it, with a curve and a best run in points."""
+    learner = Learner(Policy(moves, seed=1), seed=1)
+    kept = {"frames": 9000, "seconds": 500.0, "attempts": 70, **farm}
+    learner.save(store.checkpoint_path, {"farm": kept})
+    store.append_curve(CurvePoint(9000, 500.0, 11000.0, 0.0))
+    store.save_run(Run((1, 2), 4, 13300.0, 0, lost_life=True))
+    return store.checkpoint_path.read_bytes()
+
+
+def test_a_learner_taught_by_points_is_put_aside_and_a_new_one_begins(
+    store: LearningStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer.player.farm")
+    old = taught_before(store, len(moves_for(tuple(Button(name) for name in PAD))))
+    farm = farm_of(store)
+    farm.start()
+    wait_for(lambda: farm.updates >= 1)
+    assert "before-1" in farm.status().message
+    assert "getting further" in farm.status().message
+    farm.stop()
+    assert (store.root / "before-1" / "learning.pt").read_bytes() == old
+    assert farm.status().frames == farm.updates * 32 * 2 * 4  # counted from nothing
+    assert all(point.frames < 9000 or point.progress != 11000.0 for point in store.curve())
+    best = store.best()
+    assert best is None or best.progress != 13300.0
+    assert any("before-1" in r.getMessage() for r in caplog.records)
+
+
+def test_a_learner_taught_by_the_new_rules_is_carried_on(store: LearningStore) -> None:
+    first = farm_of(store)
+    first.start()
+    wait_for(lambda: first.updates >= 2)
+    first.stop()
+    farm = farm_of(store)
+    farm.start()
+    wait_for(lambda: farm.updates > first.updates)
+    farm.stop()
+    assert farm.status().frames > first.status().frames
+    assert not (store.root / "before-1").exists()
+    assert "before-1" not in farm.status().message
+
+
+def test_a_game_whose_map_has_its_own_ground_is_never_begun_afresh(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    game = Line()
+    game.connect()
+    game.take_over()
+    game.save_state_file(store.start_path)
+    taught_before(store, len(moves_for(tuple(Button(name) for name in LINE_PAD))))
+
+    def a_line(_index: int) -> Line:
+        made = Line()
+        made.connect()
+        return made
+
+    farm = Farm(a_line, 1, store, LINE_MAP, rollout=8, max_steps=5)
+    _MADE.append(farm)
+    farm.start()
+    wait_for(lambda: farm.updates >= 1)
+    farm.stop()
+    assert farm.status().frames > 9000
+    assert not (store.root / "before-1").exists()
+
+
+def test_while_the_old_learning_cannot_be_put_aside_nothing_is_lost(
+    store: LearningStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = taught_before(store, len(moves_for(tuple(Button(name) for name in PAD))))
+    real = store.put_aside
+
+    def held() -> Path:
+        raise StorageError("the learning can't be put aside: in use")
+
+    monkeypatch.setattr(store, "put_aside", held)
+    farm = farm_of(store, retry_seconds=0.05)
+    farm.start()
+    wait_for(lambda: "in use" in farm.status().message)
+    assert store.checkpoint_path.read_bytes() == old
+    monkeypatch.setattr(store, "put_aside", real)
+    wait_for(lambda: farm.updates >= 1)
+    farm.stop()
+    assert (store.root / "before-1" / "learning.pt").read_bytes() == old

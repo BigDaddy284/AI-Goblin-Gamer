@@ -473,3 +473,83 @@ def test_found_is_yes_or_no() -> None:
         replace(a_run(), found=1)  # type: ignore[arg-type]
     with pytest.raises(InvalidValueError):
         CurvePoint(1, 1.0, 1.0, 0.0, found="yes")  # type: ignore[arg-type]
+
+
+# --- T-812: learning by rules that are no longer the rules is put aside, whole, and kept -----
+
+
+def a_full_store(tmp_path: Path) -> LearningStore:
+    store = LearningStore(tmp_path, GAME)
+    store.start_path.write_bytes(b"the start")
+    store.checkpoint_path.write_bytes(b"the learner")
+    store.append_curve(CurvePoint(1000, 60.0, 9000.0, 0.0))
+    store.save_run(a_run(100.0))
+    store.save_run(a_run(200.0))
+    store.save_found([None, None])
+    return store
+
+
+def test_learning_put_aside_is_kept_whole_and_the_game_begins_afresh(tmp_path: Path) -> None:
+    store = a_full_store(tmp_path)
+    best, curve = store.best_path.read_bytes(), store.curve_path.read_bytes()
+    aside = store.put_aside()
+    assert aside == store.root / "before-1"
+    assert (aside / "learning.pt").read_bytes() == b"the learner"
+    assert (aside / "curve.jsonl").read_bytes() == curve
+    assert (aside / "best.json").read_bytes() == best
+    assert sorted(p.name for p in (aside / "runs").iterdir()) == ["000001.json", "000002.json"]
+    for now in (store, LearningStore(tmp_path, GAME)):
+        assert not now.checkpoint_path.exists()
+        assert now.curve() == []
+        assert now.runs() == []
+        assert now.best() is None
+        assert now.start_path.read_bytes() == b"the start"  # the same place to begin at
+        assert now.found_path.exists()  # and what was found is still so
+    assert store.save_best(a_run(1.0))  # nothing of before is held to be beaten
+
+
+def test_a_second_time_goes_beside_the_first(tmp_path: Path) -> None:
+    store = a_full_store(tmp_path)
+    store.put_aside()
+    store.checkpoint_path.write_bytes(b"the second learner")
+    assert store.put_aside() == store.root / "before-2"
+    assert (store.root / "before-1" / "learning.pt").read_bytes() == b"the learner"
+    assert (store.root / "before-2" / "learning.pt").read_bytes() == b"the second learner"
+
+
+def test_with_only_a_learner_there_is_only_that_to_put_aside(tmp_path: Path) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.checkpoint_path.write_bytes(b"the learner")
+    assert [p.name for p in store.put_aside().iterdir() if p.is_file()] == ["learning.pt"]
+
+
+def test_a_busy_file_leaves_the_learner_to_be_put_aside_the_next_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(busy, "PAUSE", 0.0)
+    store = a_full_store(tmp_path)
+    real = Path.replace
+
+    def held(self: Path, target: Path) -> Path:
+        if self.name == "best.json":
+            raise PermissionError("in use")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", held)
+    with pytest.raises(StorageError):
+        store.put_aside()
+    assert store.checkpoint_path.read_bytes() == b"the learner"  # the last to go
+    monkeypatch.setattr(Path, "replace", real)
+    aside = store.put_aside()
+    assert aside.name == "before-1"
+    assert {p.name for p in aside.iterdir()} == {"learning.pt", "curve.jsonl", "best.json", "runs"}
+    assert len(list((aside / "runs").iterdir())) == 2
+
+
+def test_the_tidying_never_touches_what_was_put_aside(tmp_path: Path) -> None:
+    store = a_full_store(tmp_path)
+    aside = store.put_aside()
+    before = sorted(p.name for p in aside.rglob("*"))
+    store.save_run(a_run())
+    store.trim(0)
+    assert sorted(p.name for p in aside.rglob("*")) == before

@@ -59,6 +59,10 @@ COPIES_ALWAYS = 2
 COPIES_UNSURE = 12
 MEMORY_LEFT = 4 << 30
 RECENT = 100  # a curve point is the mean of this many of the latest attempts
+# What practice paid the learner for, kept in its file (T-812). 2: ground the lab found, in full,
+# beside the points. No mark (0.2.0rc16 and before): in a game with points, only those. Such a
+# learner has learnt to stand where the points are, and was too sure of it to learn otherwise.
+PAY = 2
 MODES = {"pc": 0.5, "away": 0.0}  # the way of working -> the share of the time at rest
 
 
@@ -512,12 +516,19 @@ class Farm:
                     f"The saved learning could not be read and was put aside as {aside.name}."
                 )
             else:
-                self._learner = learner
-                self._frames, self._seconds, self._attempts = frames, seconds, attempts
-                self.updates = learner.updates
-                curve = self._store.curve()
-                self._last_point = curve[-1] if curve else None
-                return
+                if self._map.progress_names or kept.get("pay") == PAY:
+                    self._learner = learner
+                    self._frames, self._seconds, self._attempts = frames, seconds, attempts
+                    self.updates = learner.updates
+                    curve = self._store.curve()
+                    self._last_point = curve[-1] if curve else None
+                    return
+                aside = self._store.put_aside()
+                self._event_note = (
+                    "This game is learnt afresh: practice now pays for getting further. "
+                    f"What it had learnt is kept in {aside.name}."
+                )
+                _LOG.info("%s", self._event_note)
         self._learner = Learner(Policy(moves, self._device, seed=self._seed), seed=self._seed)
 
     def _play(self, pool: ThreadPoolExecutor) -> tuple[Rollout, float] | None:
@@ -707,7 +718,12 @@ class Farm:
         if self._learner is None:
             return
         try:
-            kept = {"frames": self._frames, "seconds": self._seconds, "attempts": self._attempts}
+            kept = {
+                "frames": self._frames,
+                "seconds": self._seconds,
+                "attempts": self._attempts,
+                "pay": PAY,
+            }
             self._learner.save(self._store.checkpoint_path, {"farm": kept})
             before = self._last_point.frames if self._last_point else -1
             point = point_of(self._frames, self._seconds, self._recent, self._map)

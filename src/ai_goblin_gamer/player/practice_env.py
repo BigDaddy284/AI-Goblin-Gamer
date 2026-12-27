@@ -25,7 +25,13 @@ import numpy.typing as npt
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.base import PLAY_STEP_MOST
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
-from ai_goblin_gamer.understanding.ground import GroundCount, GroundFinder, camera_shift, grey
+from ai_goblin_gamer.understanding.ground import (
+    LAG,
+    GroundCount,
+    GroundFinder,
+    camera_shift,
+    grey,
+)
 from ai_goblin_gamer.understanding.value_maps import DoneRule, ValueMap
 
 __all__ = [
@@ -91,6 +97,11 @@ GROUND_RUN = 16
 GROUND_WATCH = 64
 GROUND_SELDOM = 512
 GROUND_SEARCH = 30_000
+# A new place (T-814): a game blanks its picture while it puts up another floor, level or room.
+# Ground is then counted from where the view stands when the picture is back.
+PLAIN = 8  # a picture whose shades differ by no more than this shows nothing
+ALIKE_SHADE = 24  # a point of two pictures is the same if no colour of it differs by more
+ALIKE_SHARE = 0.9  # and the pictures are alike if this share of their points is
 LEVEL_REWARD = 5.0
 LIFE_REWARD = -3.0
 MAIN_MEMORY = "RAM"
@@ -171,6 +182,21 @@ def shrink(screen: ScreenImage) -> Picture:
     return small
 
 
+def _plain(picture: Picture) -> bool:
+    shades = picture.reshape(3, -1)
+    return bool((shades.max(axis=1).astype(int) - shades.min(axis=1) <= PLAIN).all())
+
+
+def _alike(one: Picture, other: Picture) -> bool:
+    apart = np.abs(one.astype(np.int16) - other)
+    return bool((apart <= ALIKE_SHADE).all(axis=0).mean() >= ALIKE_SHARE)
+
+
+def _count_moved(count: GroundCount, before: bytes, now: bytes) -> int:
+    """How far a byte's count went, the shorter way round, as the view moved."""
+    return count.sign * ((now[count.address] - before[count.address] + 128) % 256 - 128)
+
+
 def _whole(value: object, name: str, least: int, most: int | None = None) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < least:
         raise InvalidValueError(f"{name} must be a whole number of at least {least}")
@@ -194,7 +220,7 @@ def _true(rule: DoneRule, value: int) -> bool:
 
 
 class PracticeEnv:
-    def __init__(  # noqa: PLR0913
+    def __init__(  # noqa: PLR0913, PLR0915
         self,
         adapter: EmulatorAdapter,
         value_map: ValueMap,
@@ -276,6 +302,12 @@ class PracticeEnv:
         self._far = [0, 0]  # and the furthest it has been
         self._placed = [False, False]  # whether this try knows where it began
         self._spot_places: dict[str, _Places] = {}  # by a spot's id: where it was kept
+        # the last picture that showed something, big and small, and the memory with it, while
+        # the picture is plain; None while it shows something (T-814)
+        self._lit: tuple[ScreenImage, Picture, bytes] | None = None
+        # the pictures this try's places began with, and how many began with one like it
+        self._places: list[tuple[Picture, int]] = []
+        self._share = 1.0  # how much this place's ground is paid: less each time it comes up
         self._ram = b""  # the main memory as last read
         self._was: ScreenImage | None = None  # the screen before the latest
         self._all_steps = 0
@@ -391,9 +423,10 @@ class PracticeEnv:
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._made = [0] * self.idle_begun
-        self._begin_ground(screen)
+        picture = shrink(screen)
+        self._begin_ground(screen, picture)
         self.screen = screen
-        self._frames = [shrink(screen)] * STACK
+        self._frames = [picture] * STACK
         return np.concatenate(self._frames)
 
     def step(self, move: int) -> tuple[Picture, float, bool, Attempt | None]:
@@ -406,6 +439,7 @@ class PracticeEnv:
         if not 0 <= move < len(self.moves):
             raise InvalidValueError(f"there is no move {move}: 0 to {len(self.moves) - 1}")
         screen = self.screen = self._adapter.play_step(self.moves[int(move)], self._hold)
+        picture = shrink(screen)
         memory = self._ram
         before, now = self._values, self._read()
         self._values = now
@@ -415,7 +449,7 @@ class PracticeEnv:
             lost = True  # the game's own rule ended the go: a lost go, as a lost life is
             reward += LIFE_REWARD
         if self.finder is not None:
-            found = self._ground(memory, screen)
+            found = self._ground(memory, screen, picture)
             if not lost:  # a view the game puts back as the go is lost is no ground (T-807)
                 reward += found
         self._made.append(int(move))
@@ -443,14 +477,14 @@ class PracticeEnv:
             return self.reset(), reward, True, attempt
         if self._spotting and self._steps % SPOT_EVERY == 0:
             self._keep_moment()
-        self._frames = [*self._frames[1:], shrink(screen)]
+        self._frames = [*self._frames[1:], picture]
         return np.concatenate(self._frames), reward, False, None
 
     def _read(self) -> dict[str, int]:
         self._ram = self._adapter.read_memory(self._region.name, 0, self._region.size)
         return self._map.read(self._ram)
 
-    def _begin_ground(self, screen: ScreenImage) -> None:
+    def _begin_ground(self, screen: ScreenImage, picture: Picture) -> None:
         """A try begins: what the copies have found so far is taken up, and the try is placed
         (the starting point is where ground is counted from; a spot is where it was kept)."""
         if self.finder is None or self._path is None:
@@ -465,6 +499,42 @@ class PracticeEnv:
             self._place[axis], self._far[axis] = where if where is not None else (0, 0)
         self._path.begin()
         self._was = screen
+        self._places, self._share = [(picture, 1)], 1.0
+        self._lit = (screen, picture, self._ram) if _plain(picture) else None
+
+    def _new_place(self, picture: Picture) -> None:
+        """The game has put up another place: ground is counted from here, whichever way it
+        goes. The second time this try that a place begins with a picture like this its
+        ground is paid half, the third time a third: to go in and out of a door is no way
+        to be paid for ever, and a later floor that looks like an earlier one still pays."""
+        times = 1
+        for n, (began, before) in enumerate(self._places):
+            if _alike(began, picture):
+                times = before + 1
+                self._places[n] = (began, times)
+                break
+        else:
+            self._places.append((picture, 1))
+        self._share = 1 / times
+        self._place, self._far = [0, 0], [0, 0]
+        self._placed = [count is not None for count in self._counts]
+
+    def _same_place(
+        self, screen: ScreenImage, picture: Picture, lit: tuple[ScreenImage, Picture, bytes]
+    ) -> bool:
+        """Whether the picture that is back shows the place it showed before it went plain (a
+        flash, a pause): the view moved between the two as the ground's count did."""
+        was, small, before = lit
+        moved = [0 if c is None else _count_moved(c, before, self._ram) for c in self._counts]
+        if all(abs(by) <= LAG for by in moved) and _alike(small, picture):
+            return True
+        if (was.width, was.height) != (screen.width, screen.height):
+            return False
+        shift = camera_shift(grey(was), grey(screen))
+        return shift is not None and all(
+            count is None or abs(shift[axis] - moved[axis]) <= LAG
+            for axis, count in enumerate(self._counts)
+        )
 
     def _watching(self) -> bool:
         if self.finder is None:
@@ -474,11 +544,12 @@ class PracticeEnv:
         looking = None in self._counts and self.finder.watched < GROUND_SEARCH
         return self._all_steps % (GROUND_WATCH if looking else GROUND_SELDOM) < GROUND_RUN
 
-    def _ground(self, before: bytes, screen: ScreenImage) -> float:
+    def _ground(self, before: bytes, screen: ScreenImage, picture: Picture) -> float:
         """Have the finder watch this step, if it is one of those watched, and pay for the
         new ground of it: an eighth a pixel further from the starting point than this try
         had been, each way apart, whatever the game's own points pay (T-809). A jump is the
-        game's doing, as with a map's own ground."""
+        game's doing, as with a map's own ground. Nothing is counted while the picture is
+        plain; when it is back it shows the same place, or a new one (T-814)."""
         was, self._was = self._was, screen
         if self._path is not None and self._watching():
             same = was is not None and (was.width, was.height) == (screen.width, screen.height)
@@ -488,20 +559,32 @@ class PracticeEnv:
             else:
                 self._path.watch(shift, before, self._ram)
         self._all_steps += 1
+        if self._counts == (None, None):
+            return 0.0
+        if _plain(picture):
+            if self._lit is None and was is not None:
+                self._lit = (was, self._frames[-1], before)
+            return 0.0
+        lit, self._lit = self._lit, None
+        if lit is not None:
+            if not self._same_place(screen, picture, lit):
+                self._new_place(picture)
+                return 0.0
+            before = lit[2]  # what the view moved meanwhile counts
         paid = 0.0
         for axis, count in enumerate(self._counts):
             if count is None or not self._placed[axis]:
                 continue
-            moved = (self._ram[count.address] - before[count.address] + 128) % 256 - 128
+            moved = _count_moved(count, before, self._ram)
             if abs(moved) > FURTHEST_STEP:
                 continue
-            self._place[axis] += count.sign * moved
+            self._place[axis] += moved
             gained = abs(self._place[axis]) - self._far[axis]
             if gained > 0:
                 self._far[axis] += gained
                 self._progress += gained
                 paid += gained / 8
-        return paid
+        return paid * self._share
 
     def _reward(self, before: dict[str, int], now: dict[str, int]) -> tuple[float, bool]:
         a_map = self._map

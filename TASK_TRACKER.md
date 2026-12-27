@@ -4785,3 +4785,10 @@ Second fix of the user's five hours on our side (see T-802).
 - **Test plan:** `tests/unit/test_t729_version.py` says 0.2.0rc18; the whole suite; lint, format, types; CI with the GPU build; the app's own window in EmuHawk on a copy of the user's files of this morning.
 - **On the stand (EmuHawk, the app's own window and session, a copy of the user's files of this morning, 3 copies):** opened at "Gets on average 1,172 far", best run 1,584, 39,985 s practised; Learn carried on from there at once (nothing put aside, memory 0x0012 known from the first moment); two more points of the graph in 172 s of practice; the best run played back; no errors.
 - **Completion report:** the whole suite, 6,020 passed and 5 skipped (Windows' own, or for a user without full rights) in 14 min 28 s; `ruff check`, `ruff format --check` and `mypy` (394 source files) clean.
+- **CI and hand-over:** commit 1036969: CI run 52095016067 green on all four machines, Windows build run 52095016046 green (downloads 17970742836 `AIGG-0.2.0rc18-gpu` and 17969748653 `AIGG-0.2.0rc18`). `main` moved forward. Handed over 27 December. GitHub holds three builds: rc18, rc17 (51975035242) and rc16 (51677491631).
+
+## A try-out: trouble spots from further back (27 December 2026, throwaway trial)
+
+- **Why:** on game 24a25f9d the learner reaches the end of the first floor with little health (31 of its 43 or so at 1,000 pixels, 2 to 16 at 1,300), and a trouble spot is the latest moment at least 30 moves before ground was last gained, so it begins there with little health too.
+- **What:** the user's learner of this morning carried on for 38 minutes on the test emulator in two ways with one seed: the latest such moment, as now, or any one of those kept (up to 160 moves back).
+- **Reading:** average distance of tries from the start, by 60,000 steps: as now 609, 593, 640, 636, 592; further back 578, 583, 621, 668, 654. No difference beyond the noise. Not built.

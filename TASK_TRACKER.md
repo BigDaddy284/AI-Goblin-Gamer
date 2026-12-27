@@ -4783,3 +4783,5 @@ Second fix of the user's five hours on our side (see T-802).
 - **Objective:** T-814 handed to the user as 0.2.0rc18.
 - **Acceptance criteria:** the version says so everywhere; the user's present learning carries on (nothing begins afresh); every gate passes on Windows and Linux.
 - **Test plan:** `tests/unit/test_t729_version.py` says 0.2.0rc18; the whole suite; lint, format, types; CI with the GPU build; the app's own window in EmuHawk on a copy of the user's files of this morning.
+- **On the stand (EmuHawk, the app's own window and session, a copy of the user's files of this morning, 3 copies):** opened at "Gets on average 1,172 far", best run 1,584, 39,985 s practised; Learn carried on from there at once (nothing put aside, memory 0x0012 known from the first moment); two more points of the graph in 172 s of practice; the best run played back; no errors.
+- **Completion report:** the whole suite, 6,020 passed and 5 skipped (Windows' own, or for a user without full rights) in 14 min 28 s; `ruff check`, `ruff format --check` and `mypy` (394 source files) clean.

@@ -18,7 +18,8 @@ import numpy as np
 import pytest
 from made_engine import AT, CLOCK, COMMAND, GAME, LIVES, START, WALL, MadeEngine, start_file
 
-from ai_goblin_gamer.adapters.engine import FLAG, EngineAdapter, program
+from ai_goblin_gamer.adapters import ScreenImage
+from ai_goblin_gamer.adapters.engine import FLAG, EngineAdapter, program, try_program
 from ai_goblin_gamer.adapters.nes_engine import (
     HEIGHT,
     RAM_SIZE,
@@ -58,6 +59,19 @@ def copy(game: Path) -> Iterator[EngineAdapter]:
     adapter.close()
 
 
+def spy(adapter: EngineAdapter) -> list[bytes]:
+    """Every request the copy's program is sent from now on, by its letter."""
+    asked: list[bytes] = []
+    ask = adapter._ask
+
+    def noted(what: bytes, more: bytes = b"") -> bytes:
+        asked.append(what)
+        return ask(what, more)
+
+    adapter._ask = noted  # type: ignore[method-assign]
+    return asked
+
+
 def ram(adapter: EngineAdapter) -> bytes:
     return adapter.read_memory("RAM", 0, RAM_SIZE)
 
@@ -74,6 +88,80 @@ def test_a_step_gives_the_picture_the_memory_and_the_small_picture(copy: EngineA
     assert shown.small is not None
     assert np.array_equal(shown.small, make_small(shown.width, shown.height, shown.pixels))
     assert shrink(shown) is shown.small
+
+
+def test_the_big_picture_is_sent_only_when_somebody_looks(copy: EngineAdapter) -> None:
+    """Twelve copies' big pictures would keep the app busy with nothing else (T-816)."""
+    asked = spy(copy)
+    first = copy.play_step({RIGHT}, 4)
+    assert first.small is not None
+    second = copy.play_step({RIGHT}, 4)
+    assert asked == [b"P", b"P"]
+    assert first.pixels == WALL[:, START + 8 : START + 8 + WIDTH].tobytes()  # not the latest
+    assert first.pixels == WALL[:, START + 8 : START + 8 + WIDTH].tobytes()
+    assert asked == [b"P", b"P", b"G"]  # fetched once
+    assert second == ScreenImage(WIDTH, HEIGHT, second.pixels)
+    assert ScreenImage(WIDTH, HEIGHT, second.pixels) == second
+    assert first != second
+    assert len({first, second, second}) == 2
+
+
+def test_a_picture_long_gone_is_an_error_and_the_copy_lives_on(copy: EngineAdapter) -> None:
+    old, looked_at = copy.play_step({RIGHT}, 4), copy.play_step({RIGHT}, 4)
+    assert looked_at.pixels
+    for _ in range(20):
+        last = copy.play_step({RIGHT}, 4)
+    with pytest.raises(AdapterError, match="picture"):
+        _ = old.pixels
+    assert len(looked_at.pixels) == WIDTH * HEIGHT * 3  # looked at in time: kept
+    assert len(last.pixels) == WIDTH * HEIGHT * 3
+
+
+def test_a_picture_of_a_copy_started_again_is_gone(copy: EngineAdapter) -> None:
+    """Its number means another picture to the new program."""
+    old = copy.play_step({RIGHT}, 4)
+    copy.disconnect()
+    copy.connect()
+    now = copy.play_step({RIGHT}, 4)
+    with pytest.raises(AdapterError, match="gone"):
+        _ = old.pixels
+    with pytest.raises(AdapterError, match="gone"):
+        now.moved_since(old)
+
+
+def test_the_copy_says_how_far_the_view_moved(copy: EngineAdapter) -> None:
+    before = copy.play_step({RIGHT}, 4)
+    asked = spy(copy)
+    after = copy.play_step({RIGHT}, 4)
+    assert after.moved_since(before) == (8, 0)
+    assert before.moved_since(after) == (-8, 0)
+    assert asked == [b"P", b"V", b"V"]  # no big picture came over for it
+    plain = [ScreenImage(s.width, s.height, s.pixels) for s in (before, after)]
+    assert plain[1].moved_since(plain[0]) == (8, 0)  # the same answer as worked out here
+
+
+def test_a_view_is_compared_with_a_picture_from_elsewhere_or_long_ago(
+    copy: EngineAdapter, game: Path
+) -> None:
+    old = copy.play_step({RIGHT}, 4)
+    assert old.pixels
+    for _ in range(20):
+        copy.play_step(set(), 4)
+    now = copy.play_step({RIGHT}, 4)
+    assert now.moved_since(old) == (8, 0)
+    assert now.moved_since(ScreenImage(WIDTH, HEIGHT, old.pixels)) == (8, 0)
+    other = EngineAdapter(Path("good"), game, command=COMMAND)
+    other.connect()
+    try:
+        assert now.moved_since(other.screen()) == (16, 0)
+    finally:
+        other.close()
+
+
+def test_a_view_that_cannot_be_told_is_none(copy: EngineAdapter, tmp_path: Path) -> None:
+    before = copy.play_step({RIGHT}, 4)
+    copy.load_state_file(start_file(tmp_path / "far", at=2500))
+    assert copy.screen().moved_since(before) is None
 
 
 def test_buttons_held_frames_and_the_screen_one_by_one(copy: EngineAdapter) -> None:
@@ -118,7 +206,9 @@ def test_the_starting_point_emuhawk_kept_is_where_it_begins(
     assert copy.history.clean_start
 
 
-@pytest.mark.parametrize("wrong", ["missing", "no zip", "no core", "empty core", "too long"])
+@pytest.mark.parametrize(
+    "wrong", ["missing", "no zip", "no core", "empty core", "too long", "broken"]
+)
 def test_a_starting_point_of_another_kind_is_refused_and_the_copy_lives_on(
     copy: EngineAdapter, tmp_path: Path, wrong: str
 ) -> None:
@@ -128,14 +218,18 @@ def test_a_starting_point_of_another_kind_is_refused_and_the_copy_lives_on(
     elif wrong != "missing":
         with zipfile.ZipFile(path, "w") as kept:
             name = "Other.bin" if wrong == "no core" else "Core.bin"
-            kept.writestr(name, b"" if wrong == "empty core" else struct.pack("<I", 99) + b"abc")
+            inside = {"empty core": b"", "broken": b"\x28\xb5\x2f\xfdnot packed at all"}
+            kept.writestr(name, inside.get(wrong, struct.pack("<I", 99) + b"abc"))
     with pytest.raises(AdapterError, match="starting point"):
         copy.load_state_file(path)
     assert copy.play_step({RIGHT}, 1).width == WIDTH
 
 
-def test_the_state_is_taken_out_whole(tmp_path: Path) -> None:
-    assert start_point(start_file(tmp_path / "s", 1, 2, 3)) == struct.pack("<III", 1, 2, 3)
+@pytest.mark.parametrize("packed", [True, False])  # by EmuHawk 2.9 and later, and before
+def test_the_state_is_taken_out_whole(tmp_path: Path, packed: bool) -> None:
+    assert start_point(start_file(tmp_path / "s", 1, 2, 3, packed=packed)) == struct.pack(
+        "<III", 1, 2, 3
+    )
 
 
 def test_a_game_in_a_zip_is_opened(tmp_path: Path) -> None:
@@ -229,6 +323,15 @@ def test_the_app_is_its_own_practice_program(game: Path, tmp_path: Path) -> None
         adapter.connect()
 
 
+def test_the_practice_program_is_tried_without_a_game(tmp_path: Path) -> None:
+    try_program()
+    try_program(COMMAND)
+    with pytest.raises(AdapterError, match="stopped"):
+        try_program([sys.executable, "-c", "print('something else')"])
+    with pytest.raises(AdapterError, match="could not be started"):
+        try_program([str(tmp_path / "nothing here")])
+
+
 def test_the_windows_build_starts_itself(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert program() == [sys.executable, FLAG]
@@ -249,8 +352,9 @@ def test_requests_it_does_not_know_and_requests_cut_short() -> None:
     answers = io.BytesIO()
     serve(io.BytesIO(asks), answers, MadeEngine)
     said = answers.getvalue()
-    assert said.count(b"no game is open") == 2
-    assert said[:1] == b"-"
+    first = b"no game is open"
+    second = b"unknown request b'?'"
+    assert said == b"".join(struct.pack("<cI", b"-", len(why)) + why for why in (first, second))
 
 
 def test_the_library_is_looked_for_beside_emuhawk(tmp_path: Path) -> None:

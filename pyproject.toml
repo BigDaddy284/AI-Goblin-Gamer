@@ -17,6 +17,7 @@ classifiers = [
 dependencies = [
     "PySide6-Essentials>=6.7",
     "numpy>=1.26",
+    "zstandard>=0.22",  # EmuHawk packs its starting points with it (T-816)
 ]
 
 [project.optional-dependencies]

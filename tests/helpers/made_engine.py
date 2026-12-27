@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+import zstandard
 
 from ai_goblin_gamer.adapters.nes_engine import (
     BUTTONS,
@@ -70,13 +71,19 @@ class MadeEngine:
         self.at, self.clock, self.lives = struct.unpack("<III", state)
 
 
-def start_file(path: Path, at: int = START, clock: int = 50, lives: int = 3) -> Path:
+def start_file(
+    path: Path, at: int = START, clock: int = 50, lives: int = 3, *, packed: bool = True
+) -> Path:
     """A moment kept the way EmuHawk keeps one: a zip whose Core part is a length and the
-    engine's state, with more behind it."""
+    engine's state, with more behind it, packed once more (``packed``) by the later ones."""
     state = struct.pack("<III", at, clock, lives)
     with zipfile.ZipFile(path, "w") as kept:
         kept.writestr("BizState 1.0", "2")
-        kept.writestr("Core.bin", struct.pack("<I", len(state)) + state + b"\0" * 9)
+        core = struct.pack("<I", len(state)) + state + b"\0" * 9
+        if packed:
+            kept.writestr("Core.bin.zst", zstandard.ZstdCompressor().compress(core))
+        else:
+            kept.writestr("Core.bin", core)
         kept.writestr("Input Log.txt", "nothing")
     return path
 

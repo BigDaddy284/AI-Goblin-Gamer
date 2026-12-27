@@ -12,12 +12,19 @@ is ``+`` or ``-`` (what follows says what went wrong), its length and its conten
 ====  ===============================  ==========================================
 ``O``  the library's and the game's     the game file's hash and the picture's size
        path, a zero byte between them
-``P``  the buttons held, the frames     the memory, the small picture, the picture
+``H``  nothing                          nothing: the program is there and works
+``P``  the buttons held, the frames     the picture's number, the memory, the small picture
 ``S``  nothing                          the number of the state kept
 ``L``  the number of a state            as ``P``
 ``F``  the number of a state            nothing
 ``M``  the path of a starting point     as ``P``
+``G``  a picture's number               the picture itself, packed RGB
+``V``  two pictures' numbers            how far the view moved from the one to the other,
+                                        right and down; nothing if the pictures can't tell
 ====  ===============================  ==========================================
+
+The big picture is sent only when somebody looks: twelve copies' would keep the app busy with
+nothing else. The latest ``PICTURES`` are kept for that.
 """
 
 from __future__ import annotations
@@ -35,7 +42,9 @@ from pathlib import Path
 from typing import Any, BinaryIO, Protocol
 
 import numpy as np
+import zstandard
 
+from ai_goblin_gamer.adapters.shift import camera_shift, grey_of
 from ai_goblin_gamer.adapters.small import make_small
 from ai_goblin_gamer.core import AdapterError
 
@@ -71,8 +80,10 @@ BUTTONS = {
     "P1 Right": 128,
 }
 LIBRARIES = ("libquicknes.dll", "libquicknes.so")
+PICTURES = 8  # the latest pictures a copy keeps
 STATE_MOST = 1 << 24  # bytes: a state longer than this is no state
 _HEAD = struct.Struct("<cI")
+_PACKED = b"\x28\xb5\x2f\xfd"  # how anything zstandard packed begins
 
 
 def library_beside(exe: Path) -> Path | None:
@@ -84,11 +95,20 @@ def library_beside(exe: Path) -> Path | None:
 
 def start_point(path: Path) -> bytes:
     """The engine's own state from a moment EmuHawk kept as a file: a zip whose ``Core`` part
-    is a length and the state. It is handed to the engine as it is, and never looked into."""
+    is a length and the state, packed once more by EmuHawk 2.9 and later. It is handed to the
+    engine as it is, and never looked into."""
     try:
         with zipfile.ZipFile(path) as kept:
             core = kept.read(next(n for n in kept.namelist() if n.split(".")[0] == "Core"))
-    except (OSError, zipfile.BadZipFile, StopIteration, RuntimeError, NotImplementedError) as exc:
+        if core.startswith(_PACKED):
+            core = zstandard.ZstdDecompressor().decompressobj().decompress(core)
+    except (
+        OSError,
+        zipfile.BadZipFile,
+        StopIteration,
+        RuntimeError,
+        zstandard.ZstdError,
+    ) as exc:
         raise AdapterError(f"the starting point can't be used by the engine ({exc!r})") from exc
     size = struct.unpack_from("<I", core)[0] if len(core) >= 4 else 0
     if not 0 < size <= min(STATE_MOST, len(core) - 4):
@@ -228,46 +248,91 @@ class _Copy:
         self._states: dict[int, tuple[bytes, bytes]] = {}
         self._numbers = itertools.count(1)
         self._shown = b""
+        self._pictures: dict[int, bytes] = {}  # the latest, by their numbers
+        self._shows = itertools.count(1)
 
     def answer(self, asked: bytes, what: bytes) -> bytes:
-        if asked == b"O":
-            library, _, game = what.partition(b"\0")
-            contents = game_file(Path(game.decode("utf-8")))
-            self._engine = self._make(Path(library.decode("utf-8")), contents)
-            digest = hashlib.sha1(contents).digest()
-            return digest + struct.pack("<HH", WIDTH, HEIGHT)
-        engine = self._engine
-        if engine is None:
+        does = {
+            b"H": self._hello,
+            b"O": self._open,
+            b"P": self._play,
+            b"S": self._save,
+            b"L": self._load,
+            b"F": self._forget,
+            b"M": self._begin,
+            b"G": self._give,
+            b"V": self._view,
+        }.get(asked)
+        if does is None:
+            raise AdapterError(f"unknown request {asked!r}")
+        return does(what)
+
+    def _hello(self, what: bytes) -> bytes:
+        return b""
+
+    def _open(self, what: bytes) -> bytes:
+        library, _, game = what.partition(b"\0")
+        contents = game_file(Path(game.decode("utf-8")))
+        self._engine = self._make(Path(library.decode("utf-8")), contents)
+        return hashlib.sha1(contents).digest() + struct.pack("<HH", WIDTH, HEIGHT)
+
+    def _opened(self) -> Engine:
+        if self._engine is None:
             raise AdapterError("no game is open")
-        if asked == b"P":
-            held, count = what
-            engine.frames(held, count)
-            self._shown = engine.picture()
-            return self._now(engine)
-        if asked == b"S":
-            number = next(self._numbers)
-            self._states[number] = (engine.save(), self._shown)
-            return struct.pack("<I", number)
-        if asked == b"L":
-            state, self._shown = self._states[struct.unpack("<I", what)[0]]
-            engine.load(state)
-            return self._now(engine)
-        if asked == b"F":
-            del self._states[struct.unpack("<I", what)[0]]
-            return b""
-        if asked == b"M":
-            state = start_point(Path(what.decode("utf-8")))
-            # The state holds no picture: the next frame's stands for it.
-            engine.load(state)
-            engine.frames(0, 1)
-            self._shown = engine.picture()
-            engine.load(state)
-            return self._now(engine)
-        raise AdapterError(f"unknown request {asked!r}")
+        return self._engine
+
+    def _play(self, what: bytes) -> bytes:
+        engine = self._opened()
+        held, count = what
+        engine.frames(held, count)
+        self._shown = engine.picture()
+        return self._now(engine)
+
+    def _save(self, what: bytes) -> bytes:
+        number, state = next(self._numbers), self._opened().save()
+        self._states[number] = (state, self._shown)
+        return struct.pack("<I", number)
+
+    def _load(self, what: bytes) -> bytes:
+        engine = self._opened()
+        state, self._shown = self._states[struct.unpack("<I", what)[0]]
+        engine.load(state)
+        return self._now(engine)
+
+    def _forget(self, what: bytes) -> bytes:
+        del self._states[struct.unpack("<I", what)[0]]
+        return b""
+
+    def _begin(self, what: bytes) -> bytes:
+        engine, state = self._opened(), start_point(Path(what.decode("utf-8")))
+        # The state holds no picture: the next frame's stands for it.
+        engine.load(state)
+        engine.frames(0, 1)
+        self._shown = engine.picture()
+        engine.load(state)
+        return self._now(engine)
+
+    def _give(self, what: bytes) -> bytes:
+        return self._picture(struct.unpack("<I", what)[0])
+
+    def _view(self, what: bytes) -> bytes:
+        before, after = (
+            grey_of(WIDTH, HEIGHT, self._picture(number)) for number in struct.unpack("<II", what)
+        )
+        shift = camera_shift(before, after)
+        return b"" if shift is None else struct.pack("<ii", *shift)
 
     def _now(self, engine: Engine) -> bytes:
         small = make_small(WIDTH, HEIGHT, self._shown)
-        return engine.ram() + small.tobytes() + self._shown
+        number = next(self._shows)
+        self._pictures[number] = self._shown
+        self._pictures.pop(number - PICTURES, None)
+        return struct.pack("<I", number) + engine.ram() + small.tobytes()
+
+    def _picture(self, number: int) -> bytes:
+        if number not in self._pictures:
+            raise AdapterError("the picture is no longer kept")
+        return self._pictures[number]
 
 
 def serve(asks: BinaryIO, answers: BinaryIO, make: Open = QuickNes) -> None:
@@ -282,8 +347,7 @@ def serve(asks: BinaryIO, answers: BinaryIO, make: Open = QuickNes) -> None:
             said, sign = copy.answer(asked, what), b"+"
         except Exception as exc:  # whatever it is, the app is told and decides
             said, sign = (str(exc) or repr(exc)).encode("utf-8"), b"-"
-        answers.write(_HEAD.pack(sign, len(said)))
-        answers.write(said)
+        answers.write(_HEAD.pack(sign, len(said)) + said)  # in one, to be read in one
         answers.flush()
 
 

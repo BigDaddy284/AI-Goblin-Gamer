@@ -34,7 +34,7 @@ from ai_goblin_gamer.core import (
     MemoryRegion,
 )
 
-__all__ = ["FLAG", "EngineAdapter", "program"]
+__all__ = ["FLAG", "EngineAdapter", "EngineScreen", "program", "try_program"]
 
 FLAG = "--practice-engine"
 RAM = "RAM"
@@ -51,8 +51,10 @@ SUPPORTED = frozenset(
 )
 _HEAD = struct.Struct("<cI")
 _SMALL = 3 * SIDE * SIDE
-_SHOWN = RAM_SIZE + _SMALL + WIDTH * HEIGHT * 3
+_SHOWN = 4 + RAM_SIZE + _SMALL
+_BIG = WIDTH * HEIGHT * 3
 _MOST = 1 << 20  # bytes of an answer: anything longer is not one
+_PIPE = 1 << 16  # bytes read at once: a whole answer to a step
 
 Starter = Callable[..., Any]
 
@@ -62,6 +64,83 @@ def program() -> list[str]:
     if getattr(sys, "frozen", False):  # the Windows build
         return [sys.executable, FLAG]
     return [sys.executable, "-m", "ai_goblin_gamer", FLAG]
+
+
+def try_program(command: Sequence[str] | None = None) -> None:
+    """Start a practice copy's program and hear from it, with no game: an ``AdapterError``
+    says why that can't be done (``--self-check``)."""
+    copy = EngineAdapter(Path(), Path(), command=command)
+    try:
+        copy._start()
+        copy._ask(b"H")
+    finally:
+        copy.close()
+
+
+class EngineScreen(ScreenImage):
+    """A copy's picture, which stays with the copy's program until somebody looks at it. The
+    program keeps its latest few; looking at one it no longer has is an ``AdapterError``. Once
+    looked at it is kept here."""
+
+    __slots__ = ("_copy", "_number", "_program", "_seen")
+    _copy: EngineAdapter
+    _program: Any  # the one that made it: a copy started again knows nothing of it
+    _number: int
+    _seen: bytes | None
+
+    def __init__(self, copy: EngineAdapter, number: int, small: Any) -> None:
+        for name, value in (
+            ("width", WIDTH),
+            ("height", HEIGHT),
+            ("small", small),
+            ("_copy", copy),
+            ("_program", copy._program),
+            ("_number", number),
+            ("_seen", None),
+        ):
+            object.__setattr__(self, name, value)
+
+    def _ask(self, what: bytes, more: bytes) -> bytes:
+        if self._copy._program is not self._program:
+            raise AdapterError("the picture is gone with the practice copy it came from")
+        return self._copy._ask(what, more)
+
+    @property
+    def pixels(self) -> bytes:
+        seen = self._seen
+        if seen is None:
+            seen = self._ask(b"G", struct.pack("<I", self._number))
+            if len(seen) != _BIG:
+                raise AdapterError("the practice engine gave a wrong answer")
+            object.__setattr__(self, "_seen", seen)
+        return seen
+
+    def moved_since(self, before: ScreenImage) -> tuple[int, int] | None:
+        """Worked out by the copy's program, on its own processor time, where it has both."""
+        if (
+            not isinstance(before, EngineScreen)
+            or before._program is not self._program
+            or before._seen is not None
+        ):
+            return super().moved_since(before)
+        said = self._ask(b"V", struct.pack("<II", before._number, self._number))
+        if len(said) not in (0, 8):
+            raise AdapterError("the practice engine gave a wrong answer")
+        if not said:
+            return None
+        right, down = struct.unpack("<ii", said)
+        return right, down
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if not isinstance(other, ScreenImage):
+            return NotImplemented
+        sizes = (self.width, self.height) == (other.width, other.height)
+        return sizes and self.pixels == other.pixels
+
+    def __hash__(self) -> int:
+        return hash((self.width, self.height, self.pixels))
 
 
 class EngineAdapter(EmulatorAdapter):
@@ -88,7 +167,7 @@ class EngineAdapter(EmulatorAdapter):
         self._frame = 0
         self._held = 0
         self._ram = bytes(RAM_SIZE)
-        self._screen = ScreenImage(1, 1, bytes(3))
+        self._screen: ScreenImage = ScreenImage(1, 1, bytes(3))
         self._states: dict[str, tuple[int, int]] = {}  # a handle's number there, its frame
 
     # --- the program ----------------------------------------------------------------------
@@ -100,6 +179,7 @@ class EngineAdapter(EmulatorAdapter):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                bufsize=_PIPE,
                 **self._options,
             )
         except OSError as exc:
@@ -167,9 +247,10 @@ class EngineAdapter(EmulatorAdapter):
         if len(said) != _SHOWN:
             self.close()
             raise AdapterError("the practice engine gave a wrong answer")
-        self._ram = said[:RAM_SIZE]
-        small = np.frombuffer(said, np.uint8, _SMALL, RAM_SIZE).reshape(3, SIDE, SIDE)
-        self._screen = ScreenImage(WIDTH, HEIGHT, said[RAM_SIZE + _SMALL :], small)
+        self._ram = said[4 : 4 + RAM_SIZE]
+        small = np.frombuffer(said, np.uint8, _SMALL, 4 + RAM_SIZE).reshape(3, SIDE, SIDE)
+        number = struct.unpack_from("<I", said)[0]
+        self._screen = EngineScreen(self, number, small)
         return self._screen
 
     # --- the adapter's operations ---------------------------------------------------------

@@ -30,8 +30,6 @@ from ai_goblin_gamer.understanding.ground import (
     LAG,
     GroundCount,
     GroundFinder,
-    camera_shift,
-    grey,
 )
 from ai_goblin_gamer.understanding.value_maps import DoneRule, ValueMap
 
@@ -544,7 +542,7 @@ class PracticeEnv:
             return True
         if (was.width, was.height) != (screen.width, screen.height):
             return False
-        shift = camera_shift(grey(was), grey(screen))
+        shift = screen.moved_since(was)
         return shift is not None and all(
             count is None or abs(shift[axis] - moved[axis]) <= LAG
             for axis, count in enumerate(self._counts)
@@ -561,6 +559,8 @@ class PracticeEnv:
             if not here.between:
                 here.between = True
                 here.lit = None if was is None else (was, self._frames[-1], before)
+                if was is not None:
+                    _ = was.pixels  # needed later: a copy keeps only its latest few pictures
             here.strong = here.steady = 0
             return None
         if not here.between:
@@ -589,7 +589,7 @@ class PracticeEnv:
         was, self._was = self._was, screen
         if self._path is not None and self._watching():
             same = was is not None and (was.width, was.height) == (screen.width, screen.height)
-            shift = camera_shift(grey(was), grey(screen)) if was is not None and same else None
+            shift = screen.moved_since(was) if was is not None and same else None
             if shift is None:
                 self._path.begin()
             else:

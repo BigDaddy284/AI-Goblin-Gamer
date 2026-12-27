@@ -53,7 +53,10 @@ def test_the_farm_practises_on_engine_copies_and_leaves_none_running(tmp_path: P
         assert farm.updates >= reached
         assert farm.status().copies == 3
         assert farm.status().attempts > 0
-        assert farm.picture() is not None
+        shown = farm.picture()
+        assert shown is not None
+        time.sleep(0.3)  # long after the copy has let go of it, the window can still draw it
+        assert len(shown.pixels) == shown.width * shown.height * 3
     finally:
         farm.stop()
     assert len(programs) == 4

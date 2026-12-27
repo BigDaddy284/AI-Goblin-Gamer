@@ -3,8 +3,8 @@
 ``self_check`` tries each part the app depends on and says, in plain words, whether it works:
 the version, the offline guard, the window's toolkit, the JPEG encoder that videos use (a short
 video is written, read back and decoded), the EmuHawk script, the value maps, the learning
-engine (which says whether it learns on the graphics card or the processor, T-768), and the
-data folder. Every check
+engine (which says whether it learns on the graphics card or the processor, T-768), the
+program of its own that a practice copy runs as (T-816), and the data folder. Every check
 runs even when an earlier one fails, so one run shows everything that is missing. Nothing is
 sent anywhere, and the data folder is left exactly as it was found.
 """
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 
 from ai_goblin_gamer import __version__
 from ai_goblin_gamer.adapters.bizhawk import GREETING, PROTOCOL_VERSION, bridge_script
+from ai_goblin_gamer.adapters.engine import try_program
 from ai_goblin_gamer.core import InvalidValueError, offline
 from ai_goblin_gamer.ui.avi import AviWriter, jpeg_size, read_avi
 from ai_goblin_gamer.ui.show_recorder import jpeg_bytes
@@ -36,8 +37,9 @@ VIDEO = "Video encoder"
 SCRIPT = "EmuHawk script"
 MAPS = "Value maps"
 ENGINE = "Learning engine"
+PRACTICE = "Practice program"
 DATA = "Data folder"
-NAMES = (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, DATA)
+NAMES = (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, PRACTICE, DATA)
 MAP_SYSTEMS = ("nes",)  # the systems whose value maps come with the app
 
 TEST_SIZE = (160, 120)  # the test window and the test video's frames
@@ -187,6 +189,11 @@ def _check_engine(engine: Callable[[], str]) -> str:
         raise _CheckFailedError("the learning engine (PyTorch) is missing from this copy") from exc
 
 
+def _check_practice(practice: Callable[[], None]) -> str:
+    practice()
+    return "this copy of the app starts it and it answers"
+
+
 def _missing_folders(folder: Path) -> list[Path]:
     """``folder`` and any of its parents that aren't there yet, innermost first."""
     return [place for place in (folder, *folder.parents) if not place.exists()]
@@ -221,17 +228,18 @@ def self_check(
     script: Callable[[], str] = bridge_script,
     maps: Callable[[], int] = shipped_maps,
     engine: Callable[[], str] = engine_line,
+    practice: Callable[[], None] = try_program,
 ) -> list[Check]:
     """Run every check, in order, and return each one's answer.
 
     ``folder`` is the data folder the app keeps notebooks in. ``version``, ``encode``,
-    ``script``, ``maps`` and ``engine`` are the parts being checked; they are parameters so a
-    test can make one fail.
+    ``script``, ``maps``, ``engine`` and ``practice`` are the parts being checked; they are
+    parameters so a test can make one fail.
     """
     if not isinstance(folder, Path):
         raise InvalidValueError(f"the data folder must be a Path, got {folder!r}")
-    if not all(callable(part) for part in (encode, script, maps, engine)):
-        raise InvalidValueError("encode, script, maps and engine must be callables")
+    if not all(callable(part) for part in (encode, script, maps, engine, practice)):
+        raise InvalidValueError("encode, script, maps, engine and practice must be callables")
     return [
         _run(VERSION, lambda: _check_version(version)),
         _run(OFFLINE, _check_offline),
@@ -240,6 +248,7 @@ def self_check(
         _run(SCRIPT, lambda: _check_script(script)),
         _run(MAPS, lambda: _check_maps(maps)),
         _run(ENGINE, lambda: _check_engine(engine)),
+        _run(PRACTICE, lambda: _check_practice(practice)),
         _run(DATA, lambda: _check_data(folder)),
     ]
 

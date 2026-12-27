@@ -22,13 +22,14 @@ from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter
 from ai_goblin_gamer.adapters.engine import EngineAdapter
 from ai_goblin_gamer.adapters.nes_engine import BUTTONS, library_beside
 from ai_goblin_gamer.core import Button, Capability, GoblinError
+from ai_goblin_gamer.player.practice_env import moves_for
 from ai_goblin_gamer.ui.emuhawk_games import BELOW_NORMAL, ON_WINDOWS
 
 __all__ = ["CHECK_STEPS", "PracticeCopies", "difference", "nes_file"]
 
 _LOG = logging.getLogger(__name__)
 RAM = "RAM"
-CHECK_STEPS = 90  # of 4 frames: six seconds of the game, played with every button
+CHECK_STEPS = 150  # of 4 frames: ten seconds of the game
 CHECK_HOLD = 4
 CHECK_PLACE = 0  # the hidden EmuHawk the engine is compared with takes a copy's place
 NO_WINDOW = 0x0800_0000  # Windows' CREATE_NO_WINDOW: a copy has nothing to show
@@ -64,10 +65,12 @@ def difference(emuhawk: EmulatorAdapter, engine: EmulatorAdapter, start: Path) -
         adapter.load_state_file(start)
     if apart():
         return "the memory differs at the starting point"
-    # Any moves do, so long as both get the same: these are drawn by a fixed rule.
+    # The moves practice may make, drawn by a fixed rule (not any buttons: EmuHawk itself
+    # leaves one out when Left and Right are held together, and practice never holds both).
+    moves = moves_for(engine.capabilities.buttons)
     draw = random.Random(816)
     for step in range(1, CHECK_STEPS + 1):
-        held = frozenset(draw.sample(pad, draw.randrange(3)))
+        held = draw.choice(moves)
         shown = [adapter.play_step(held, CHECK_HOLD) for adapter in (emuhawk, engine)]
         if apart() or shown[0] != shown[1]:
             return f"the {'memory' if apart() else 'picture'} differs after {step} moves"

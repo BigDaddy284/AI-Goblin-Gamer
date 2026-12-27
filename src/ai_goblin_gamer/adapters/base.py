@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ai_goblin_gamer.adapters.shift import camera_shift, grey
 from ai_goblin_gamer.core import (
     AdapterError,
     Button,
@@ -216,6 +217,11 @@ class ScreenImage:
                 f"a {self.width}x{self.height} RGB image needs {expected} bytes, "
                 f"got {len(self.pixels)}"
             )
+
+    def moved_since(self, before: ScreenImage) -> tuple[int, int] | None:
+        """How far the view moved from an earlier screen to this one, (right, down) in pixels;
+        None where the pictures can't tell (``camera_shift``)."""
+        return camera_shift(grey(before), grey(self))
 
 
 @dataclass(frozen=True, slots=True)

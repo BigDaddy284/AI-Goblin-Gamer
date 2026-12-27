@@ -29,7 +29,13 @@ import numpy as np
 import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter, ScreenImage
-from ai_goblin_gamer.core import Capability, GoblinError, InvalidValueError, StorageError
+from ai_goblin_gamer.core import (
+    AdapterError,
+    Capability,
+    GoblinError,
+    InvalidValueError,
+    StorageError,
+)
 from ai_goblin_gamer.player.found import keep_ground, kept_ground
 from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
@@ -258,6 +264,7 @@ class Farm:
         # What the copies find of the game's ground, together (T-802): the first copy's finder
         # is every later copy's, and it is kept while practice is stopped.
         self._ground: GroundFinder | None = None
+        self._pictured: ScreenImage | None = None  # the last picture shown of a copy
         self._found: list[GroundCount | None] = [None, None]  # as written in the log
         self._copies: dict[int, _Copy] = {}
         self._tried: dict[int, float] = {}  # when a copy that would not start was last tried
@@ -350,7 +357,12 @@ class Farm:
         copies = list(self._copies.values())
         if not copies:
             return None
-        return max(copies, key=lambda copy: copy.env.progress).env.screen
+        screen = max(copies, key=lambda copy: copy.env.progress).env.screen
+        if screen is not None:
+            with contextlib.suppress(AdapterError):  # its copy has just ended or moved on
+                _ = screen.pixels  # one that is still with its copy is fetched now
+                self._pictured = screen
+        return self._pictured
 
     # --- the farm's own thread ----------------------------------------------------------------
 

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 
 from ai_goblin_gamer import __version__
 from ai_goblin_gamer.adapters.bizhawk import PROTOCOL_VERSION, bridge_script
-from ai_goblin_gamer.core import InvalidValueError, offline
+from ai_goblin_gamer.core import AdapterError, InvalidValueError, offline
 from ai_goblin_gamer.player.policy import describe_engine
 from ai_goblin_gamer.ui import self_check as module
 from ai_goblin_gamer.ui.avi import AviFile, read_avi
@@ -24,6 +24,7 @@ from ai_goblin_gamer.ui.self_check import (
     MAPS,
     NAMES,
     OFFLINE,
+    PRACTICE,
     SCRIPT,
     TEST_FRAMES,
     TEST_SIZE,
@@ -75,7 +76,7 @@ def test_every_check_passes_on_this_copy(qapp: QApplication, tmp_path: Path) -> 
     assert named[MAPS].why == "301 games' value maps are inside the app"
     assert named[ENGINE].why == describe_engine()
     # was: "All 6 checks passed." (T-621a); T-768 added the value maps and the learning engine
-    assert summary(checks) == "All 8 checks passed."
+    assert summary(checks) == "All 9 checks passed."  # was: 8 (T-816)
     assert snapshot(tmp_path) == {}
 
 
@@ -354,8 +355,10 @@ def test_every_failure_at_once_still_runs_every_check(qapp: QApplication, tmp_pa
     checks = self_check(file, version="", encode=broken, script=missing)
     assert [c.name for c in checks] == list(NAMES)
     # was: six checks, "4 of 6 checks failed." (T-621a)
-    assert [c.passed for c in checks] == [False, True, True, False, False, True, True, False]
-    assert summary(checks) == "4 of 8 checks failed."
+    # and eight until T-816
+    passed = [False, True, True, False, False, True, True, True, False]
+    assert [c.passed for c in checks] == passed
+    assert summary(checks) == "4 of 9 checks failed."  # was: 8 (T-816)
 
 
 # --- nothing is sent anywhere ---------------------------------------------------------------
@@ -461,7 +464,7 @@ def test_the_test_picture_is_not_blank(qapp: QApplication) -> None:
 
 
 def test_the_new_checks_sit_before_the_data_folder() -> None:
-    assert NAMES == (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, DATA)
+    assert NAMES == (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, PRACTICE, DATA)
     assert MAPS == "Value maps"
     assert ENGINE == "Learning engine"
 
@@ -484,6 +487,20 @@ def test_a_copy_without_the_engine_says_so(qapp: QApplication, tmp_path: Path) -
 
     failed = only_failure(self_check(tmp_path, engine=missing), ENGINE)
     assert failed.why == "the learning engine (PyTorch) is missing from this copy"
+
+
+def test_the_practice_program_is_checked(qapp: QApplication, tmp_path: Path) -> None:
+    """T-816: this copy of the app must be able to start itself as a practice copy."""
+    line = by_name(self_check(tmp_path))[PRACTICE].line()
+    assert line == "PASS  Practice program: this copy of the app starts it and it answers"
+
+    def broken() -> None:
+        raise AdapterError("the practice engine stopped answering")
+
+    failed = only_failure(self_check(tmp_path, practice=broken), PRACTICE)
+    assert "the practice engine stopped answering" in failed.why
+    with pytest.raises(InvalidValueError):
+        self_check(tmp_path, practice=1)  # type: ignore[arg-type]
 
 
 def test_maps_and_engine_must_be_callables(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ from room_game import PAD, Rooms
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.adapters.nes_engine import BUTTONS
-from ai_goblin_gamer.core import AdapterError
+from ai_goblin_gamer.core import AdapterError, Button
 from ai_goblin_gamer.ui.engine_copies import CHECK_STEPS, PracticeCopies
 
 GAME = Path("a game.nes")
@@ -158,6 +158,23 @@ def test_copies_are_ended_one_by_one_and_all_together(tmp_path: Path) -> None:
     assert not again.is_connected
     assert not made[2].is_connected
     assert bench.asked[-1] == "close all"
+
+
+def test_only_moves_practice_makes_are_compared(tmp_path: Path) -> None:
+    """EmuHawk leaves one of two opposite directions out; the engine does not (seen on our
+    side: a game was taken for a different one after 23 moves)."""
+    bench = Bench(tmp_path)
+    held: list[frozenset[str]] = []
+
+    class Seen(Off):
+        def _do_set_buttons(self, pressed: frozenset[Button]) -> None:
+            held.append(frozenset(button.name.split()[-1] for button in pressed))
+            super()._do_set_buttons(pressed)
+
+    bench.copies._engine_copy = lambda library, path: Seen()
+    bench.copies.make_copy(GAME, 0)
+    assert len(set(held)) > 10
+    assert not any({"Left", "Right"} <= names or {"Up", "Down"} <= names for names in held)
 
 
 def test_the_made_up_pad_is_the_consoles() -> None:

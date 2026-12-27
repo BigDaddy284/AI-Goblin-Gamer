@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from room_game import HIGH, LIVES, ROOM_MAP, SIZE, START_X, VIEW_X, VIEW_Y, WIDE, Rooms
 
-from ai_goblin_gamer.adapters import ScreenImage
+from ai_goblin_gamer.adapters import ScreenImage, StateHandle
 from ai_goblin_gamer.player.practice_env import LIFE_REWARD, SPOT_EVERY, PracticeEnv
 from ai_goblin_gamer.understanding.ground import GroundCount, GroundFinder
 
@@ -19,20 +19,26 @@ BLANK = 12  # frames without a picture: three steps
 
 class Doors(Rooms):
     """Going left past DOOR blanks the picture for BLANK frames and puts the view at the next
-    of ``behind``. ``flash`` frames of plain picture may come at any time, the game going on."""
+    of ``behind``; its picture then comes up from black over ``fade`` frames. ``flash`` frames
+    of plain picture may come at any time, the game going on."""
 
-    def __init__(self, behind: tuple[int, ...] = (1807,), door: int = DOOR) -> None:
+    def __init__(self, behind: tuple[int, ...] = (1807,), door: int = DOOR, fade: int = 0) -> None:
         super().__init__()
         self.behind = list(behind)
         self.door = door
-        self.blank = self.flash = 0
+        self.blank = self.flash = self.dim = 0
+        self.fade = fade
+        self.plain = (0, 0, 0) if fade else (90, 60, 200)
+        self.kept: dict[str, tuple[int, int, int, int, list[int]]] = {}
 
     def _do_advance_frames(self, count: int) -> None:
         for _ in range(count):
             if self.blank:
                 self.blank -= 1
                 self.frame += 1
+                self.dim = 0 if self.blank else self.fade
                 continue
+            self.dim = max(0, self.dim - 1)
             super()._do_advance_frames(1)
             self.flash = max(0, self.flash - 1)
             if self.behind and self.x <= self.door:
@@ -40,10 +46,25 @@ class Doors(Rooms):
                 self.shown = (self.x, self.y)
                 self._count()
 
+    def _do_save_state(self) -> StateHandle:
+        handle = super()._do_save_state()
+        self.kept[handle.id] = (self.blank, self.flash, self.dim, self.door, self.behind[:])
+        return handle
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        super()._do_load_state(handle)
+        self.blank, self.flash, self.dim, self.door, behind = self.kept[handle.id]
+        self.behind = behind[:]
+
     def _do_screen(self) -> ScreenImage:
         if self.blank or self.flash:
-            return ScreenImage(WIDE, HIGH, bytes([90, 60, 200]) * (WIDE * HIGH))
-        return super()._do_screen()
+            return ScreenImage(WIDE, HIGH, bytes(self.plain) * (WIDE * HIGH))
+        screen = super()._do_screen()
+        if not self.dim:
+            return screen
+        share = (self.fade + 1 - self.dim) / (self.fade + 1)
+        pixels = (np.frombuffer(screen.pixels, np.uint8) * share).astype(np.uint8)
+        return ScreenImage(WIDE, HIGH, pixels.tobytes())
 
 
 def practice(game: Doors, **settings: object) -> PracticeEnv:
@@ -74,9 +95,9 @@ def lose_a_life(env: PracticeEnv) -> float:
 
 
 def through_the_door(env: PracticeEnv) -> float:
-    """Left to the door and until the picture is back; what was paid on the way: nine steps,
-    as the tenth ends behind the door."""
-    return sum(rewards(env, 10, "Left")) + sum(rewards(env, 4))
+    """Left to the door and until the place behind it is up; what was paid on the way: nine
+    steps, as the tenth ends behind the door."""
+    return sum(rewards(env, 10, "Left")) + sum(rewards(env, 7))
 
 
 @pytest.mark.parametrize("way", ["Right", "Left"])
@@ -143,13 +164,42 @@ def test_a_second_place_that_looks_the_same_is_paid_half_and_a_third_a_third() -
     assert through_the_door(env) == 9 * STEP / 8  # the first place is the starting point's
     assert through_the_door(env) == pytest.approx(9 * STEP / 8 / 2)
     assert through_the_door(env) == pytest.approx(9 * STEP / 8 / 3)
-    assert env.progress == 27 * STEP  # how far it got is told whole
+    # how far it got is told as it is paid: going round and round makes no best run
+    assert env.progress == pytest.approx(9 * STEP * (1 + 1 / 2 + 1 / 3))
+
+
+@pytest.mark.parametrize("fade", [0, 8, 16, 32])
+@pytest.mark.parametrize("late", [0, 1, 2, 3])
+def test_other_places_that_fade_in_are_each_paid_in_full(fade: int, late: int) -> None:
+    # nearly black, all of them look the same
+    env = practice(Doors((1000, 1400, 1807), DOOR, fade))
+    game = env._adapter
+    assert isinstance(game, Doors)
+    if late:
+        game.advance_frames(late)
+    for _ in range(3):
+        game.door = game.x - 80
+        rewards(env, 10, "Left")
+        rewards(env, 7 + fade // 4)
+        assert rewards(env, 5, "Left") == [STEP / 8] * 5
+
+
+@pytest.mark.parametrize("fade", [8, 16])
+def test_the_same_place_faded_out_and_in_is_the_same_place(fade: int) -> None:
+    game = Doors((), 0, fade)
+    env = practice(game)
+    rewards(env, 5, "Right")
+    game.blank = BLANK
+    rewards(env, 3 + fade // 4)
+    assert rewards(env, 5, "Left") == [0.0] * 5
+    assert rewards(env, 5, "Right") == [0.0] * 5
+    assert rewards(env, 1, "Right") == [STEP / 8]
 
 
 def test_the_next_try_begins_in_the_first_place_again() -> None:
     env = practice(Doors((START_X,)), max_steps=20)
     through_the_door(env)
-    rewards(env, 6)  # the try ends
+    rewards(env, 3)  # the try ends
     assert env.progress == 0.0
     assert rewards(env, 3, "Left") == [STEP / 8] * 3
     assert rewards(env, 6, "Right") == [0.0] * 6
@@ -179,6 +229,55 @@ def test_a_try_from_a_trouble_spot_in_a_new_place_is_counted_from_that_place() -
     assert rewards(env, ahead + 1, "Left") == [0.0] * ahead + [STEP / 8]
 
 
+def test_a_try_from_a_trouble_spot_is_paid_by_the_share_its_place_had() -> None:
+    game = Doors((START_X, START_X))
+    env = practice(game, spots=True, seed=3)
+    through_the_door(env)
+    through_the_door(env)  # to the third place that looks as the first did
+    game.door = 0
+    rewards(env, 3 * SPOT_EVERY, "Right")
+    lose_a_life(env)
+    assert env.spots == 1
+    ahead = 0
+    while not (paid := rewards(env, 1, "Right")[0]):
+        ahead += 1
+    assert ahead < SPOT_EVERY
+    assert paid == pytest.approx(STEP / 8 / 3)
+
+
+def spot_while(game: Doors, env: PracticeEnv, plain: str) -> None:
+    """A trouble spot kept while the picture is plain, and the next try begun at it."""
+    rewards(env, SPOT_EVERY - 1, "Right")
+    if plain == "flash":
+        game.flash = 10
+    else:
+        game.x, game.blank = 1807, BLANK
+        game.shown = (game.x, game.y)
+        game._count()
+    rewards(env, 1, "Right")  # the moment is kept
+    rewards(env, SPOT_EVERY - 1, "Right")
+    rewards(env, 12, "Right")
+    lose_a_life(env)
+    assert env.spots == 1
+
+
+def test_a_spot_kept_in_a_flash_is_still_in_the_same_place() -> None:
+    game = Doors((), 0)
+    env = practice(game, spots=True, seed=3)
+    spot_while(game, env, "flash")
+    rewards(env, 4)
+    assert rewards(env, SPOT_EVERY - 2, "Left") == [0.0] * (SPOT_EVERY - 2)
+
+
+@pytest.mark.parametrize("fade", [0, 16])
+def test_a_spot_kept_while_a_place_is_put_up_begins_in_the_new_place(fade: int) -> None:
+    game = Doors((), 0, fade)
+    env = practice(game, spots=True, seed=3)
+    spot_while(game, env, "door")
+    rewards(env, 7 + fade // 4)
+    assert rewards(env, 5, "Left") == [STEP / 8] * 5
+
+
 def test_no_ground_is_paid_as_a_life_goes_and_nothing_is_written() -> None:
     game = Doors()
     env = practice(game)
@@ -194,7 +293,7 @@ def test_a_game_with_a_picture_that_is_plain_from_the_start_is_counted_when_it_s
     env = practice(game)
     rewards(env, 5, "Right")
     game.flash = 0
-    rewards(env, 1)
+    rewards(env, 4)
     assert rewards(env, 5, "Right") == [STEP / 8] * 5
 
 

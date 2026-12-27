@@ -59,7 +59,6 @@ __all__ = [
 Picture = npt.NDArray[np.uint8]
 _Counts = tuple[GroundCount | None, GroundCount | None]
 # where a try was, along x and along y: (its place, the furthest it had been), None if unknown
-_Places = tuple[tuple[int, int] | None, tuple[int, int] | None]
 
 # Trouble spots (T-775): every SPOT_EVERY moves the emulator keeps the moment, in memory; the
 # last SPOT_KEEP are held. When a life is lost, the latest of them that is at least SPOT_BEFORE
@@ -102,6 +101,9 @@ GROUND_SEARCH = 30_000
 PLAIN = 8  # a picture whose shades differ by no more than this shows nothing
 ALIKE_SHADE = 24  # a point of two pictures is the same if no colour of it differs by more
 ALIKE_SHARE = 0.9  # and the pictures are alike if this share of their points is
+# Many games fade a place in, from all but black. It is looked at once its picture has got no
+# brighter for this many steps: all pictures that are nearly black look the same.
+SETTLED = 3
 LEVEL_REWARD = 5.0
 LIFE_REWARD = -3.0
 MAIN_MEMORY = "RAM"
@@ -182,9 +184,10 @@ def shrink(screen: ScreenImage) -> Picture:
     return small
 
 
-def _plain(picture: Picture) -> bool:
+def _contrast(picture: Picture) -> int:
+    """How far apart the shades of a picture are, in the colour where they are furthest."""
     shades = picture.reshape(3, -1)
-    return bool((shades.max(axis=1).astype(int) - shades.min(axis=1) <= PLAIN).all())
+    return int((shades.max(axis=1).astype(int) - shades.min(axis=1)).max())
 
 
 def _alike(one: Picture, other: Picture) -> bool:
@@ -195,6 +198,40 @@ def _alike(one: Picture, other: Picture) -> bool:
 def _count_moved(count: GroundCount, before: bytes, now: bytes) -> int:
     """How far a byte's count went, the shorter way round, as the view moved."""
     return count.sign * ((now[count.address] - before[count.address] + 128) % 256 - 128)
+
+
+@dataclass(slots=True)
+class _Ground:
+    """Where a try is, by the ground the lab found. A moment kept in the emulator keeps it too,
+    for a try that begins there."""
+
+    place: list[int] = field(default_factory=lambda: [0, 0])  # from where counting began: x, y
+    far: list[int] = field(default_factory=lambda: [0, 0])  # and the furthest it has been
+    placed: list[bool] = field(default_factory=lambda: [False, False])  # is that known?
+    # the pictures the places of this try began with, and how many began with one like it
+    begun: list[tuple[Picture, int]] = field(default_factory=list)
+    share: float = 1.0  # how much this place's ground counts: less each time it comes up
+    # From when the picture goes plain until the place it comes back with is known: the last
+    # picture that showed something, big and small, and the memory with it (if there was one);
+    # how strong the new picture is, and for how many steps it has got no stronger.
+    between: bool = False
+    lit: tuple[ScreenImage, Picture, bytes] | None = None
+    strong: int = 0
+    steady: int = 0
+
+    def copy(self) -> _Ground:
+        kept = replace(self)
+        kept.place, kept.far, kept.placed = self.place[:], self.far[:], self.placed[:]
+        kept.begun = self.begun[:]
+        return kept
+
+    def settles(self, contrast: int) -> bool:
+        """Whether a place whose picture is this strong by now is fully shown."""
+        if contrast > self.strong + PLAIN:
+            self.strong, self.steady = contrast, 0
+        else:
+            self.steady += 1
+        return self.steady >= SETTLED
 
 
 def _whole(value: object, name: str, least: int, most: int | None = None) -> int:
@@ -220,7 +257,7 @@ def _true(rule: DoneRule, value: int) -> bool:
 
 
 class PracticeEnv:
-    def __init__(  # noqa: PLR0913, PLR0915
+    def __init__(  # noqa: PLR0913
         self,
         adapter: EmulatorAdapter,
         value_map: ValueMap,
@@ -280,7 +317,7 @@ class PracticeEnv:
         )
         # this try's latest moments, oldest first, each with the step it was kept at and
         # where the try then was (T-802)
-        self._moments: list[tuple[int, StateHandle, _Places]] = []
+        self._moments: list[tuple[int, StateHandle, _Ground]] = []
         self._spots: list[StateHandle] = []  # trouble spots, oldest first
         self._strikes: dict[str, int] = {}  # by a spot's id: its tries in a row that were no use
         self._spot: StateHandle | None = None  # the spot this try began at
@@ -298,16 +335,8 @@ class PracticeEnv:
             self.finder = ground if ground is not None else GroundFinder(self._region.size)
         self._path = None if self.finder is None else self.finder.path()
         self._counts: _Counts = (None, None)  # the bytes this try's ground is counted by
-        self._place = [0, 0]  # where this try is from the starting point, along x and y
-        self._far = [0, 0]  # and the furthest it has been
-        self._placed = [False, False]  # whether this try knows where it began
-        self._spot_places: dict[str, _Places] = {}  # by a spot's id: where it was kept
-        # the last picture that showed something, big and small, and the memory with it, while
-        # the picture is plain; None while it shows something (T-814)
-        self._lit: tuple[ScreenImage, Picture, bytes] | None = None
-        # the pictures this try's places began with, and how many began with one like it
-        self._places: list[tuple[Picture, int]] = []
-        self._share = 1.0  # how much this place's ground is paid: less each time it comes up
+        self._here = _Ground()
+        self._spot_ground: dict[str, _Ground] = {}  # by a spot's id: as it was kept there
         self._ram = b""  # the main memory as last read
         self._was: ScreenImage | None = None  # the screen before the latest
         self._all_steps = 0
@@ -327,7 +356,7 @@ class PracticeEnv:
         """Free every moment and spot this practice kept (not the starting point)."""
         kept = [*(handle for _, handle, _ in self._moments), *self._spots]
         self._moments, self._spots, self._strikes, self._spot = [], [], {}, None
-        self._spot_places = {}
+        self._spot_ground = {}
         for handle in kept:
             self._release(handle)
 
@@ -336,13 +365,9 @@ class PracticeEnv:
             self._adapter.release_state(handle)
 
     def _keep_moment(self) -> None:
-        where: _Places = (self._where(0), self._where(1))
-        self._moments.append((self._steps, self._adapter.save_state(), where))
+        self._moments.append((self._steps, self._adapter.save_state(), self._here.copy()))
         while len(self._moments) > SPOT_KEEP:
             self._release(self._moments.pop(0)[1])
-
-    def _where(self, axis: int) -> tuple[int, int] | None:
-        return (self._place[axis], self._far[axis]) if self._placed[axis] else None
 
     def _end_try(self, lost: bool) -> None:
         """At the end of a try: on a death, the latest kept moment that is at least
@@ -353,9 +378,9 @@ class PracticeEnv:
         latest = self._gained_at - SPOT_BEFORE
         before = [k for k, (step, _, _) in enumerate(moments) if step <= latest]
         if lost and self._gained_at and before:
-            _, spot, where = moments.pop(before[-1])
+            _, spot, ground = moments.pop(before[-1])
             self._spots.append(spot)
-            self._spot_places[spot.id] = where
+            self._spot_ground[spot.id] = ground
             while len(self._spots) > SPOTS_MOST:
                 self._drop_spot(self._spots[0])
         for _, handle, _ in moments:
@@ -378,7 +403,7 @@ class PracticeEnv:
     def _drop_spot(self, spot: StateHandle) -> None:
         self._spots.remove(spot)
         self._strikes.pop(spot.id, None)
-        self._spot_places.pop(spot.id, None)
+        self._spot_ground.pop(spot.id, None)
         self._release(spot)
 
     @property
@@ -468,7 +493,7 @@ class PracticeEnv:
                 tuple(self._made) if self._from_start else (),
                 ground=tuple(
                     count.address
-                    for count, placed in zip(self._counts, self._placed, strict=True)
+                    for count, placed in zip(self._counts, self._here.placed, strict=True)
                     if count is not None and placed
                 ),
             )
@@ -490,43 +515,45 @@ class PracticeEnv:
         if self.finder is None or self._path is None:
             return
         self._counts = self.finder.counters()
-        kept: _Places = (None, None)
-        if self._spot is not None:
-            kept = self._spot_places.get(self._spot.id, kept)
-        for axis in (0, 1):
-            where = (0, 0) if self._from_start else kept[axis]
-            self._placed[axis] = self._counts[axis] is not None and where is not None
-            self._place[axis], self._far[axis] = where if where is not None else (0, 0)
+        shows = _contrast(picture) > PLAIN
+        kept = None if self._spot is None else self._spot_ground.get(self._spot.id)
+        if self._from_start:
+            begun = [(picture, 1)] if shows else []
+            self._here = _Ground(placed=[True, True], begun=begun, between=not shows)
+        else:
+            self._here = _Ground() if kept is None else kept.copy()
+        for axis, count in enumerate(self._counts):
+            self._here.placed[axis] &= count is not None
         self._path.begin()
         self._was = screen
-        self._places, self._share = [(picture, 1)], 1.0
-        self._lit = (screen, picture, self._ram) if _plain(picture) else None
 
     def _new_place(self, picture: Picture) -> None:
         """The game has put up another place: ground is counted from here, whichever way it
         goes. The second time this try that a place begins with a picture like this its
-        ground is paid half, the third time a third: to go in and out of a door is no way
+        ground counts half, the third time a third: to go in and out of a door is no way
         to be paid for ever, and a later floor that looks like an earlier one still pays."""
-        times = 1
-        for n, (began, before) in enumerate(self._places):
-            if _alike(began, picture):
+        begun, times = self._here.begun, 1
+        for n, (like, before) in enumerate(begun):
+            if _alike(like, picture):
                 times = before + 1
-                self._places[n] = (began, times)
+                begun[n] = (like, times)
                 break
         else:
-            self._places.append((picture, 1))
-        self._share = 1 / times
-        self._place, self._far = [0, 0], [0, 0]
-        self._placed = [count is not None for count in self._counts]
+            begun.append((picture, 1))
+        placed = [count is not None for count in self._counts]
+        self._here = _Ground(placed=placed, begun=begun, share=1 / times)
 
-    def _same_place(
-        self, screen: ScreenImage, picture: Picture, lit: tuple[ScreenImage, Picture, bytes]
-    ) -> bool:
+    def _same_place(self, screen: ScreenImage, picture: Picture) -> bool:
         """Whether the picture that is back shows the place it showed before it went plain (a
         flash, a pause): the view moved between the two as the ground's count did."""
-        was, small, before = lit
+        if self._here.lit is None:
+            return False
+        was, small, before = self._here.lit
         moved = [0 if c is None else _count_moved(c, before, self._ram) for c in self._counts]
-        if all(abs(by) <= LAG for by in moved) and _alike(small, picture):
+        still = all(abs(by) <= LAG for by in moved)
+        # a place that is only fading in is dark, and may look like any other dark one
+        shown = _contrast(picture) + ALIKE_SHADE >= _contrast(small)
+        if still and shown and _alike(small, picture):
             return True
         if (was.width, was.height) != (screen.width, screen.height):
             return False
@@ -535,6 +562,29 @@ class PracticeEnv:
             count is None or abs(shift[axis] - moved[axis]) <= LAG
             for axis, count in enumerate(self._counts)
         )
+
+    def _since(
+        self, before: bytes, was: ScreenImage | None, screen: ScreenImage, picture: Picture
+    ) -> bytes | None:
+        """The memory that this step's ground is counted from: as before the step, or, when
+        the place is back after a plain picture, as before that. None while the picture is
+        plain, and until the place it comes back with is known (T-814)."""
+        here, contrast = self._here, _contrast(picture)
+        if contrast <= PLAIN:
+            if not here.between:
+                here.between = True
+                here.lit = None if was is None else (was, self._frames[-1], before)
+            here.strong = here.steady = 0
+            return None
+        if not here.between:
+            return before
+        if here.lit is not None and self._same_place(screen, picture):
+            before = here.lit[2]
+            here.between, here.lit = False, None
+            return before
+        if here.settles(contrast):
+            self._new_place(picture)
+        return None
 
     def _watching(self) -> bool:
         if self.finder is None:
@@ -548,8 +598,7 @@ class PracticeEnv:
         """Have the finder watch this step, if it is one of those watched, and pay for the
         new ground of it: an eighth a pixel further from the starting point than this try
         had been, each way apart, whatever the game's own points pay (T-809). A jump is the
-        game's doing, as with a map's own ground. Nothing is counted while the picture is
-        plain; when it is back it shows the same place, or a new one (T-814)."""
+        game's doing, as with a map's own ground."""
         was, self._was = self._was, screen
         if self._path is not None and self._watching():
             same = was is not None and (was.width, was.height) == (screen.width, screen.height)
@@ -561,30 +610,23 @@ class PracticeEnv:
         self._all_steps += 1
         if self._counts == (None, None):
             return 0.0
-        if _plain(picture):
-            if self._lit is None and was is not None:
-                self._lit = (was, self._frames[-1], before)
+        since = self._since(before, was, screen, picture)
+        if since is None:
             return 0.0
-        lit, self._lit = self._lit, None
-        if lit is not None:
-            if not self._same_place(screen, picture, lit):
-                self._new_place(picture)
-                return 0.0
-            before = lit[2]  # what the view moved meanwhile counts
-        paid = 0.0
+        here, new = self._here, 0.0
         for axis, count in enumerate(self._counts):
-            if count is None or not self._placed[axis]:
+            if count is None or not here.placed[axis]:
                 continue
-            moved = _count_moved(count, before, self._ram)
+            moved = _count_moved(count, since, self._ram)
             if abs(moved) > FURTHEST_STEP:
                 continue
-            self._place[axis] += moved
-            gained = abs(self._place[axis]) - self._far[axis]
+            here.place[axis] += moved
+            gained = abs(here.place[axis]) - here.far[axis]
             if gained > 0:
-                self._far[axis] += gained
-                self._progress += gained
-                paid += gained / 8
-        return paid * self._share
+                here.far[axis] += gained
+                new += gained * here.share
+        self._progress += new
+        return new / 8
 
     def _reward(self, before: dict[str, int], now: dict[str, int]) -> tuple[float, bool]:
         a_map = self._map

@@ -24,6 +24,7 @@ import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.base import PLAY_STEP_MOST
+from ai_goblin_gamer.adapters.small import SIDE, make_small
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
 from ai_goblin_gamer.understanding.ground import (
     LAG,
@@ -83,8 +84,7 @@ SPOTS_MOST = 24
 SPOT_HEAT = 2.0
 HOT_SHARE = 0.5
 START_SHARE = 0.5
-SIDE = 84  # the picture the learner sees is SIDE x SIDE, in colour (T-784)
-STACK = 4  # and it sees the last STACK of them, so that movement shows
+STACK = 4  # the learner sees the last STACK pictures, each SIDE x SIDE, so that movement shows
 FURTHEST_STEP = 64  # ground gained in one step beyond this is the game's doing: a new screen
 # Ground the lab finds by itself (T-802), for a game whose map has none. While it looks, a
 # copy has the finder watch GROUND_RUN steps on end out of every GROUND_WATCH; once the copies
@@ -162,26 +162,13 @@ def moves_for(buttons: tuple[Button, ...]) -> tuple[frozenset[Button], ...]:
     return tuple(moves)
 
 
-def _edges(size: int) -> npt.NDArray[np.intp]:
-    return (np.arange(SIDE + 1) * size) // SIDE
-
-
 def shrink(screen: ScreenImage) -> Picture:
-    """The screen as a SIDE x SIDE colour picture, (3, SIDE, SIDE): red, green and blue, each
-    small square the mean of the part of the screen it covers (a screen smaller than that is
-    stretched). Grey before T-784, which made some colours one shade: the user's video showed
-    the lab jumping for ground it could not see."""
-    rgb = np.frombuffer(screen.pixels, dtype=np.uint8).reshape(screen.height, screen.width, 3)
-    colour = rgb.transpose(2, 0, 1).astype(np.float64)
-    for axis, size in ((1, screen.height), (2, screen.width)):
-        edges = _edges(size)
-        if size < SIDE:
-            colour = np.take(colour, edges[:-1], axis=axis)
-            continue
-        counts = np.diff(edges).reshape((-1, 1) if axis == 1 else (1, -1))
-        colour = np.add.reduceat(colour, edges[:-1], axis=axis) / counts
-    small: Picture = np.rint(colour).astype(np.uint8)
-    return small
+    """The screen as a SIDE x SIDE colour picture (``adapters/small.py``), made here unless
+    the copy of the game has made it already."""
+    if screen.small is not None:
+        small: Picture = screen.small
+        return small
+    return make_small(screen.width, screen.height, screen.pixels)
 
 
 def _contrast(picture: Picture) -> int:

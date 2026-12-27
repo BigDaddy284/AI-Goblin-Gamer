@@ -222,6 +222,11 @@ class LearnSession:
         self._doing = ""  # what the shown game is busy with: "Playing live in EmuHawk." ...
         self._shown: ScreenImage | None = None
 
+    @property
+    def start_path(self) -> Path | None:
+        """The chosen game's starting point, a file its EmuHawk made; None with no game."""
+        return None if self._store is None else self._store.start_path
+
     # --- the buttons --------------------------------------------------------------------------
 
     def choose_game(self, path: Path) -> None:

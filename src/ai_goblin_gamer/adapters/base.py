@@ -11,9 +11,9 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from ai_goblin_gamer.core import (
     AdapterError,
@@ -201,6 +201,9 @@ class ScreenImage:
     width: int
     height: int
     pixels: bytes
+    # The small picture practice looks at (``adapters/small.py``), where the copy of the game
+    # has made it already (T-816); None: whoever needs it makes it.
+    small: Any = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _require_positive_int(self.width, "screen width")

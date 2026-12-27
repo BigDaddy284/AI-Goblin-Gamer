@@ -13,6 +13,7 @@ from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.storage import default_folder
 from ai_goblin_gamer.ui.emuhawk import EXE_NAME, Launcher, remember_game, remembered_game
 from ai_goblin_gamer.ui.emuhawk_games import EmuHawkGames
+from ai_goblin_gamer.ui.engine_copies import PracticeCopies
 from ai_goblin_gamer.ui.learn_session import LearnSession
 from ai_goblin_gamer.ui.learn_window import LAYOUT_FILE as LEARN_LAYOUT_FILE
 from ai_goblin_gamer.ui.learn_window import LearnWindow
@@ -57,12 +58,19 @@ def run_window(
     folder = default_folder().parent
     launcher = Launcher(folder, ask_for_emuhawk)
     games = EmuHawkGames(launcher)
+    copies = PracticeCopies(
+        launcher.exe,
+        games.make_copy,
+        games.close_copy,
+        games.close_copies,
+        lambda: session.start_path,
+    )
     session = LearnSession(
         folder,
         games.open_game,
-        games.make_copy,
-        close_copies=games.close_copies,
-        close_copy=games.close_copy,
+        copies.make_copy,
+        close_copies=copies.close_copies,
+        close_copy=copies.close_copy,
     )
     window = LearnWindow(
         session,
@@ -75,6 +83,7 @@ def run_window(
     if close_after_ms is not None:
         QTimer.singleShot(close_after_ms, window.close)
     code = int(app.exec())
+    copies.close_copies()
     games.close_all()
     return code
 

@@ -264,6 +264,7 @@ class Farm:
         # What the copies find of the game's ground, together (T-802): the first copy's finder
         # is every later copy's, and it is kept while practice is stopped.
         self._ground: GroundFinder | None = None
+        self._picture_wanted = threading.Event()
         self._pictured: ScreenImage | None = None  # the last picture shown of a copy
         self._found: list[GroundCount | None] = [None, None]  # as written in the log
         self._copies: dict[int, _Copy] = {}
@@ -353,16 +354,27 @@ class Farm:
         return self._ground
 
     def picture(self) -> ScreenImage | None:
-        """The latest screen of the copy that has got furthest in its attempt."""
-        copies = list(self._copies.values())
-        if not copies:
-            return None
-        screen = max(copies, key=lambda copy: copy.env.progress).env.screen
-        if screen is not None:
-            with contextlib.suppress(AdapterError):  # its copy has just ended or moved on
-                _ = screen.pixels  # one that is still with its copy is fetched now
-                self._pictured = screen
+        """The last picture of the copy that had got furthest in its attempt, and an ask for
+        the next: that copy hands it over after its next step (T-816), so whoever draws it
+        never waits for a copy. None until there is one."""
+        self._picture_wanted.set()
         return self._pictured
+
+    def _hand_picture(self, copy: _Copy) -> None:
+        """From the copy's own thread, after a step."""
+        if not self._picture_wanted.is_set():
+            return
+        screen = copy.env.screen
+        if screen is None or copy is not self._furthest():
+            return
+        with contextlib.suppress(AdapterError):  # the next step will say what is wrong
+            _ = screen.pixels  # one that is still with its copy's program comes over now
+            self._pictured = screen
+            self._picture_wanted.clear()
+
+    def _furthest(self) -> _Copy | None:
+        copies = list(self._copies.values())
+        return max(copies, key=lambda copy: copy.env.progress) if copies else None
 
     # --- the farm's own thread ----------------------------------------------------------------
 
@@ -652,6 +664,7 @@ class Farm:
                 abandon.set()
                 return None
             copy.seen, out.rewards[t, n], out.ends[t, n], attempt = result
+            self._hand_picture(copy)
             if attempt is not None:
                 self._consider(attempt)
                 self._recent.append(replace(attempt, moves=()))

@@ -3,9 +3,11 @@ made-up one (``made_engine``); the real one is checked by hand on our side, as E
 
 from __future__ import annotations
 
+import copy as copies
 import hashlib
 import io
 import os
+import pickle
 import struct
 import subprocess
 import sys
@@ -104,6 +106,42 @@ def test_the_big_picture_is_sent_only_when_somebody_looks(copy: EngineAdapter) -
     assert ScreenImage(WIDTH, HEIGHT, second.pixels) == second
     assert first != second
     assert len({first, second, second}) == 2
+
+
+def test_a_picture_can_be_copied_and_shown_as_any_other(copy: EngineAdapter) -> None:
+    shown = copy.play_step({RIGHT}, 4)
+    asked = spy(copy)
+    assert "EngineScreen" in repr(shown)
+    assert asked == []  # saying what it is fetches nothing
+    for made in (copies.copy(shown), pickle.loads(pickle.dumps(shown))):
+        assert type(made) is ScreenImage
+        assert made == shown
+
+
+def test_a_copy_says_when_anything_went_wrong(copy: EngineAdapter, tmp_path: Path) -> None:
+    copy.play_step({RIGHT}, 4)
+    assert not copy.failed
+    with pytest.raises(AdapterError):
+        copy.load_state_file(tmp_path / "not there")
+    assert copy.failed
+    copy.disconnect()
+    copy.connect()
+    assert not copy.failed
+
+
+def test_a_copys_program_keeps_to_one_thread_of_arithmetic(game: Path) -> None:
+    """Twelve copies with a thread for every processor core each would only be in the way."""
+    given: list[dict[str, str]] = []
+
+    def start(*args: object, **more: object) -> subprocess.Popen[bytes]:
+        given.append(more["env"])  # type: ignore[arg-type]
+        return subprocess.Popen(*args, **more)  # type: ignore[call-overload,no-any-return]
+
+    adapter = EngineAdapter(Path("good"), game, command=COMMAND, starter=start)
+    adapter.connect()
+    adapter.close()
+    assert given[0]["OPENBLAS_NUM_THREADS"] == "1"
+    assert given[0].keys() >= os.environ.keys()
 
 
 def test_a_picture_long_gone_is_an_error_and_the_copy_lives_on(copy: EngineAdapter) -> None:

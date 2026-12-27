@@ -4,15 +4,23 @@ as EmuHawk does; both are made up here."""
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 import pytest
 from room_game import PAD, Rooms
 
-from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.nes_engine import BUTTONS
-from ai_goblin_gamer.core import AdapterError, Button
-from ai_goblin_gamer.ui.engine_copies import CHECK_STEPS, PracticeCopies
+from ai_goblin_gamer.core import AdapterError, Button, Capabilities
+from ai_goblin_gamer.ui.engine_copies import (
+    BACK_AT,
+    CHECK_STEPS,
+    FAILS_MOST,
+    FAILS_WITHIN,
+    KEEP_AT,
+    PracticeCopies,
+)
 
 GAME = Path("a game.nes")
 
@@ -23,6 +31,7 @@ class Off(Rooms):
     def __init__(self, what: str = "", after: int = 40) -> None:
         super().__init__()
         self.what, self.after = what, after
+        self.failed = False  # as an engine copy says of itself once anything went wrong
 
     def _do_screen(self) -> ScreenImage:
         shown = super()._do_screen()
@@ -33,6 +42,13 @@ class Off(Rooms):
     def _do_advance_frames(self, count: int) -> None:
         super()._do_advance_frames(count)
         if self.what == "memory" and self.frame > self.after:
+            self.ram[5] = 1
+        if self.what == "breaks" and self.frame > self.after:
+            raise AdapterError("the practice engine stopped answering")
+
+    def _do_load_state(self, handle: StateHandle) -> None:
+        super()._do_load_state(handle)
+        if self.what == "states":
             self.ram[5] = 1
 
 
@@ -48,7 +64,9 @@ class Bench:
         self.asked: list[str] = []
         self.engine, self.library = engine, Path("dll")
         self.emuhawk_fails = 0
-        self.engines: list[Rooms] = []
+        self.emuhawk_breaks = False
+        self.now = 0.0
+        self.engines: list[Off] = []
         self.copies = PracticeCopies(
             lambda: Path("EmuHawk.exe"),
             self.emuhawk,
@@ -57,6 +75,7 @@ class Bench:
             lambda: self.start,
             engine_copy=self.make_engine,
             find_library=lambda exe: self.library,
+            clock=lambda: self.now,
         )
 
     def emuhawk(self, path: Path, index: int) -> EmulatorAdapter:
@@ -64,9 +83,15 @@ class Bench:
         if self.emuhawk_fails:
             self.emuhawk_fails -= 1
             raise AdapterError("EmuHawk did not connect")
-        made = Rooms()
+        made = Off("breaks") if self.emuhawk_breaks else Rooms()
         made.connect()
         return made
+
+    def fail(self, index: int) -> EmulatorAdapter:
+        """Copy ``index`` breaks, and the farm makes it again."""
+        self.engines[-1].failed = True
+        self.copies.close_copy(index)
+        return self.copies.make_copy(GAME, index)
 
     def make_engine(self, library: Path, path: Path) -> EmulatorAdapter:
         if self.engine == "unknown":
@@ -103,6 +128,85 @@ def test_one_difference_and_the_game_is_practised_in_emuhawk(
     assert not bench.engines[0].is_connected
 
 
+def test_an_engine_that_brings_back_a_moment_wrongly_is_not_used(tmp_path: Path) -> None:
+    """Practice from trouble spots goes by kept moments."""
+    bench = Bench(tmp_path, "states")
+    assert type(bench.copies.make_copy(GAME, 0)) is Rooms
+
+
+def test_an_engine_that_breaks_while_it_is_compared_is_not_used(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    bench = Bench(tmp_path, "breaks")
+    with caplog.at_level(logging.INFO, "ai_goblin_gamer"):
+        made = [bench.copies.make_copy(GAME, index) for index in range(3)]
+    assert [type(copy) for copy in made] == [Rooms] * 3
+    assert len(bench.engines) == 1  # tried once
+    assert "stopped answering" in caplog.text
+
+
+def test_an_emuhawk_that_breaks_while_they_are_compared_decides_nothing(tmp_path: Path) -> None:
+    bench = Bench(tmp_path)
+    bench.emuhawk_breaks = True
+    with pytest.raises(AdapterError, match="stopped answering"):
+        bench.copies.make_copy(GAME, 0)
+    bench.emuhawk_breaks = False
+    assert isinstance(bench.copies.make_copy(GAME, 0), Off)
+
+
+def test_an_engine_that_keeps_breaking_is_given_up_for_emuhawk(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    bench = Bench(tmp_path)
+    bench.copies.make_copy(GAME, 0)
+    with caplog.at_level(logging.INFO, "ai_goblin_gamer"):
+        again = [bench.fail(0) for _ in range(FAILS_MOST)]
+    assert [type(copy) for copy in again] == [Off] * (FAILS_MOST - 1) + [Rooms]
+    assert "Practice goes on in hidden EmuHawks" in caplog.text
+    assert type(bench.copies.make_copy(GAME, 1)) is Rooms
+
+
+def test_a_copy_that_breaks_now_and_then_is_just_made_again(tmp_path: Path) -> None:
+    bench = Bench(tmp_path)
+    bench.copies.make_copy(GAME, 0)
+    for _ in range(3 * FAILS_MOST):
+        assert isinstance(bench.fail(0), Off)
+        bench.now += FAILS_WITHIN / (FAILS_MOST - 1) + 1
+
+
+def test_ending_copies_that_work_counts_for_nothing(tmp_path: Path) -> None:
+    bench = Bench(tmp_path)
+    for _ in range(3 * FAILS_MOST):  # Pause and Learn, again and again
+        assert isinstance(bench.copies.make_copy(GAME, 0), Off)
+        bench.copies.close_copies()
+
+
+def test_an_engine_that_no_longer_starts_is_given_up_too(tmp_path: Path) -> None:
+    bench = Bench(tmp_path)
+    bench.copies.make_copy(GAME, 0)
+
+    class Dead(Off):
+        def _do_connect(self) -> Capabilities:
+            raise AdapterError("the practice engine could not be started")
+
+    bench.copies._engine_copy = lambda library, path: Dead()
+    for _ in range(FAILS_MOST):
+        with pytest.raises(AdapterError, match="could not be started"):
+            bench.copies.make_copy(GAME, 0)
+    assert type(bench.copies.make_copy(GAME, 0)) is Rooms
+
+
+def test_a_new_starting_point_is_looked_at_afresh(tmp_path: Path) -> None:
+    """ "Take over from here" again, perhaps with EmuHawk set to its other NES engine."""
+    bench = Bench(tmp_path, "memory")
+    assert type(bench.copies.make_copy(GAME, 0)) is Rooms
+    bench.engine = ""
+    assert type(bench.copies.make_copy(GAME, 0)) is Rooms  # the same start: not asked again
+    bench.start.write_bytes(bench.start.read_bytes())
+    os.utime(bench.start, ns=(1, 1))
+    assert isinstance(bench.copies.make_copy(GAME, 0), Off)
+
+
 def test_a_difference_at_the_last_step_is_seen(tmp_path: Path) -> None:
     bench = Bench(tmp_path, "picture")
     make = bench.make_engine
@@ -110,7 +214,7 @@ def test_a_difference_at_the_last_step_is_seen(tmp_path: Path) -> None:
     def late(library: Path, path: Path) -> EmulatorAdapter:
         made = make(library, path)
         assert isinstance(made, Off)
-        made.after = 4 * CHECK_STEPS - 1
+        made.after = 4 * (CHECK_STEPS - (BACK_AT - KEEP_AT)) - 1  # those are played twice
         return made
 
     bench.copies._engine_copy = late

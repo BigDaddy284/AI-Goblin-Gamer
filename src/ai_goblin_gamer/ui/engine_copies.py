@@ -4,8 +4,9 @@ hidden EmuHawks as before.
 An engine copy is many times faster, and plays exactly as EmuHawk does or is not used: before
 a game's first one, a hidden EmuHawk and the engine both begin at the user's starting point
 and play the same moves, and after every one the whole of the memory and of the picture must
-be the same. One difference, or anything that goes wrong, and that game is practised in
-EmuHawk, as every game of another console is. Nothing has to be set up for any game.
+be the same, as after a moment is kept and brought back. One difference, or anything that goes
+wrong, and that game is practised in EmuHawk, as every game of another console is; so it is
+if its engine copies keep breaking later. Nothing has to be set up for any game.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ import contextlib
 import logging
 import random
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -25,15 +27,27 @@ from ai_goblin_gamer.core import Button, Capability, GoblinError
 from ai_goblin_gamer.player.practice_env import moves_for
 from ai_goblin_gamer.ui.emuhawk_games import BELOW_NORMAL, ON_WINDOWS
 
-__all__ = ["CHECK_STEPS", "PracticeCopies", "difference", "nes_file"]
+__all__ = [
+    "CHECK_STEPS",
+    "FAILS_MOST",
+    "FAILS_WITHIN",
+    "PracticeCopies",
+    "difference",
+    "nes_file",
+]
 
 _LOG = logging.getLogger(__name__)
 RAM = "RAM"
 CHECK_STEPS = 150  # of 4 frames: ten seconds of the game
 CHECK_HOLD = 4
+KEEP_AT, BACK_AT = 50, 80  # a moment is kept after the one step and brought back after the other
 CHECK_PLACE = 0  # the hidden EmuHawk the engine is compared with takes a copy's place
+FAILS_MOST = 3  # so many engine copies broken within FAILS_WITHIN seconds: EmuHawk instead
+FAILS_WITHIN = 600.0
 NO_WINDOW = 0x0800_0000  # Windows' CREATE_NO_WINDOW: a copy has nothing to show
 
+# The library, the game, and the starting point as it was when looked at (its time and size).
+_Key = tuple[Path, Path, int, int]
 MakeEngine = Callable[[Path, Path], EmulatorAdapter]
 
 
@@ -48,21 +62,43 @@ def engine_copy(library: Path, game: Path) -> EmulatorAdapter:
     return EngineAdapter(library, game, options=options)
 
 
+class _EngineError(Exception):
+    """The engine broke, not EmuHawk."""
+
+
+@contextlib.contextmanager
+def _engines_own() -> Iterator[None]:
+    try:
+        yield
+    except GoblinError as exc:
+        raise _EngineError(str(exc)) from exc
+
+
 def difference(emuhawk: EmulatorAdapter, engine: EmulatorAdapter, start: Path) -> str:
-    """Play the same moves from the starting point in both; what differs, or nothing."""
-    sizes = [_ram_size(adapter) for adapter in (emuhawk, engine)]
-    if None in sizes or sizes[0] != sizes[1]:
+    """Play the same moves from the starting point in both; what differs or what the engine
+    broke on, or nothing. An EmuHawk that breaks is an error."""
+    try:
+        return _difference(emuhawk, engine, start)
+    except _EngineError as exc:
+        return str(exc)
+
+
+def _difference(emuhawk: EmulatorAdapter, engine: EmulatorAdapter, start: Path) -> str:
+    size = _ram_size(emuhawk)
+    if size is None or size != _ram_size(engine):
         return "the console's memory is not shown the same way"
     pad = [Button(name) for name in BUTTONS]
     if not set(pad) <= set(emuhawk.capabilities.buttons):
         return "EmuHawk's controller is another one"
 
     def apart() -> bool:
-        emuhawks, engines = (a.read_memory(RAM, 0, sizes[0] or 0) for a in (emuhawk, engine))
-        return emuhawks != engines
+        emuhawks = emuhawk.read_memory(RAM, 0, size)
+        with _engines_own():
+            return emuhawks != engine.read_memory(RAM, 0, size)
 
-    for adapter in (emuhawk, engine):
-        adapter.load_state_file(start)
+    emuhawk.load_state_file(start)
+    with _engines_own():
+        engine.load_state_file(start)
     if apart():
         return "the memory differs at the starting point"
     # The moves practice may make, drawn by a fixed rule (not any buttons: EmuHawk itself
@@ -71,9 +107,21 @@ def difference(emuhawk: EmulatorAdapter, engine: EmulatorAdapter, start: Path) -
     draw = random.Random(816)
     for step in range(1, CHECK_STEPS + 1):
         held = draw.choice(moves)
-        shown = [adapter.play_step(held, CHECK_HOLD) for adapter in (emuhawk, engine)]
-        if apart() or shown[0] != shown[1]:
+        shown = emuhawk.play_step(held, CHECK_HOLD)
+        with _engines_own():
+            same = engine.play_step(held, CHECK_HOLD) == shown
+        if apart() or not same:
             return f"the {'memory' if apart() else 'picture'} differs after {step} moves"
+        if step == KEEP_AT:
+            kept = emuhawk.save_state()
+            with _engines_own():
+                engines_kept = engine.save_state()
+        if step == BACK_AT:
+            emuhawk.load_state(kept)
+            with _engines_own():
+                engine.load_state(engines_kept)
+            if apart():
+                return "a moment kept and brought back is not the same"
     return ""
 
 
@@ -96,51 +144,79 @@ class PracticeCopies:
         *,
         engine_copy: MakeEngine = engine_copy,
         find_library: Callable[[Path], Path | None] = library_beside,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._exe = exe
         self._emuhawk_copy = emuhawk_copy
         self._close_emuhawk, self._close_emuhawks = close_emuhawk, close_emuhawks
         self._start = start
         self._engine_copy, self._find = engine_copy, find_library
-        self._engines: dict[int, EmulatorAdapter] = {}
+        self._clock = clock
+        self._engines: dict[int, tuple[_Key, EmulatorAdapter]] = {}
+        self._fails: list[float] = []  # when the latest engine copies broke
         self._lock = threading.Lock()
         # For each game looked at since the app was opened: the engine's library, or None
         # where EmuHawk is to be used.
-        self._chosen: dict[tuple[Path, Path], Path | None] = {}
+        self._chosen: dict[_Key, Path | None] = {}
 
     def make_copy(self, path: Path, index: int) -> EmulatorAdapter:
         """Practice copy ``index`` of the game, connected."""
         self.close_copy(index)
-        library = self._library(path)
-        if library is None:
+        key = self._engine_for(path)
+        if key is None:
             return self._emuhawk_copy(path, index)
-        adapter = self._engine_copy(library, path)
-        adapter.connect()
+        adapter = self._engine_copy(key[0], path)
+        try:
+            adapter.connect()
+        except GoblinError:
+            self._broke(key)
+            raise
         with self._lock:
-            self._engines[index] = adapter
+            self._engines[index] = (key, adapter)
         return adapter
+
+    def _broke(self, key: _Key) -> None:
+        """An engine copy of this game broke. One now and then is only made again."""
+        now = self._clock()
+        self._fails = [*(at for at in self._fails if now - at < FAILS_WITHIN), now]
+        if len(self._fails) >= FAILS_MOST and self._chosen.get(key) is not None:
+            self._chosen[key] = None
+            self._fails = []
+            _LOG.warning(
+                "The NES engine without its window broke %d times within %d minutes. "
+                "Practice goes on in hidden EmuHawks for this game.",
+                FAILS_MOST,
+                round(FAILS_WITHIN / 60),
+            )
 
     def close_copy(self, index: int) -> None:
         with self._lock:
-            engine = self._engines.pop(index, None)
-        if engine is not None:
+            key, engine = self._engines.pop(index, (None, None))
+        if key is not None and engine is not None:
+            if getattr(engine, "failed", False):
+                self._broke(key)
             _end(engine)
         self._close_emuhawk(index)
 
     def close_copies(self) -> None:
         with self._lock:
-            engines, self._engines = list(self._engines.values()), {}
+            engines, self._engines = [engine for _, engine in self._engines.values()], {}
         for engine in engines:
             _end(engine)
         self._close_emuhawks()
 
-    def _library(self, path: Path) -> Path | None:
-        """The engine to practise this game on, or None for EmuHawk."""
+    def _engine_for(self, path: Path) -> _Key | None:
+        """The engine to practise this game on, first in what it was chosen by; None for
+        EmuHawk."""
         exe, start = self._exe(), self._start()
         library = self._find(exe) if exe is not None and nes_file(path) else None
         if library is None or start is None:
             return None
-        key = (library, path)
+        try:
+            made = start.stat()
+        except OSError:
+            return None
+        key = (library, path, made.st_mtime_ns, made.st_size)
         if key not in self._chosen:
             why = self._compare(library, path, start)
             self._chosen[key] = None if why else library
@@ -152,7 +228,7 @@ class PracticeCopies:
                     "from the starting point exactly as EmuHawk does.",
                     CHECK_STEPS * CHECK_HOLD,
                 )
-        return self._chosen[key]
+        return key if self._chosen[key] is not None else None
 
     def _compare(self, library: Path, path: Path, start: Path) -> str:
         """Why the engine is not to be used for this game; nothing if it plays the same."""

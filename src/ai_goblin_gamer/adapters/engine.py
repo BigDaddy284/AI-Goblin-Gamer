@@ -9,6 +9,7 @@ not answer in time is an ``AdapterError``, and its program is ended.
 from __future__ import annotations
 
 import contextlib
+import os
 import struct
 import subprocess
 import sys
@@ -131,6 +132,12 @@ class EngineScreen(ScreenImage):
         right, down = struct.unpack("<ii", said)
         return right, down
 
+    def __repr__(self) -> str:  # fetches nothing
+        return f"EngineScreen({self.width}, {self.height}, number {self._number})"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return ScreenImage, (self.width, self.height, self.pixels, self.small)
+
     def __eq__(self, other: object) -> bool:
         if self is other:
             return True
@@ -160,6 +167,7 @@ class EngineAdapter(EmulatorAdapter):
         self._timeout = float(reply_timeout)
         self._starter, self._options = starter, dict(options or {})
         self._program: Any = None
+        self.failed = False  # whether anything went wrong since it was connected
         self._asking = threading.Lock()
         self._since: float | None = None  # when the request being answered was sent
         self._over = threading.Event()
@@ -173,6 +181,8 @@ class EngineAdapter(EmulatorAdapter):
     # --- the program ----------------------------------------------------------------------
 
     def _start(self) -> None:
+        # One thread of arithmetic each: twelve copies with one a core would be in the way.
+        given = {**os.environ, "OPENBLAS_NUM_THREADS": "1"}
         try:
             self._program = self._starter(
                 self._command,
@@ -180,6 +190,7 @@ class EngineAdapter(EmulatorAdapter):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 bufsize=_PIPE,
+                env=given,
                 **self._options,
             )
         except OSError as exc:
@@ -215,6 +226,13 @@ class EngineAdapter(EmulatorAdapter):
             program.wait(timeout=5)
 
     def _ask(self, what: bytes, more: bytes = b"") -> bytes:
+        try:
+            return self._answer(what, more)
+        except AdapterError:
+            self.failed = True
+            raise
+
+    def _answer(self, what: bytes, more: bytes) -> bytes:
         with self._asking:
             program = self._program
             if program is None:
@@ -257,6 +275,7 @@ class EngineAdapter(EmulatorAdapter):
 
     def _do_connect(self) -> Capabilities:
         self.close()
+        self.failed = False
         self._start()
         try:
             paths = f"{self._library}\0{self._path}".encode()

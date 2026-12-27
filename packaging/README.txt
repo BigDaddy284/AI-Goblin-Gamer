@@ -12,8 +12,8 @@ value map of the game (where the score, lives and progress are kept), which
 comes inside the app.
 
 It works offline. It only talks to EmuHawk on your own computer (127.0.0.1).
-It never reads or changes your game files or your save files, and no games
-come with it: use games you own.
+It never changes your game files or your save files, and no games come with
+it: use games you own.
 
 What you need
 - Windows 10 or 11.
@@ -51,9 +51,11 @@ Getting started
    press "Take over from here" and leave the game alone: from then on every
    input comes from the lab. The lab keeps that moment as the game's
    starting point, so you only do this once for each game.
-6. Press "Learn". The lab practises on its own copies of EmuHawk, which
+6. Press "Learn". The lab practises on its own copies of the game, which
    stay out of sight. The window shows how long it has practised, a chart
-   of how far it gets, and what it knows about the game.
+   of how far it gets, and what it knows about the game. Most NES games are
+   practised on EmuHawk's own NES engine without EmuHawk around it, which
+   is faster: Task Manager then shows up to 13 of AIGoblinGamer.exe.
    - "I'm at the PC" uses two copies and rests half the time, so you can
      keep using the computer.
    - "I'm away" uses most of the processor and learns much faster.

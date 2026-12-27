@@ -18,6 +18,7 @@ import zstandard
 from ai_goblin_gamer.adapters.nes_engine import (
     BUTTONS,
     HEIGHT,
+    PICTURES,
     RAM_SIZE,
     WIDTH,
     main,
@@ -27,6 +28,7 @@ from ai_goblin_gamer.core import AdapterError
 GAME = b"a made-up game"
 AT, CLOCK, LIVES = 0x10, 0x11, 0x20
 START = 100
+PLAIN = (40, 40 + 4 * (PICTURES + 4))  # frames the picture says nothing in, of "plain"
 WALL = np.random.default_rng(816).integers(0, 256, (HEIGHT // 8, 4096 // 8, 3), np.uint8)
 WALL = WALL.repeat(8, axis=0).repeat(8, axis=1)
 COMMAND = [sys.executable, str(Path(__file__).resolve())]
@@ -57,6 +59,8 @@ class MadeEngine:
             self.lives = max(0, self.lives - 1)
 
     def picture(self) -> bytes:
+        if self.kind == "plain" and PLAIN[0] <= self.clock < PLAIN[1]:
+            return b"\x40" * (WIDTH * HEIGHT * 3)
         return bytes(WALL[:, self.at : self.at + WIDTH].tobytes())
 
     def ram(self) -> bytes:

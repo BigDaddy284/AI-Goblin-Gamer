@@ -4824,3 +4824,16 @@ Second fix of the user's five hours on our side (see T-802).
 - **Objective:** hand T-816 to the user as a build: the version, the Windows builds, the checks, and GitHub tidied (rc19, rc18 and rc17 stay).
 - **Acceptance criteria:** the version is 0.2.0rc19 everywhere; whole suite, lint, format and types pass; CI green on Windows and Linux; the self-check passes on both Windows builds, its practice program line included.
 - **Completion report:** done 27 December 2026 at f60861f. Whole suite here 6,083 passed, 5 skipped; CI green on all four machines (run 52157451061); both Windows builds green with their self-checks, the practice program's line included (run 52157451057). Handed to the user as AIGG-0.2.0rc19-gpu; rc19, rc18 and rc17 stay on GitHub. Waiting on their log: whether the engine is chosen on their PC, and the pace.
+
+## Readings of 28 December 2026 (0.2.0rc19 on the user's PC, game b36ece8f)
+
+- **Pace:** the engine was chosen there too (600 frames the same as EmuHawk's), and practice runs at 2,600 to 3,360 frames a second with 12 copies (about 910 with hidden EmuHawks): choosing moves 32%, the games 48%, learning 20%. T-817's open question is answered.
+- **Learning:** after 21 h 29 min of practice, 1,445 far on average (1,172 on the morning of the 27th). The files played here on engine copies, 24 tries from the starting point each: the present brain got to a second place (floor 2) in 11, the one of the 27th's morning in none. It dies there within a few seconds of play.
+- **More copies, estimated here:** copies that only wait and a chooser that only waits: 6,065 frames a second with 12, 7,292 with 18, 8,600 with 24, with the app's own processor time near a whole core. At most 40% more in the best case, for twice the load on the user's PC: stays at 12.
+
+## T-818: a try that gets stuck leaves a trouble spot (28 December 2026, trialled, not built in)
+
+- **Why:** some tries beat the boss and then stand about until they are given up (7 of the 24 above; about 1 in 10 over some 250 more). Only a death leaves a trouble spot.
+- **Trial:** a try given up with nothing gained left the first moment kept since ground was last gained; three stuck tries in a row dropped it. The user's brain, not learning, practised 66,000 steps twice each way (same seeds). Arrivals on floor 2: 138 without it, 107 with it; steps idle for over 150: 5.5% without, 8.5% with.
+- **From such a spot** the present brain went on in 4 of 20 tries at heat 1, 6 of 20 at heat 2 and 3 of 20 at heat 4, so it already finds the way at times and the ordinary tries teach it.
+- **Verdict:** no gain shown, and more time spent standing about. Not built in. The change and its tests are kept in `/mnt/project-files/parked/t-818-stuck-spots.patch` for a game where being stuck is the main trouble.

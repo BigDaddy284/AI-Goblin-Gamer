@@ -58,8 +58,8 @@ def run_window(
     every EmuHawk itself, each on a port of its own, so ``adapter_factory`` is no longer
     used; ``close_after_ms`` is for tests."""
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    if full_speed():
-        _LOG.info("Windows will not slow the app down while its window can't be seen.")
+    if full_speed():  # a refusal is in the log too, from there
+        _LOG.info("Windows accepted the request not to slow the app down.")
     folder = default_folder().parent
     launcher = Launcher(folder, ask_for_emuhawk)
     games = EmuHawkGames(launcher)

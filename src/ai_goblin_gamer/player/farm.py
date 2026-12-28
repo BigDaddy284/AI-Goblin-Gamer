@@ -301,6 +301,7 @@ class Farm:
         self._session_frames, self._session_seconds = 0, 0.0
         self._copy_note = self._event_note = self._save_note = self._best_note = ""
         self._state = "learning"
+        self._pc_note()  # what the PC did before is not the first pace's
         self._thread = threading.Thread(target=self._run, name="practice farm", daemon=True)
         self._thread.start()
 

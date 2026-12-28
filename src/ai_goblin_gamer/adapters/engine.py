@@ -23,6 +23,7 @@ import numpy as np
 
 from ai_goblin_gamer.adapters.base import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.nes_engine import BUTTONS, HEIGHT, RAM_SIZE, WIDTH
+from ai_goblin_gamer.adapters.pc_speed import full_speed
 from ai_goblin_gamer.adapters.small import SIDE
 from ai_goblin_gamer.core import (
     AdapterError,
@@ -160,12 +161,14 @@ class EngineAdapter(EmulatorAdapter):
         reply_timeout: float = 30.0,
         starter: Starter = subprocess.Popen,
         options: dict[str, Any] | None = None,
+        quicken: Callable[[int], object] = full_speed,
     ) -> None:
         super().__init__()
         self._library, self._path = library, game
         self._command = list(command) if command is not None else program()
         self._timeout = float(reply_timeout)
         self._starter, self._options = starter, dict(options or {})
+        self._quicken = quicken
         self._program: Any = None
         self.failed = False  # whether anything went wrong since it was connected
         self._asking = threading.Lock()
@@ -195,6 +198,8 @@ class EngineAdapter(EmulatorAdapter):
             )
         except OSError as exc:
             raise AdapterError(f"the practice engine could not be started: {exc}") from exc
+        with contextlib.suppress(Exception):  # slower without it, but it practises (T-819)
+            self._quicken(self._program.pid)
         self._over = over = threading.Event()
         watch = threading.Thread(
             target=self._watch, args=(self._program, over), name="engine watch", daemon=True

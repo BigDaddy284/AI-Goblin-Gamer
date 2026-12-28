@@ -17,7 +17,7 @@ from assemble import release_name
 from ai_goblin_gamer import __version__
 
 
-def test_g1_the_version_is_0_2_0rc14() -> None:
+def test_g1_the_version() -> None:
     # was: "0.2.0rc12" (T-793); rc13 shows its best run and has a page for its runs (T-796)
     assert __version__ == "0.2.0rc20"
     # was: "AI-Goblin-Gamer-0.2.0rc2"; the user asked for the short name "AIGG" (19 December

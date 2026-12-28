@@ -412,15 +412,23 @@ def test_a_life_and_memory_are_read_after_every_step(copy: EngineAdapter) -> Non
     assert os.getpid() != copy._program.pid
 
 
-def test_the_program_asks_windows_for_full_speed_as_it_starts() -> None:
+def test_full_speed_is_asked_for_a_copys_program_as_it_starts(game: Path) -> None:
     # T-819: a program without a window, at low priority, may be slowed down otherwise.
-    code = (
-        "import sys\n"
-        "import ai_goblin_gamer.adapters.nes_engine as engine\n"
-        "engine.full_speed = lambda: print('asked', file=sys.stderr)\n"
-        "engine.main()\n"
-    )
-    said = subprocess.run(
-        [sys.executable, "-c", code], input=b"", capture_output=True, check=True, timeout=60
-    )
-    assert said.stderr.split() == [b"asked"]
+    asked: list[int] = []
+    started: list[int] = []
+
+    def start(*args: object, **more: object) -> subprocess.Popen[bytes]:
+        program = subprocess.Popen(*args, **more)  # type: ignore[call-overload]
+        started.append(program.pid)
+        return program  # type: ignore[no-any-return]
+
+    def refused(pid: int) -> bool:
+        asked.append(pid)
+        raise OSError("refused")  # never a reason to stop
+
+    adapter = EngineAdapter(Path("good"), game, command=COMMAND, starter=start, quicken=refused)
+    adapter.connect()
+    assert adapter.play_step({RIGHT}, 4)
+    adapter.close()
+    assert asked == started
+    assert len(asked) == 1

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ctypes
-import re
+import logging
 import sys
+import time
 from typing import Any
 
 import pytest
@@ -100,38 +101,52 @@ def test_off_windows_nothing_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     assert pc_note() == ""
 
 
+@pytest.mark.parametrize(("pid", "which"), [(None, "the app"), (4321, "a practice copy")])
+def test_a_refusal_is_written_in_the_log(
+    pid: int | None, which: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=pc_speed.__name__)
+    full_speed(pid, kernel=Windows())
+    assert caplog.messages == []
+    full_speed(pid, kernel=Windows(refuses=(5, 1)))
+    assert len(caplog.messages) == 1
+    assert f"did not accept the request not to slow {which}" in caplog.messages[0]
+
+
 # Q5
+RAN, USED = "The processor ran at", "the PC was last used"
+
+
 @pytest.mark.parametrize(
-    ("percent", "idle", "said"),
+    ("fast", "busy", "idle", "said"),
     [
         (
             61.6,
+            97.8,
             2580.0,
-            "This PC: the processor ran at 62% of its rated speed; last used 43 minutes ago.",
+            f"{RAN} 62% of its rated speed and was 98% busy; {USED} 43 minutes ago",
         ),
-        (
-            131.2,
-            59.0,
-            "This PC: the processor ran at 131% of its rated speed; last used just now.",
-        ),
-        (
-            100.0,
-            60.0,
-            "This PC: the processor ran at 100% of its rated speed; last used 1 minute ago.",
-        ),
-        (88.0, None, "This PC: the processor ran at 88% of its rated speed."),
-        (None, 7200.0, "This PC: last used 120 minutes ago."),
-        (None, None, ""),
-        (0.0, None, ""),  # a virtual machine that does not tell
+        (131.2, 0.0, 59.0, f"{RAN} 131% of its rated speed and was 0% busy; {USED} just now"),
+        (100.0, None, 60.0, f"{RAN} 100% of its rated speed; {USED} 1 minute ago"),
+        (88.0, 40.2, None, f"{RAN} 88% of its rated speed and was 40% busy"),
+        (None, None, 7200.0, "The PC was last used 120 minutes ago"),
     ],
 )
-def test_the_note_in_words(percent: float | None, idle: float | None, said: str) -> None:
-    assert in_words(percent, idle) == said
+def test_the_note_in_words(
+    fast: float | None, busy: float | None, idle: float | None, said: str
+) -> None:
+    assert in_words(fast, busy, idle) == f"{said}."
+
+
+def test_no_note_where_windows_tells_nothing() -> None:
+    assert in_words(None, None, None) == ""
+    assert in_words(0.0, 50.0, None) == ""  # a virtual machine that does not tell the speed
 
 
 def test_how_long_ago_survives_the_clock_that_starts_again() -> None:
     assert idle_seconds(now=90_000, last=30_000) == 60.0
     assert idle_seconds(now=4_000, last=0xFFFF_FFFF - 999) == 5.0  # Windows' clock wraps
+    assert idle_seconds(now=30_000, last=30_016) == 0.0  # Windows may be a little ahead
 
 
 def test_a_reading_that_breaks_gives_no_note(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -141,20 +156,47 @@ def test_a_reading_that_breaks_gives_no_note(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(pc_speed, "ON_WINDOWS", True)
     monkeypatch.setattr(pc_speed, "_processor", broken)
     monkeypatch.setattr(pc_speed, "_idle", lambda: 120.0)
-    assert pc_note() == "This PC: last used 2 minutes ago."
+    assert pc_note() == "The PC was last used 2 minutes ago."
     monkeypatch.setattr(pc_speed, "_idle", broken)
     assert pc_note() == ""
 
 
+def test_counters_that_cannot_be_had_are_tried_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    tried: list[int] = []
+
+    def none() -> None:
+        tried.append(1)
+        raise OSError("no such counter")
+
+    monkeypatch.setattr(pc_speed, "ON_WINDOWS", True)
+    monkeypatch.setattr(pc_speed, "_READER", None)
+    monkeypatch.setattr(pc_speed, "_BROKEN", False)
+    monkeypatch.setattr(pc_speed, "_Processor", none)
+    monkeypatch.setattr(pc_speed, "_idle", lambda: None)
+    assert [pc_note(), pc_note()] == ["", ""]
+    assert tried == [1]
+
+
 # Q6
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' own functions")
-def test_windows_itself_agrees_and_tells() -> None:
+def test_windows_itself_accepts() -> None:
     assert full_speed() is True
-    pc_note()  # the first reading only starts the measuring
-    sum(k * k for k in range(3_000_000))
-    note = pc_note()
-    assert note == "" or re.fullmatch(
-        r"This PC: (the processor ran at \d+% of its rated speed)?(; )?"
-        r"(last used (just now|\d+ minutes? ago))?\.",
-        note,
-    ), note
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own functions")
+def test_windows_itself_tells_the_processors_speed_and_the_last_use() -> None:
+    """Asked for directly: the note hides what breaks."""
+    counts = pc_speed._Processor()
+    counts.read()
+    end = time.monotonic() + 1.5
+    while time.monotonic() < end:
+        sum(k * k for k in range(10_000))
+    fast, busy = counts.read()
+    print("the processor, as Windows tells it:", fast, busy)
+    assert fast is not None
+    assert busy is not None
+    assert 5 < fast < 400
+    assert 0 < busy <= 100.5
+    idle = pc_speed._idle()
+    assert idle is not None
+    assert idle >= 0

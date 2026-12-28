@@ -1,0 +1,93 @@
+name: Trial
+# T-819's throwaway trial: what slows practice on Windows? Taken out again once it is read.
+on:
+  push:
+    branches: ["claude/project-thread-1bflzk"]
+    paths: [".github/workflows/trial.yml"]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -e .
+      - name: Measure
+        shell: bash
+        run: |
+          cat > trial.py <<'P'
+          import ctypes, sys, time, tempfile, subprocess, platform
+          from ctypes import wintypes
+          from pathlib import Path
+          sys.path[:0] = ["tests/support", "tests/helpers"]
+          from made_engine import AT, COMMAND, GAME, LIVES, start_file
+          from ai_goblin_gamer.adapters import pc_speed as ps
+          from ai_goblin_gamer.adapters.engine import EngineAdapter
+          from ai_goblin_gamer.core import GameId
+          from ai_goblin_gamer.player.farm import Farm
+          from ai_goblin_gamer.storage.learning import LearningStore
+          from ai_goblin_gamer.understanding.value_maps import ValueMap, ValueSpec
+          print(platform.platform(), platform.processor(), flush=True)
+          k = ps._kernel(); mm = ctypes.WinDLL("winmm"); nt = ctypes.WinDLL("ntdll")
+          def tell(handle, settles, slowed):
+              w = ps._Throttling(1, settles, slowed)
+              return bool(k.SetProcessInformation(handle, 4, ctypes.byref(w), 12))
+          def tick():
+              a, b, c = (ctypes.c_ulong() for _ in range(3)); nt.NtQueryTimerResolution(*map(ctypes.byref, (a, b, c)))
+              import threading; cv = threading.Condition(); t = time.perf_counter()
+              with cv:
+                  for _ in range(50): cv.wait(0.001)
+              return f"timer {c.value/1e4:.2f} ms, a 1 ms wait takes {(time.perf_counter()-t)*20:.2f} ms"
+          try: print("idle seconds", ps._idle())
+          except Exception as e: print("idle broke", e)
+          class Raw(ctypes.Structure):
+              _fields_ = [("s", ctypes.c_uint32), ("lo", ctypes.c_uint32), ("hi", ctypes.c_uint32), ("first", ctypes.c_longlong), ("second", ctypes.c_longlong), ("multi", ctypes.c_uint32)]
+          def raw(p):
+              r = Raw(); g = p._pdh.PdhGetRawCounterValue; g.argtypes = (ctypes.c_void_p,) * 3
+              return g(p._counter, None, ctypes.byref(r)), r.first, r.second
+          try: p = ps._Processor(); print("processor first", p.read(), raw(p))
+          except Exception as e: p = None; print("processor broke", e)
+          tmp = Path(tempfile.mkdtemp()); game = tmp / "game.nes"; game.write_bytes(GAME)
+          store = LearningStore(tmp, GameId("NES", "sha1", "ab" * 20)); start_file(store.start_path)
+          kids = []
+          def start(*a, **m):
+              kids.append(subprocess.Popen(*a, creationflags=0x4000 | 0x08000000, **m)); return kids[-1]
+          def make(i):
+              a = EngineAdapter(Path("good"), game, command=COMMAND, starter=start); a.connect(); return a
+          m = ValueMap(values={"view": ValueSpec(AT, "|u1"), "lives": ValueSpec(LIVES, "|u1")}, reward={}, done={})
+          n = 12
+          farm = Farm(make, n, store, m, rollout=32, checkpoint_seconds=1e9, max_steps=500, free_memory=lambda: 64 << 30)
+          farm.start()
+          while farm.updates < 2: time.sleep(0.1)
+          me = k.GetCurrentProcess()
+          def app(s, x): return tell(me, s, x)
+          def copies(s, x): return all(tell(int(c._handle), s, x) for c in kids if c.poll() is None)
+          def as_is(): return app(0, 0), copies(0, 0)
+          cases = [("as it is", as_is, 0), ("1 ms timers", as_is, 1),
+                   ("1 ms timers asked, ignored (unseen window)", lambda: (app(4, 4), copies(0, 0)), 1),
+                   ("app slowed", lambda: (app(1, 1), copies(0, 0)), 1),
+                   ("copies slowed", lambda: (app(0, 0), copies(1, 1)), 1),
+                   ("both slowed", lambda: (app(1, 1), copies(1, 1)), 1),
+                   ("full speed asked for both, 1 ms timers", lambda: (app(5, 0), copies(5, 0)), 1)]
+          for turn in range(3):
+              for name, do, fine in cases:
+                  said = do(); fine and mm.timeBeginPeriod(1)
+                  time.sleep(1); u = farm.updates
+                  while farm.updates == u: time.sleep(0.01)
+                  a, f, t = list(farm._spent), farm._frames, time.perf_counter()
+                  if p: p.read(); r0 = raw(p)
+                  time.sleep(16); u = farm.updates
+                  while farm.updates == u: time.sleep(0.01)
+                  b, g, t2 = list(farm._spent), farm._frames, time.perf_counter()
+                  proc = p.read() if p else None; r1 = raw(p) if p else None
+                  ms = [1000 * (y - x) / max(1, g - f) for x, y in zip(a[:3], b[:3])]
+                  print(f"{turn} {name:44} {said} {(g-f)/(t2-t):6.0f} frames/s; ms a frame: choosing {ms[0]:.3f} games {ms[1]:.3f} learning {ms[2]:.3f}; {tick()}; processor {proc} raw second +{(r1[2]-r0[2])/(t2-t) if p else 0:.0f}/s of {r1 and r1[2]}", flush=True)
+                  fine and mm.timeEndPeriod(1)
+          farm.stop()
+          P
+          python trial.py

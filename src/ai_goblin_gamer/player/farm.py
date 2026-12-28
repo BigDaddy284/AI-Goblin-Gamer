@@ -29,6 +29,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.adapters.pc_speed import pc_note
 from ai_goblin_gamer.core import (
     AdapterError,
     Capability,
@@ -242,10 +243,12 @@ class Farm:
         seed: int = 0,
         close_copy: Callable[[int], None] | None = None,
         free_memory: Callable[[], int | None] = free_memory,
+        pc_note: Callable[[], str] = pc_note,
     ) -> None:
         self._make = make_adapter
         self._close_copy = close_copy
         self._free_memory = free_memory
+        self._pc_note = pc_note
         self._wanted = _count(copies, "copies")
         self._store = store
         self._map = value_map
@@ -712,6 +715,9 @@ class Farm:
             round(100 * games / whole),
             round(100 * learning / whole),
         )
+        note = self._pc_note()  # why a pace is slow, if the PC is (T-819)
+        if note:
+            _LOG.info("%s", note)
         self._spent = [0.0, 0.0, 0.0, 0]
         if self._moved and self._learner is not None:
             _LOG.info(

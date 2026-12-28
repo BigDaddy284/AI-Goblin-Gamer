@@ -20,6 +20,7 @@ from typing import Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
 from ai_goblin_gamer.adapters.bizhawk import BizHawkAdapter
+from ai_goblin_gamer.adapters.pc_speed import full_speed
 from ai_goblin_gamer.core import AdapterError, GoblinError
 from ai_goblin_gamer.ui.emuhawk import Launcher, Starter, command, write_script
 
@@ -105,8 +106,9 @@ class EmuHawkGames:
         accept_timeout: float = 90.0,
         reply_timeout: float = 30.0,
         hide: Callable[[int], object] = hide_windows,
+        quicken: Callable[[int], object] = full_speed,
     ) -> None:
-        self._hide = hide
+        self._hide, self._quicken = hide, quicken
         self._launcher = launcher
         self._starter = starter
         self._accept_timeout, self._reply_timeout = accept_timeout, reply_timeout
@@ -146,6 +148,9 @@ class EmuHawkGames:
             raise AdapterError(f"EmuHawk could not be started: {exc}") from exc
         with self._lock:
             self._programs[place] = (program, adapter)
+        if hidden:
+            with contextlib.suppress(Exception):  # slower without it, but it practises
+                self._quicken(program.pid)
         try:
             adapter.connect()
         except GoblinError:

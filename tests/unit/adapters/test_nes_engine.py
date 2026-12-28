@@ -410,3 +410,17 @@ def test_a_life_and_memory_are_read_after_every_step(copy: EngineAdapter) -> Non
     copy.play_step({B}, 1)
     assert ram(copy)[LIVES] == 2
     assert os.getpid() != copy._program.pid
+
+
+def test_the_program_asks_windows_for_full_speed_as_it_starts() -> None:
+    # T-819: a program without a window, at low priority, may be slowed down otherwise.
+    code = (
+        "import sys\n"
+        "import ai_goblin_gamer.adapters.nes_engine as engine\n"
+        "engine.full_speed = lambda: print('asked', file=sys.stderr)\n"
+        "engine.main()\n"
+    )
+    said = subprocess.run(
+        [sys.executable, "-c", code], input=b"", capture_output=True, check=True, timeout=60
+    )
+    assert said.stderr.split() == [b"asked"]

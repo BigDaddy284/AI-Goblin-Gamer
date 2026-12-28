@@ -44,6 +44,7 @@ from typing import Any, BinaryIO, Protocol
 import numpy as np
 import zstandard
 
+from ai_goblin_gamer.adapters.pc_speed import full_speed
 from ai_goblin_gamer.adapters.shift import camera_shift, grey_of
 from ai_goblin_gamer.adapters.small import make_small
 from ai_goblin_gamer.core import AdapterError
@@ -354,6 +355,7 @@ def serve(asks: BinaryIO, answers: BinaryIO, make: Open = QuickNes) -> None:
 def main(make: Open = QuickNes) -> int:
     """The practice copy's program. The engine prints on the standard output as it opens a
     game, so the answers get a way out of their own first."""
+    full_speed()  # nobody sees it, so Windows might slow it down (T-819)
     sys.stdout.flush()
     with (
         os.fdopen(os.dup(1), "wb") as answers,

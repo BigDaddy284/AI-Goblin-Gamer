@@ -100,6 +100,27 @@ def test_a_practice_copy_is_started_out_of_sight(
     games.close_all()
 
 
+def test_full_speed_is_asked_for_the_copies_not_for_the_shown_game(
+    tmp_path: Path, exe: Path, starter: Starter
+) -> None:
+    # T-819: Windows may slow down a program whose window can't be seen.
+    asked: list[int] = []
+
+    def refused(pid: int) -> bool:
+        asked.append(pid)
+        raise OSError("refused")  # never a reason to stop
+
+    launcher = Launcher(tmp_path, lambda: exe, starter)
+    games = EmuHawkGames(
+        launcher, starter=starter, accept_timeout=1.0, reply_timeout=2.0, quicken=refused
+    )
+    games.open_game(tmp_path / "game.nes")
+    assert asked == []
+    assert games.make_copy(tmp_path / "game.nes", 0).is_connected
+    assert asked == [starter.started[1].pid]
+    games.close_all()
+
+
 def test_each_copy_has_a_port_of_its_own(
     games: EmuHawkGames, starter: Starter, tmp_path: Path
 ) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -10,6 +11,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.adapters.pc_speed import full_speed
 from ai_goblin_gamer.storage import default_folder
 from ai_goblin_gamer.ui.emuhawk import EXE_NAME, Launcher, remember_game, remembered_game
 from ai_goblin_gamer.ui.emuhawk_games import EmuHawkGames
@@ -20,6 +22,7 @@ from ai_goblin_gamer.ui.learn_window import LearnWindow
 from ai_goblin_gamer.ui.main_window import MainWindow
 from ai_goblin_gamer.ui.sections import LAYOUT_FILE
 
+_LOG = logging.getLogger(__name__)
 ASK_TITLE = f"Where is {EXE_NAME}?"
 
 
@@ -55,6 +58,8 @@ def run_window(
     every EmuHawk itself, each on a port of its own, so ``adapter_factory`` is no longer
     used; ``close_after_ms`` is for tests."""
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    if full_speed():
+        _LOG.info("Windows will not slow the app down while its window can't be seen.")
     folder = default_folder().parent
     launcher = Launcher(folder, ask_for_emuhawk)
     games = EmuHawkGames(launcher)

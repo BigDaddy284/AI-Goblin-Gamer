@@ -21,6 +21,7 @@ NEW_WINDOW = (
     "    print('shown', type(window).__name__, window.windowTitle())\n"
     "    show(window)\n"
     "LearnWindow.show = seen\n"
+    "app.full_speed = lambda: print('full speed asked')\n"
     "sys.exit(app.run_window(close_after_ms=300))\n"
 )
 
@@ -44,7 +45,11 @@ def test_the_app_opens_the_new_window_and_closes_cleanly(tmp_path: Path) -> None
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["shown LearnWindow AI Goblin Gamer"]
+    # was: only the window's line; full speed is asked of Windows as the app starts (T-819)
+    assert result.stdout.splitlines() == [
+        "full speed asked",
+        "shown LearnWindow AI Goblin Gamer",
+    ]
 
 
 def test_the_game_dialog_starts_where_the_last_game_was(

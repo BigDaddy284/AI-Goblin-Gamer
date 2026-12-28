@@ -457,6 +457,34 @@ def test_each_save_writes_where_the_time_went_in_the_log(
     assert 98 <= sum(int(found.group(n)) for n in (2, 3, 4)) <= 102
 
 
+def _notes(store: LearningStore, caplog: pytest.LogCaptureFixture, note: object) -> list[str]:
+    caplog.set_level(logging.INFO, logger="ai_goblin_gamer.player.farm")
+    farm = farm_of(store, Copies(), pc_note=note)
+    farm.start()
+    wait_for(lambda: farm.status().frames >= 3 * ROLLOUT * 2 * HOLD)
+    farm.stop()
+    assert "stopped" not in farm.status().message
+    return [r.getMessage() for r in caplog.records]
+
+
+def test_the_pcs_speed_is_written_beside_the_pace(
+    store: LearningStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T-819: the user's practice ran at half speed for a night, and the log couldn't say why.
+    said = _notes(store, caplog, lambda: "This PC: last used 9 minutes ago.")
+    paces = [k for k, line in enumerate(said) if line.startswith("Practice pace")]
+    assert paces
+    assert all(said[k + 1] == "This PC: last used 9 minutes ago." for k in paces)
+
+
+def test_no_line_where_the_pc_does_not_tell(
+    store: LearningStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    said = _notes(store, caplog, lambda: "")
+    assert any(line.startswith("Practice pace") for line in said)
+    assert all(line and not line.startswith("This PC") for line in said)
+
+
 def test_each_save_writes_the_size_of_the_learning_steps_in_the_log(
     store: LearningStore, caplog: pytest.LogCaptureFixture
 ) -> None:

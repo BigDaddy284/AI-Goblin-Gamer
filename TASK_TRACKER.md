@@ -4837,3 +4837,25 @@ Second fix of the user's five hours on our side (see T-802).
 - **Trial:** a try given up with nothing gained left the first moment kept since ground was last gained; three stuck tries in a row dropped it. The user's brain, not learning, practised 66,000 steps twice each way (same seeds). Arrivals on floor 2: 138 without it, 107 with it; steps idle for over 150: 5.5% without, 8.5% with.
 - **From such a spot** the present brain went on in 4 of 20 tries at heat 1, 6 of 20 at heat 2 and 3 of 20 at heat 4, so it already finds the way at times and the ordinary tries teach it.
 - **Verdict:** no gain shown, and more time spent standing about. Not built in. The change and its tests are kept in `/mnt/project-files/parked/t-818-stuck-spots.patch` for a game where being stuck is the main trouble.
+
+## Readings of 28 December 2026, morning (NES b36ece8f, 0.2.0rc19, a night of practice)
+
+- **How far:** the user's brain played 24 tries here on the engine: it reached the second floor in 18 (11 at 00:38, none the morning before), mean 1,592 far, median 1,649. All 18 passed 1,600 (none did before). They end 50 to 115 further on, out of health after some 200 to 400 moves there; five died on the first floor and one stood still.
+- **Does the second floor pay for standing and fighting?** No: about 10.5 for ground and 0.8 for points a try there, and nothing at all in the last 80 to 210 moves of most tries. The reward is not what holds it; it has had little practice there.
+- **Pace:** 2,900 to 3,360 frames a second until 00:22, then 2,630, 1,970, 2,600, 2,500, 2,620, and from 00:52 to 09:31 about 1,650, with the shares of choosing, games and learning unchanged. Everything slowed alike, the graphics card's part too, so it is not one part of the app; nothing else is in the log. Earlier nights with hidden EmuHawks do not show it.
+
+## T-819: ask Windows for full speed (28 December 2026)
+
+- **Objective:** practice should not run at half speed while nobody is at the PC. Windows' documentation (SetProcessInformation, "Quality of Service") says a program that owns no visible window, or runs at reduced priority, may be given a lower processor speed and coarser timers, unless it says itself that it wants full speed. Whether this is what happened on the user's PC is **not proven**; the app says so in its log from now on.
+- **Scope:** `adapters/pc_speed.py` (new), the app's start (`ui/app.py`), the engine copies' program (`adapters/nes_engine.py`), the hidden EmuHawks (`ui/emuhawk_games.py`), the pace line in the log (`player/farm.py`). Priorities stay as they are (copies below normal: they give way to the user). Nothing about any game.
+- **Acceptance criteria:**
+  1. `full_speed()` tells Windows that this program (or the one with a given process id) is not to be slowed down and keeps its timers; where Windows knows only the older half of the request, that half is asked for. It says whether Windows agreed, never raises, and does nothing off Windows.
+  2. The app asks for itself when its window opens, each engine copy's program for itself as it starts, and the app for each hidden EmuHawk; not for the EmuHawk the user watches.
+  3. Beside each practice pace the log says how fast the processor ran since the last one, and how long ago the PC was last used, where Windows tells; nothing is written where it doesn't, and a failure never stops practice.
+  4. Nothing leaves the PC and nothing is stored but the log lines.
+- **Test plan:** `tests/unit/adapters/test_pc_speed.py`: Q1 the request's contents against a stand-in for Windows; Q2 the older half; Q3 refused, raising, or a program that is gone: False, and the handle is closed; Q4 off Windows nothing is asked; Q5 the note's words from given readings (both, one, none; the clock that starts again after 49 days); Q6 on Windows itself: the real call agrees and the note can be made. `tests/unit/player/test_farm.py`: the line beside the pace, none when empty (a reading that breaks is Q5's). `tests/gui/test_emuhawk_games.py`: hidden copies asked for, the watched one not, a refusal harmless. `tests/unit/adapters` (engine): the program asks as it starts. `tests/gui`: the window's start asks.
+
+## T-820: version 0.2.0rc20
+
+- **Objective:** hand T-819 to the user as a build: the version, the Windows builds, the checks, and GitHub tidied (rc20, rc19 and rc18 stay).
+- **Acceptance criteria:** the version is 0.2.0rc20 everywhere; whole suite, lint, format and types pass; CI green on Windows and Linux, the test of Windows' own answer (T-819 Q6) run there; the self-check passes on both Windows builds.

@@ -69,10 +69,10 @@ _Counts = tuple[GroundCount | None, GroundCount | None]
 # a lost life long after the fatal move, 50 moves in the user's game, so a try from a spot
 # often left a new spot from after the fatal move. Every try from such a spot dies, and
 # leaves another like it.) A copy keeps its SPOTS_MOST latest spots; a new try begins at one
-# of them, picked at random, unless the tries from the start have had less than START_SHARE
-# of the moves played since there were spots. (T-788; it was a share of the tries. A try
-# from the start of a game may be twenty times as long as one from a spot, and then one move
-# in twenty was practice at the trouble.)
+# of them, picked at random, or where a place began (below), unless the tries from the start
+# have had less than START_SHARE of the moves played since there were any. (T-788; it was a
+# share of the tries. A try from the start of a game may be twenty times as long as one from a
+# spot, and then one move in twenty was practice at the trouble.)
 SPOT_EVERY = 20
 SPOT_KEEP = 8
 SPOT_BEFORE = 30
@@ -88,10 +88,14 @@ START_SHARE = 0.5
 # Where places begin (T-821): when a try comes to a new place (a floor, a room, a level), that
 # moment is kept too, the game then being as it was on the way in. A trouble spot is from
 # shortly before a death: with little health left there is not much to be learnt there about
-# how to come through whole. PLACE_SHARE of the tries that are not from the start begin at one
-# of these, each place as often as another; the BEGINS_EACH latest moments of each place are
-# kept, and of more than BEGINS_PLACES places those furthest on.
-PLACE_SHARE = 0.5
+# how to come through whole. It is kept once something is gained in the place: a screen that
+# waits for a button the lab never presses, or that shows while a go is being lost, is no
+# place to practise. Of the moves that are not from the start PLACE_SHARE begin at one of
+# these, each place as often as another. The BEGINS_EACH latest moments of each place are
+# kept, and BEGINS_PLACES places at most: those nearest to the furthest one that tries from
+# the start have come to (from place to place, tries from kept moments may run far ahead of
+# what the learner can reach).
+PLACE_SHARE = 0.75
 BEGINS_EACH = 3
 BEGINS_PLACES = 8
 STACK = 4  # the learner sees the last STACK pictures, each SIDE x SIDE, so that movement shows
@@ -131,9 +135,9 @@ class Attempt:
     steps: int
     levels: int
     lost_life: bool
-    from_start: bool = True  # False for a try begun at a trouble spot: it proves nothing
+    from_start: bool = True  # False for a try begun at a kept moment: it proves nothing
     # Every move of a try from the start, the idle ones that began it too: it can be shown
-    # again from them (T-796). None from a spot: its beginning is nowhere on disk.
+    # again from them (T-796). None from a kept moment: its beginning is nowhere on disk.
     moves: tuple[int, ...] = field(default=(), compare=False, repr=False)
     # The bytes its ground was counted by, where the lab found them (T-810); none before that,
     # nor where the map has its own ground.
@@ -320,9 +324,14 @@ class PracticeEnv:
         self._strikes: dict[str, int] = {}  # by a spot's id: its tries in a row that were no use
         self._spot: StateHandle | None = None  # the spot this try began at
         self._begins: dict[int, list[tuple[StateHandle, _Ground]]] = {}  # by places passed
-        self._arrived = False  # this step brought the try to a new place
+        self._fresh: tuple[StateHandle, _Ground] | None = None  # began; nothing gained in it yet
+        # whether this step brought the try to a new place, and the furthest place that a try
+        # from the start has gained something in
+        self._arrived, self._reached = False, 0
         self._from_start = True
-        self._played = {True: 0, False: 0}  # moves played from the start, and from spots
+        # moves played from the start and not, and of those not, from where places began and from
+        # spots
+        self._played, self._apart = {True: 0, False: 0}, {True: 0, False: 0}
         self.heat = 1.0  # how adventurously this try's moves are to be drawn (1: as they are)
         # Ground the lab finds by itself, where the map has none (T-802). ``ground`` is the
         # finder every copy of the game adds to; a copy given none looks by itself.
@@ -359,6 +368,7 @@ class PracticeEnv:
 
     def let_go(self) -> None:
         """Free every moment and spot this practice kept (not the starting point)."""
+        self._drop_fresh()
         begins = [handle for kept in self._begins.values() for handle, _ in kept]
         kept = [*(handle for _, handle, _ in self._moments), *self._spots, *begins]
         self._begins = {}
@@ -376,23 +386,35 @@ class PracticeEnv:
         while len(self._moments) > SPOT_KEEP:
             self._release(self._moments.pop(0)[1])
 
-    def _keep_begin(self) -> None:
-        """Keep this moment as one in which the place the try has just come to began."""
-        kept = self._begins.setdefault(self._here.passed, [])
-        kept.append((self._adapter.save_state(), self._here.copy()))
+    def _keep_begin(self, handle: StateHandle, here: _Ground) -> None:
+        """Keep a moment in which a place began (the try was at ``here``)."""
+        if self._from_start:
+            self._reached = max(self._reached, here.passed)
+        kept = self._begins.setdefault(here.passed, [])
+        kept.append((handle, here))
         gone = kept[:-BEGINS_EACH]
         del kept[:-BEGINS_EACH]
         while len(self._begins) > BEGINS_PLACES:
-            gone += self._begins.pop(min(self._begins))
-        for handle, _ in gone:
-            self._release(handle)
+            furthest_off = max(self._begins, key=lambda place: abs(place - self._reached))
+            gone += self._begins.pop(furthest_off)
+        for old, _ in gone:
+            self._release(old)
+
+    def _drop_fresh(self) -> None:
+        """Let go of a moment kept in a place in which nothing was gained."""
+        fresh, self._fresh = self._fresh, None
+        if fresh is not None:
+            self._release(fresh[0])
 
     def _begin_apart(self) -> StateHandle:
         """Where a try that is not from the start begins: where a place began, or at a
         trouble spot; ``_here`` is then where the game was."""
-        if self._begins and (not self._spots or self._rng.random() < PLACE_SHARE):
-            places = sorted(self._begins)
-            kept = self._begins[places[int(self._rng.integers(len(places)))]]
+        if not (self._begins and self._spots):
+            self._apart = {True: 0, False: 0}
+        places, spots = self._apart[True], self._apart[False]
+        if self._begins and (not self._spots or places * (1 - PLACE_SHARE) <= spots * PLACE_SHARE):
+            ranks = sorted(self._begins)
+            kept = self._begins[ranks[int(self._rng.integers(len(ranks)))]]
             handle, here = kept[int(self._rng.integers(len(kept)))]
             self._here = here.copy()
             return handle
@@ -408,6 +430,9 @@ class PracticeEnv:
         SPOT_BEFORE moves before ground was last gained becomes a trouble spot."""
         moments, self._moments = self._moments, []
         self._played[self._from_start] += self._steps
+        if not self._from_start:
+            self._apart[self._spot is None] += self._steps
+        self._drop_fresh()
         self._judge_spot(lost)
         latest = self._gained_at - SPOT_BEFORE
         before = [k for k, (step, _, _) in enumerate(moments) if step <= latest]
@@ -447,13 +472,13 @@ class PracticeEnv:
 
     def reset(self) -> Picture:
         """Begin an attempt, at the starting point, at a trouble spot or where a new place
-        began; its first picture,
-        (STACK * 3, SIDE, SIDE): each frame's red, green and blue in turn."""
+        began; its first picture, (STACK * 3, SIDE, SIDE): each frame's red, green and blue in
+        turn."""
         apart = bool(self._spots or self._begins)
         if not apart:
             self._played = {True: 0, False: 0}
-        from_start, from_spots = self._played[True], self._played[False]
-        self._from_start = not apart or (from_start * (1 - START_SHARE) <= from_spots * START_SHARE)
+        from_start, others = self._played[True], self._played[False]
+        self._from_start = not apart or from_start * (1 - START_SHARE) <= others * START_SHARE
         self._spot = None
         self.heat = 1.0
         if not self._from_start:
@@ -533,7 +558,11 @@ class PracticeEnv:
                 self._end_try(lost)
             return self.reset(), reward, True, attempt
         if self._spotting and self._arrived:
-            self._keep_begin()
+            self._drop_fresh()
+            self._fresh = self._adapter.save_state(), self._here.copy()
+        elif self._fresh is not None and reward > 0:
+            (handle, here), self._fresh = self._fresh, None
+            self._keep_begin(handle, here)
         if self._spotting and self._steps % SPOT_EVERY == 0:
             self._keep_moment()
         self._frames = [*self._frames[1:], picture]
@@ -685,7 +714,7 @@ class PracticeEnv:
             if 0 < now[name] - before[name] < 4:
                 reward += LEVEL_REWARD
                 self._levels += 1
-                if self.finder is None:  # else the picture tells where the level begins
+                if self._counts == (None, None):  # else the picture tells where one begins
                     self._here.passed += 1
                     self._arrived = True
         lives = a_map.lives_name

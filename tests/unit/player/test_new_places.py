@@ -16,7 +16,7 @@ from ai_goblin_gamer.player.practice_env import LIFE_REWARD, SPOT_EVERY, Practic
 def spots_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tries that are not from the start begin at a trouble spot. (was: they always did;
     since T-821 half of them begin where a place began, which test_place_begins.py is for)"""
-    monkeypatch.setattr(practice_env, "PLACE_SHARE", 0.0)
+    monkeypatch.setattr(practice_env, "BEGINS_PLACES", 0)
 
 
 @pytest.mark.parametrize("way", ["Right", "Left"])

@@ -117,7 +117,7 @@ def point_of(
     known: Collection[int],
 ) -> CurvePoint | None:
     """The curve point for these tries; only tries from the starting point count (a try from a
-    trouble spot teaches but proves nothing, T-776). None if there is none. Once any went by
+    kept moment teaches but proves nothing, T-776). None if there is none. Once any went by
     ``known`` ground that the lab found, the average is of those that did (T-810)."""
     counted = [a for a in attempts if a.from_start]
     if not counted:

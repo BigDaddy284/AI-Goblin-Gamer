@@ -224,7 +224,7 @@ def _best(
     good = (agreed >= SHARE * moving) & fit[None, :]
     if good.any():
         worth = np.where(good, agreed / moving + rested[None, :] / still, -1.0)
-        near = good & (worth >= worth.max() - NEAR_BEST)
+        near = good & (worth >= np.max(worth) - NEAR_BEST)
         reach = np.where(near, spread[None, :], -1)
         found = np.unravel_index(int(np.argmax(reach)), reach.shape)  # the first of the best
         way, address = int(found[0]), int(found[1])

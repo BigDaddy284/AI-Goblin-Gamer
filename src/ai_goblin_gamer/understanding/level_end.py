@@ -217,7 +217,7 @@ def level_rule(
             changed = [int(x) + 1 for x in np.flatnonzero(d[:, col] != 0)]  # looks it changed at
             if d[changed[0] - 1, col] <= 0:  # its first change is a fall
                 continue
-            if not all(len(bursts) and np.abs(bursts - x).min() <= LEVEL_NEAR for x in changed):
+            if not all(len(bursts) and np.min(np.abs(bursts - x)) <= LEVEL_NEAR for x in changed):
                 continue
             at = [int(x) + 1 for x in np.flatnonzero(d[:, col] > 0)]  # the looks it is higher at
             steps = tuple((int(table[x - 1, col]), int(table[x, col])) for x in at)

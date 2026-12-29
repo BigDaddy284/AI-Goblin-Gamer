@@ -3,7 +3,7 @@
 (AC 9), by T-751c (AC 8), by T-751d (AC 12), by T-751e (AC 6), by T-752b (AC 13), by
 T-753e (AC 7), by T-755b, by T-756b (AC 10), by T-756c (AC 7), by T-768, by T-770, by
 T-783, by T-784, by T-786, by T-788, by T-790, by T-791, by T-793, by T-796, by T-798, by
-T-801, by T-808, by T-817 and by T-820: the version is 0.2.0rc20, and the Windows
+T-801, by T-808, by T-817, by T-820 and by T-822: the version is 0.2.0rc21, and the Windows
 build's zip is named for it (G1)."""
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ from ai_goblin_gamer import __version__
 
 def test_g1_the_version() -> None:
     # was: "0.2.0rc12" (T-793); rc13 shows its best run and has a page for its runs (T-796)
-    assert __version__ == "0.2.0rc20"
+    assert __version__ == "0.2.0rc21"
     # was: "AI-Goblin-Gamer-0.2.0rc2"; the user asked for the short name "AIGG" (19 December
     # 2026): the long one ran into the limit on path lengths when unzipped.
-    assert release_name(__version__) == "AIGG-0.2.0rc20"
+    assert release_name(__version__) == "AIGG-0.2.0rc21"
     said = subprocess.run(
         [sys.executable, "-m", "ai_goblin_gamer", "--version"],
         capture_output=True,
@@ -30,8 +30,8 @@ def test_g1_the_version() -> None:
         check=True,
         timeout=60,
     )
-    assert said.stdout.strip() == "ai-goblin-gamer 0.2.0rc20"
+    assert said.stdout.strip() == "ai-goblin-gamer 0.2.0rc21"
 
 
 def test_g1_the_installed_metadata_says_so_too() -> None:
-    assert version("ai-goblin-gamer") == "0.2.0rc20"
+    assert version("ai-goblin-gamer") == "0.2.0rc21"

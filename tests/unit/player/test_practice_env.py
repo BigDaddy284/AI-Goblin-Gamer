@@ -142,7 +142,8 @@ def test_a_level_value_that_jumps_is_not_a_level() -> None:
 
 
 def test_a_life_lost_is_minus_three_and_ends_the_attempt_back_at_the_start() -> None:
-    env, game = env_at(40, seed=5)
+    # was: with spots; since T-821 the next try may begin where the level it came to began
+    env, game = env_at(40, seed=5, spots=False)
     env.step(move(env, "Right"))
     env.step(move(env, "Up"))
     picture, reward, done, attempt = env.step(move(env, "Down"))

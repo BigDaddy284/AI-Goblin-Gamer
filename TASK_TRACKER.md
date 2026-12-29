@@ -4876,3 +4876,28 @@ Second fix of the user's five hours on our side (see T-802).
 - **How far:** average 2,626 over the last points, 2,816 at the last (2,092 yesterday afternoon). 24 tries here: mean 2,522, median 2,865; 19 reached the second floor (14 yesterday), 7 of them its far end (2). Five died on the first floor.
 - **Best run:** 3,184.5, replayed here on the engine: it ended exactly as kept, and it got past the second floor's end and onto the third floor, where it ran out of health a little way in.
 - **Change needed:** none seen; it moves on with practice.
+
+## Readings of 29 December 2026, afternoon (NES b36ece8f, 0.2.0rc20, a day of practice)
+
+- **How far:** 73 days 14 hours of play; the average has stood at about 2,450 to 2,790 for eight hours. The user's brain played 24 tries here: 22 reached the second floor (19 this morning), 8 its far end (7), 13 ended at 2,880 to 2,936, just before it; mean 2,809, median 2,936. Best run 3,185.5.
+- **What holds it:** it comes to the second floor's end with 4 to 12 of its 48 health.
+- **Pace:** about 3,600 frames a second when the PC was free, about 2,000 from 11:15 to 15:20 and 16:52 to 17:10 with another program at work.
+- **Trial: a cost for lost health.** The user's brain practised the second floor only, begun as it is reached, with full health there. With the cost, tries got to the floor's end in 42, 66 and 67% (updates 15, 30, 45); without it in 38, 86 and 100%. No gain, so not built.
+- **What that trial showed instead:** where practice begins matters far more. Half of it begins at trouble spots, which are from shortly before a death: the player has little health left there, and there is not much to be learnt about how to come through whole.
+
+## T-821: practice also begins where a new place began (29 December 2026)
+
+- **Objective:** more practice of the later floors, rooms and levels as they are truly met: with the health the player comes in with, not only from shortly before a death.
+- **Scope:** `player/practice_env.py`, for every game alike: a new place is what T-814 calls one (the picture), or, for a map whose ground is its own, a level value going up. Nothing about any game, nothing to set, nothing stored on disk (as with trouble spots, they are gathered again after a restart).
+- **Acceptance criteria:**
+  1. When a try comes to a place unlike any before it in that try, the moment is kept, and later tries can begin there: the game as it was, its ground counted from there, no idle moves, no added heat, and not told as a try from the start.
+  2. START_SHARE of the moves stay from the real start, as before. Of the tries that are not, half begin at a trouble spot and half where a place began, whichever there are; each place as often as another.
+  3. The 3 latest moments of a place are kept, of the 8 places furthest on; all others are let go, and all of them when practice ends.
+  4. A place come to from a kept one is kept as the next place; one that looks like an earlier one of the try is not kept.
+  5. Nothing is kept where trouble spots are off or a lost go can't be seen, nor from a step that ended the try. Nothing is written to the game.
+- **Test plan:** `tests/unit/player/test_place_begins.py`, written before the code, on made-up games (doors; a line with levels): P1 a later try begins where the place began, and what such a try is; P2 the shares; P3 how many are kept, and letting go; P4 a level by the map; P5 the next place, and a place seen before; P6 where nothing is kept, a try that ends as the place comes up, nothing written. The doors game moves from `test_new_places.py` to `tests/helpers/door_game.py`; two tests there of tries from a trouble spot turn the new share off (was: every try not from the start began at a spot).
+
+## T-822: version 0.2.0rc21
+
+- **Objective:** hand T-821 to the user as a build: the version, the Windows builds, the checks, and GitHub tidied (rc21, rc20 and rc19 stay).
+- **Acceptance criteria:** the version is 0.2.0rc21 everywhere; whole suite, lint, format and types pass; CI green on Windows and Linux; the self-check passes on both Windows builds.

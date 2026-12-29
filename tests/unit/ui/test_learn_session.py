@@ -15,7 +15,7 @@ import pytest
 from line_game import LIVES, MAP, Line, X
 
 from ai_goblin_gamer.core import AdapterError, Button, StorageError
-from ai_goblin_gamer.storage.learning import CurvePoint, Run
+from ai_goblin_gamer.storage.learning import RUNS_KEPT, CurvePoint, Run
 from ai_goblin_gamer.ui.learn_session import (
     SOURCE_MAP,
     STUCK,
@@ -234,7 +234,7 @@ def test_learning_fills_the_curve_and_unlocks_play(session: LearnSession, game_f
     assert view.disk.endswith("of 5 GB · old runs are deleted automatically")
 
 
-def test_play_runs_tries_in_the_shown_game_and_lists_the_last_five(
+def test_play_runs_tries_in_the_shown_game_and_lists_them(
     session: LearnSession, game_file: Path, maker: Maker
 ) -> None:
     opened(session, game_file)
@@ -247,8 +247,16 @@ def test_play_runs_tries_in_the_shown_game_and_lists_the_last_five(
     assert "Playing" in session.view().status
     session.stop_play()
     wait_for(lambda: not session.view().playing)
-    wait_for(lambda: len(session.view().runs) == 5)
+    # was: waited for exactly 5, from when only the last 5 were kept. With 100 kept a
+    # sixth try that ends before the stop is listed too, and the wait never ended (T-822).
+    store = session._store
+    assert store is not None
+    kept = store.runs()
+    assert 5 <= len(kept) <= RUNS_KEPT
+    wait_for(lambda: len(session.view().runs) == len(kept))
     assert all(row.text.startswith("Run ") for row in session.view().runs)
+    assert [row.run_id for row in session.view().runs] == [run_id for run_id, _ in kept]
+    assert len(store.runs()) == len(kept)  # stopped: no more are added
     assert maker.shown[0].wrote is False
 
 

@@ -34,9 +34,11 @@ __all__ = [
     "CLEAN",
     "FLOOR_TRIES",
     "GIVE_UP",
+    "HEALTH_WORTH",
     "KEPT",
     "ROUND_MOVES",
     "TRIES",
+    "WORTH_AHEAD",
     "WORTH_GOING_ON",
     "Reached",
     "Search",
@@ -54,6 +56,11 @@ PLACE_WORTH = 1000.0  # one place further is worth more than all that can be got
 # healthiest moments and hardly got on in 10 minutes; with 150 it got to the same place with 42
 # of 48 health in under 3, and past it.)
 HEALTH_WORTH = 150.0
+# T-835: that is what a hit weighs in a round that looks this many moves ahead, or more. One that
+# looks half as far weighs it twice, and so on: first a way without a hit is looked for, and one
+# is taken only where a longer look has found no other. (In a trial a floor with a foe at its end
+# cost 0 and 8 of 48 health so, and 25 to 47 with every hit weighed the same.)
+WORTH_AHEAD = 192
 # All of the health of a foe that bars the way (T-833): twice the player's own, so that a fight
 # is gone into, and won with half the health left rather than not at all.
 FOE_WORTH = 300.0
@@ -70,22 +77,27 @@ FLOOR_TRIES = 3
 BACK_LEAST = 50_000
 
 
-def worth(reached: Reached) -> float:
+def worth(reached: Reached, care: float = 1.0) -> float:
     """Places first, then pay, less all the health lost on the way (T-831; it was the health
     left, which says nothing of a floor once it is full again on the next), and what was taken
-    off whoever bars the way, where the lab knows how to see that (T-833)."""
-    moment = reached.moment
-    fights = FOE_WORTH * moment.taken - HEALTH_WORTH * moment.hurt
-    return PLACE_WORTH * moment.passed + reached.paid + fights
+    off whoever bars the way, where the lab knows how to see that (T-833). With ``care`` the
+    health lost weighs so many times more (T-835)."""
+    return _worth(reached.moment, reached.paid, care)
+
+
+def _worth(at: Moment | PracticeEnv, paid: float, care: float) -> float:
+    fights = FOE_WORTH * at.taken - HEALTH_WORTH * care * at.hurt
+    return PLACE_WORTH * at.passed + paid + fights
 
 
 def _same(one: Reached, other: Reached) -> bool:
     return one.paid == other.paid and one.moment.memory == other.moment.memory
 
 
-def best_of(found: Sequence[Reached], keep: int = KEPT) -> list[Reached]:
+def best_of(found: Sequence[Reached], keep: int = KEPT, care: float = 1.0) -> list[Reached]:
     """The ``keep`` to go on from: three quarters of them by worth, with no more than a third
-    from one parent, the rest by pay alone (a way on may have to cost some health)."""
+    from one parent, the rest by pay alone (a way on may have to cost some health). With
+    ``care`` all of them by worth."""
     kept: list[Reached] = []
 
     def take(order: list[Reached], until: int, most: int) -> None:
@@ -96,7 +108,8 @@ def best_of(found: Sequence[Reached], keep: int = KEPT) -> list[Reached]:
             if siblings < most and not any(_same(reached, other) for other in kept):
                 kept.append(reached)
 
-    take(sorted(found, key=worth, reverse=True), max(1, keep * 3 // 4), max(2, keep // 3))
+    by_worth = sorted(found, key=lambda reached: worth(reached, care), reverse=True)
+    take(by_worth, keep if care > 1 else max(1, keep * 3 // 4), max(2, keep // 3))
     alive = [reached for reached in found if reached.moment.health != 0]
     for rest in (alive, found):  # one with no health left goes on for a moment, and is lost
         take(sorted(rest, key=lambda reached: reached.paid, reverse=True), keep, keep)
@@ -152,6 +165,11 @@ class Search:
     def now(self) -> tuple[Reached, ...]:
         """The moments the next round goes on from."""
         return tuple(self._rounds[-1])
+
+    @property
+    def care(self) -> float:
+        """How many times more a hit weighs in this round than it is worth."""
+        return max(1.0, WORTH_AHEAD / self.ahead)
 
     @property
     def working_back(self) -> bool:
@@ -238,7 +256,10 @@ class Search:
         moved: Callable[[], object],
     ) -> tuple[Reached | None, int]:
         """Play on from the job's moment: where it got to, or None if it died on the way (or
-        was told to stop), and how many moves it played."""
+        was told to stop), and how many moves it played. A long look is over where it first
+        pays: what comes after that is for the next rounds to play well (T-835)."""
+        care = self.care
+        pays = max(worth(held, care) for held in self._rounds[-1]) + WORTH_GOING_ON
         seen, paid = env.go_to(job.reached.moment), job.reached.paid
         strays = Strays(job.rng, job.stray)
         for played in range(self.ahead):
@@ -251,16 +272,25 @@ class Search:
             moved()
             if over:
                 return None, played + 1
-        return Reached(env.moment(), paid, next(self._numbers), job.reached.number), self.ahead
+            looked = (played + 1) % ROUND_MOVES == 0 and env.health != 0
+            if looked and _worth(env, paid, care) >= pays:
+                break
+        return Reached(env.moment(), paid, next(self._numbers), job.reached.number), played + 1
 
     def _judge(self, found: list[Reached]) -> None:
         """Go on from the best of what a round found, look further ahead, or go back."""
-        held = self._rounds[-1]
-        most, far = max(map(worth, held)), max(reached.paid for reached in held)
+        held, care = self._rounds[-1], self.care
+
+        def by(reached: Reached) -> float:
+            return worth(reached, care)
+
         # The best gone on from stay in the running: a round's luck may be worse than theirs.
-        kept = best_of([*found, *sorted(held, key=worth, reverse=True)[:STAYING]])
-        gains = max(map(worth, kept)) - most, max(reached.paid for reached in kept) - far
-        if max(gains) >= WORTH_GOING_ON:
+        kept = best_of([*found, *sorted(held, key=by, reverse=True)[:STAYING]], care=care)
+        gain = max(map(by, kept)) - max(map(by, held))
+        if care == 1:  # there may be no way on without a hit: then to get on at all pays
+            further = max(reached.paid for reached in kept) - max(r.paid for r in held)
+            gain = max(gain, further)
+        if gain >= WORTH_GOING_ON:
             self.ahead = ROUND_MOVES
             self._rounds.append(kept)
             if len(self._rounds) > ROUNDS_KEPT:

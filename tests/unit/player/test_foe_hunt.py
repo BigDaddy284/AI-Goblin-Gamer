@@ -256,8 +256,10 @@ def test_only_a_search_that_sees_its_health_goes_on_from_a_hit(
     envs = [copy_of(Guards(open_on=(3,))) for _ in range(4)]  # one beat in eight
     search = Search([envs[0].moment()], seed=2, foe=KNOWN if known else None)
     choose = plays(envs[0], "Up", "Down")
-    for _ in range(4):
+    for _ in range(8):  # the first of them take no hit for it (T-835)
         search.round(envs, choose, pool)
+        if search.best.moment.memory[FOE] < FOE_FULL:
+            break
     assert (search.best.moment.memory[FOE] < FOE_FULL) is known
 
 

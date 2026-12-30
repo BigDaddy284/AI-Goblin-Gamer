@@ -81,18 +81,90 @@ def test_what_was_lost_on_the_way_is_counted() -> None:
     assert env.moment().hurt == held.hurt
 
 
-def test_health_that_is_counted_off_for_points_is_no_hit() -> None:
+def scored() -> tuple[Spikes, PracticeEnv]:
     game = Spikes()
     env = copy_of(game=game)
     env._map = replace(
         MAP, values={**MAP.values, "score": ValueSpec(SCORE, "|u1")}, reward={"score": 1.0}
     )
     env.reset(at_start=True, idle=0)
-    for points, lost in ((1, 0.0), (1, 0.5)):
-        game.ram[SCORE] = points
-        game.ram[HEALTH] -= 12
+    return game, env
+
+
+def lost(game: Spikes, env: PracticeEnv, *moves: tuple[int, int]) -> list[float]:
+    """The health lost so far, of 24, after each move that takes so much and gives points."""
+    seen = []
+    for health, points in moves:
+        game.ram[HEALTH] -= health
+        game.ram[SCORE] += points
         env.explore(0)
-        assert env.moment().hurt == lost
+        seen.append(round(env.moment().hurt * 24, 6))
+    return seen
+
+
+def test_health_that_is_counted_off_for_points_is_no_hit() -> None:
+    """A game does that at a level's end, bit by bit. (Was: any that went with points was none.)"""
+    game, env = scored()
+    # What it is shows after a few moves; what was held against the way till then is taken back.
+    assert lost(game, env, *[(2, 5)] * 7) == [2, 4, 6, 0, 0, 0, 0]
+    held = env.moment()
+    game, env = scored()
+    # also where the points come a move after
+    assert lost(game, env, (2, 0), (2, 5), (2, 5), (2, 5), (2, 5), (2, 5))[-1] == 0
+    env.go_to(held)
+    game.ram[HEALTH] = 10
+    assert lost(game, env, (2, 5), (0, 0), (0, 0), (4, 0)) == [0, 0, 0, 4]  # and then a hit
+
+
+def test_a_try_is_not_given_up_for_health_that_may_be_counted_off() -> None:
+    game, env = scored()
+    assert lost(game, env, (4, 0)) == [4]
+    sure = []
+    for health, points in ((0, 0), (0, 0), (2, 5), (2, 5), (0, 0), (0, 0), (1, 0)):
+        lost(game, env, (health, points))
+        sure.append(round(env.surely_hurt * 24, 6))
+    assert sure == [4, 4, 4, 4, 4, 8, 9]
+
+
+class CountsOff(Spikes):
+    """The door opens once all the health left has been counted off, 4 a move, for points."""
+
+    def _do_advance_frames(self, count: int) -> None:
+        at_door = self.x % DOOR_EVERY == DOOR_EVERY - 2
+        if at_door and self.ram[HEALTH] and any(b.name.endswith("Up") for b in self.held):
+            self.ram[HEALTH] -= 4
+            self.ram[SCORE] += 5
+            self.frame += count
+        else:
+            super()._do_advance_frames(count)
+
+
+def test_a_floor_that_ends_in_a_count_off_is_bettered_too(pool: ThreadPoolExecutor) -> None:
+    envs = [copy_of(seed, CountsOff()) for seed in range(4)]
+    for env in envs:
+        env._map = replace(
+            MAP,
+            values={**MAP.values, "score": ValueSpec(SCORE, "|u1")},
+            reward={**MAP.reward, "score": 1.0},
+        )
+        env.reset(at_start=True, idle=0)
+    begin = Reached(envs[0].moment(), 0.0, 1)
+    end = way(envs[0], begin, *[WALK] * 10, *[OVER] * (STEPS - 10), *[UP] * 5)
+    assert end.moment.passed == 1
+    assert end.moment.hurt == pytest.approx(8 / 24)  # one hit
+    back, choose, rounds = Backwards(begin, end, seed=1), plays(envs[0]), 0
+    while not back.over and rounds < 60:
+        back.round(envs, choose, pool)
+        rounds += 1
+    assert back.best.moment.hurt == 0
+
+
+def test_a_hit_that_comes_with_points_is_a_hit() -> None:
+    """Someone beaten in the move that they hit back in. The search looked for such moves."""
+    game, env = scored()
+    assert lost(game, env, (9, 100), (0, 0), (0, 0), (2, 100)) == [9, 9, 9, 11]
+    game, env = scored()  # held on to, which takes a little all the while
+    assert lost(game, env, *[(1, 0)] * 3, (1, 50), *[(1, 0)] * 3)[-1] == 7
 
 
 def test_the_way_is_worth_less_for_every_hit_on_it_also_those_healed_since() -> None:

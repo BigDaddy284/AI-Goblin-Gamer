@@ -1,0 +1,136 @@
+"""T-835: the search looks for a way without a hit first, and takes one only where a longer look
+has found no other. The corridor is made up (``spike_game``)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+import pytest
+from spike_game import MAP, NOBODY, Spikes
+
+import ai_goblin_gamer.player.search as search_module
+from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
+from ai_goblin_gamer.player.search import (
+    AHEAD_MOST,
+    HEALTH_WORTH,
+    ROUND_MOVES,
+    WORTH_AHEAD,
+    Reached,
+    Search,
+    best_of,
+    worth,
+)
+
+
+@pytest.fixture
+def pool() -> Iterator[ThreadPoolExecutor]:
+    with ThreadPoolExecutor(4) as pool:
+        yield pool
+
+
+def copy_of() -> PracticeEnv:
+    game = Spikes()
+    game.connect()
+    game.take_over()
+    env = PracticeEnv(game, MAP, game.save_state())
+    env.reset()
+    return env
+
+
+def move(env: PracticeEnv, *names: str) -> int:
+    wanted = frozenset(f"P1 {name}" for name in names)
+    return next(i for i, m in enumerate(env.moves) if {b.name for b in m} == wanted)
+
+
+def at(moment: Moment, paid: float, hurt: float = 0.0, number: int = 1) -> Reached:
+    told = bytes([number])  # each another moment
+    return Reached(replace(moment, hurt=hurt, memory=told), paid, number, number)
+
+
+def test_with_care_a_hit_weighs_as_many_times_more() -> None:
+    here = copy_of().moment()
+    clean, hit = at(here, 10.0), at(here, 10.0, 0.5)
+    assert worth(clean, 8.0) == worth(clean)
+    assert worth(clean, 8.0) - worth(hit, 8.0) == pytest.approx(HEALTH_WORTH * 8 / 2)
+
+
+def test_with_care_nobody_is_kept_for_being_furthest_alone() -> None:
+    here = copy_of().moment()
+    clean = [at(here, 10.0 + n, number=n) for n in range(1, 10)]
+    rough = [at(here, 100.0 + n, 0.7, number=20 + n) for n in range(3)]
+    assert best_of([*clean, *rough], 8, 8.0) == clean[:0:-1]
+    assert set(rough[1:]) <= set(best_of([*clean, *rough], 8))
+
+
+def test_a_hit_is_taken_only_after_a_longer_look_found_no_other_way() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    rough = at(begin, 40.0, 0.3)  # 40 of pay for 45 of health: to get on at all, that too
+    looked = []
+    while rough not in search.now:
+        looked.append(search.ahead)
+        search._judge([rough])
+        assert search.stuck == 0
+    assert looked == [ROUND_MOVES, 2 * ROUND_MOVES, 4 * ROUND_MOVES, WORTH_AHEAD]
+    assert search.ahead == ROUND_MOVES  # and then with care again
+    again = at(rough.moment, 80.0, 0.6, number=2)
+    search._judge([again])
+    assert again not in search.now
+
+
+def test_what_gets_on_without_a_hit_is_gone_on_from_at_once() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    rough, clean = at(begin, 60.0, 0.4), at(begin, 5.0, number=2)
+    search._judge([rough, clean])
+    assert search.now[0] is clean
+    assert search.best is clean
+
+
+def test_a_long_look_stops_where_it_first_pays(pool: ThreadPoolExecutor) -> None:
+    """Else one try in a hundred that rushed far on, through all there was to be hit by, is
+    what the search goes on from."""
+    env = copy_of()
+    waits, walks = move(env, "Down"), move(env, "A", "Right")
+    search = Search([env.moment()], foe=NOBODY)
+    search.ahead = AHEAD_MOST
+    begun = 0
+
+    def choose(seen: object, heat: float) -> int:
+        nonlocal begun
+        begun += 1
+        return waits if begun <= ROUND_MOVES + 10 else walks
+
+    job = replace(search._plan(1)[0], heat=1.0, stray=0.0)
+    reached, played = search._try(env, job, choose, lambda: False, lambda: None)
+    assert reached is not None
+    before = len(search.now[0].moment.moves)
+    assert played == 2 * ROUND_MOVES == len(reached.moment.moves) - before
+    begun, search.ahead = -10_000, 4 * ROUND_MOVES  # nothing pays all the while
+    reached, played = search._try(env, job, choose, lambda: False, lambda: None)
+    assert reached is not None
+    assert played == 4 * ROUND_MOVES
+
+
+def test_with_care_a_look_goes_on_past_what_cost_a_hit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(search_module, "HEALTH_WORTH", 75.0)
+    env = copy_of()
+    into, over = move(env, "Right"), move(env, "A", "Right")
+    search = Search([env.moment()], foe=NOBODY)
+    job = replace(search._plan(1)[0], heat=1.0, stray=0.0)
+    # The first spike is walked into: a third of the health, which weighs 25 of pay, or twice
+    # that. The way on pays 24 in the first moves, and 31 in all: there the door is.
+    for ahead, stops in ((4 * ROUND_MOVES, 4 * ROUND_MOVES), (AHEAD_MOST, 2 * ROUND_MOVES)):
+        search.ahead, chosen = ahead, iter([into] * 10)
+        reached, played = search._try(
+            env,
+            job,
+            lambda seen, heat, chosen=chosen: next(chosen, over),  # type: ignore[misc]
+            lambda: False,
+            lambda: None,
+        )
+        assert reached is not None
+        assert reached.moment.hurt == pytest.approx(1 / 3)
+        assert played == stops

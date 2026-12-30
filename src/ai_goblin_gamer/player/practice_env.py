@@ -127,6 +127,7 @@ PLACE_SURE = 60
 POINTS_MOST = 5.0
 STRETCH = 8.0
 NEXT_FOE = 64.0  # of ground: a foe's health full again counts as another's this much further on
+COUNTED, MOSTLY = 4, 0.75  # health lost so often in a row, mostly with points: counted off
 HELD = 15  # moves for which one with another number stands at it: then that is all of theirs
 LITTLE = 4  # one with less than a quarter of the health it was found by does not bar the way
 LIFE_REWARD = -3.0
@@ -256,6 +257,28 @@ class _Ground:
 
 
 @dataclass(frozen=True)
+class _CountOff:
+    """Health that goes down move after move with points for it is counted off, as games do at a
+    level's end, and is no hit. One time with points may be a hit in the move that someone was
+    beaten in, and the search would look for such moves if they cost nothing (T-835). So every
+    loss counts as a hit until there were COUNTED of them in a row, most with points."""
+
+    times: int = 0
+    paid: int = 0  # of those, how many with points
+    lost: float = 0.0  # what they took and is held against the way
+    paused: bool = False  # the last move took nothing; one may, between two that do
+
+    def seen(self, lost: float, points: bool) -> tuple[_CountOff, float]:
+        """After one more move, and by how much that changes the health lost to hits."""
+        if lost <= 0:
+            return (_CountOff() if self.paused else replace(self, paused=True)), 0.0
+        now = _CountOff(self.times + 1, self.paid + points, self.lost + lost)
+        if now.times >= COUNTED and now.paid >= MOSTLY * now.times:
+            return replace(now, lost=0.0), -self.lost
+        return now, lost
+
+
+@dataclass(frozen=True)
 class _Foe:
     """How a try has fared with whoever bars the way in the place it is in, where the lab knows
     which byte their health is (T-833)."""
@@ -310,6 +333,7 @@ class Moment:
     full: int = 0  # the health that ``health`` is the share of
     hurt: float = 0.0  # the shares of it lost on the way here, those healed since too (T-831)
     stretch: tuple[float, float] = (0.0, 0.0)  # what points and ground paid the search lately
+    off: _CountOff = _CountOff()  # whether health is being counted off for points there
     foe: _Foe | None = None  # how it went with what bars the way; None: its health not known
 
     @property
@@ -423,6 +447,7 @@ class PracticeEnv:
         self._full = 0  # the health a try from the starting point begins with (T-823)
         self._health = 1.0  # the share of it left, as last read
         self.hurt = 0.0  # the shares of it lost so far in this try
+        self._off = _CountOff()
         self.foe: FoeHealth | None = None  # which byte is a foe's, once the lab has found it
         self._foe = _Foe()  # how this try fares with them
         self._steps = self._idle = self._levels = self._gained_at = 0
@@ -622,7 +647,7 @@ class PracticeEnv:
         }
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
-        self._stretch, self.hurt = (0.0, 0.0), 0.0
+        self._stretch, self.hurt, self._off = (0.0, 0.0), 0.0, _CountOff()
         self._foe = _Foe()
         self._made = [0] * self.idle_begun
         picture = shrink(screen)
@@ -680,8 +705,8 @@ class PracticeEnv:
         self._values, well = now, self._health
         self._see_health()
         reward, lost = self._reward(before, now)
-        if not self._points:  # a game may count off for points what is left at a level's end
-            self.hurt += max(0.0, well - self._health)
+        self._off, hurt = self._off.seen(well - self._health, self._points > 0)
+        self.hurt = max(0.0, self.hurt + hurt)
         ended = [name for name, rule in self._rules.items() if _true(rule, now[name])]
         if not lost and any(name in self._losing for name in ended):
             lost = True  # the game's own rule ended the go: a lost go, as a lost life is
@@ -707,6 +732,12 @@ class PracticeEnv:
     def taken(self) -> float:
         """What was taken off whoever bars the way in this place, in full healths (T-833)."""
         return self._foe.taken
+
+    @property
+    def surely_hurt(self) -> float:
+        """The health lost without what may still turn out to be counted off for points."""
+        off = self._off
+        return self.hurt - (off.lost if off.paid >= MOSTLY * off.times else 0.0)
 
     @property
     def searchable(self) -> bool:
@@ -744,6 +775,7 @@ class PracticeEnv:
             here=self._here.copy(),
             full=self._full,
             hurt=self.hurt,
+            off=self._off,
             stretch=self._stretch,
             foe=None if self.foe is None else self._foe,
         )
@@ -763,7 +795,8 @@ class PracticeEnv:
         self._values, self._ram, self._rules = moment.values, moment.memory, moment.rules
         self._made = list(moment.moves)
         self._progress, self._score, self._levels = moment.progress, moment.score, moment.levels
-        self._full, self._stretch, self.hurt = moment.full, moment.stretch, moment.hurt
+        self._full, self._stretch = moment.full, moment.stretch
+        self.hurt, self._off = moment.hurt, moment.off
         self._health = 1.0 if moment.health is None else moment.health
         self._foe = self._foe_at(moment)
         self._here = moment.here.copy()

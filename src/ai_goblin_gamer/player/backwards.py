@@ -166,7 +166,7 @@ class Backwards:
             )
             paid += pay
             moved()
-            if over or env.hurt > end.hurt - LESS:
+            if over or env.surely_hurt > end.hurt - LESS:
                 return None, played + 1
             if env.passed >= end.passed and env.health != 0:
                 return replace(self.best, moment=env.moment(), paid=paid), played + 1

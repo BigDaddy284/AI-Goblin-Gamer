@@ -158,7 +158,9 @@ def at(moment: Moment, paid: float = 0.0, parent: int | None = None, **now: obje
 def test_a_moment_with_no_health_left_is_gone_on_from_but_is_no_find() -> None:
     here = env_of(Spikes()).moment()
     search = Search([here])
-    dying, alive = at(here, 900.0, 1, health=0.0), at(here, 10.0, 2, health=0.1)
+    dying = at(here, 900.0, 1, health=0.0)
+    # was: hurt told by what is left; since T-831 it is what was lost on the way
+    alive = at(here, 10.0, 2, health=0.1, hurt=0.9)
     search._judge([dying])
     assert search.now[0] is dying
     assert search.best.moment is here

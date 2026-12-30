@@ -17,7 +17,7 @@ import ai_goblin_gamer.understanding.foe as foe_module
 from ai_goblin_gamer.player.foe_hunt import FoeHunt
 from ai_goblin_gamer.player.practice_env import HELD, NEXT_FOE, PracticeEnv
 from ai_goblin_gamer.player.rounds import Choose, Reached
-from ai_goblin_gamer.player.search import FOE_WORTH, Search, best_of, worth
+from ai_goblin_gamer.player.search import FOE_WORTH, HEALTH_WORTH, Search, best_of, worth
 from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
@@ -223,16 +223,17 @@ def test_a_moment_from_before_it_was_known_counts_from_what_was_left_then() -> N
     assert env.taken == pytest.approx(8 / 40)
 
 
-def test_a_fight_that_goes_well_is_worth_twice_the_players_own_health() -> None:
+def test_a_fight_is_worth_what_it_takes_off_less_what_it_costs() -> None:
     game = Guards()
     env = copy_of(game)
     env.foe = KNOWN
     env.explore(move(env, "Down"))
     before = worth(Reached(env.moment(), 0.0))
-    game.ram[FOE], game.ram[HEALTH] = 20, 12  # half of theirs for half of one's own
+    game.ram[FOE], game.ram[HEALTH] = 20, 18  # half of theirs for a quarter of one's own
     env.explore(move(env, "Down"))
     after = env.moment()
-    assert worth(Reached(after, 0.0)) - before == pytest.approx(FOE_WORTH / 2 - FOE_WORTH / 4)
+    assert worth(Reached(after, 0.0)) - before == pytest.approx(FOE_WORTH / 2 - HEALTH_WORTH / 4)
+    assert FOE_WORTH <= HEALTH_WORTH  # blow for blow gains nothing
 
 
 # --- a search that goes by it -----------------------------------------------------------------

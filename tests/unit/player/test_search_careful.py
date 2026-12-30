@@ -15,6 +15,7 @@ from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
 from ai_goblin_gamer.player.search import (
     AHEAD_MOST,
     HEALTH_WORTH,
+    OTHER_WAYS,
     ROUND_MOVES,
     WORTH_AHEAD,
     Reached,
@@ -73,11 +74,35 @@ def test_a_hit_is_taken_only_after_a_longer_look_found_no_other_way() -> None:
         looked.append(search.ahead)
         search._judge([rough])
         assert search.stuck == 0
-    assert looked == [ROUND_MOVES, 2 * ROUND_MOVES, 4 * ROUND_MOVES, WORTH_AHEAD]
+    near = [ROUND_MOVES, 2 * ROUND_MOVES, 4 * ROUND_MOVES]
+    assert looked == [*near * OTHER_WAYS, *near, WORTH_AHEAD]
     assert search.ahead == ROUND_MOVES  # and then with care again
     again = at(rough.moment, 80.0, 0.6, number=2)
     search._judge([again])
     assert again not in search.now
+
+
+def test_it_comes_at_a_place_another_way_before_it_takes_a_hit() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], seed=2, foe=NOBODY)
+    for n in range(1, 11):
+        search._judge([at(begin, 10.0 * n, number=n)])
+    held, went = len(search._rounds), []
+    for _ in range(OTHER_WAYS):
+        for _ in range(3):  # nothing pays, however far it looks with care
+            search._judge([at(begin, 0.0, number=50)])
+        went.append(held - len(search._rounds))
+        held = len(search._rounds)
+        assert (search.ahead, search.stuck) == (ROUND_MOVES, 0)
+    assert min(went) >= 1
+    assert held >= 1
+    for _ in range(3):
+        search._judge([at(begin, 0.0, number=50)])
+    assert search.ahead == WORTH_AHEAD  # now one with a hit will do
+    search._judge([at(begin, 200.0, 0.1, number=60)])  # and it is further than ever:
+    for _ in range(3):
+        search._judge([at(begin, 0.0, number=50)])
+    assert search.ahead == ROUND_MOVES  # patient again
 
 
 def test_what_gets_on_without_a_hit_is_gone_on_from_at_once() -> None:

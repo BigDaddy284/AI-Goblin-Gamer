@@ -36,6 +36,7 @@ __all__ = [
     "GIVE_UP",
     "HEALTH_WORTH",
     "KEPT",
+    "OTHER_WAYS",
     "ROUND_MOVES",
     "TRIES",
     "WORTH_AHEAD",
@@ -61,9 +62,12 @@ HEALTH_WORTH = 150.0
 # is taken only where a longer look has found no other. (In a trial a floor with a foe at its end
 # cost 0 and 8 of 48 health so, and 25 to 47 with every hit weighed the same.)
 WORTH_AHEAD = 192
-# All of the health of a foe that bars the way (T-833): twice the player's own, so that a fight
-# is gone into, and won with half the health left rather than not at all.
-FOE_WORTH = 300.0
+# Before it looks that far it goes back a few rounds and comes at the place another way, so many
+# times: who stands where is then different.
+OTHER_WAYS = 3
+# All of the health of a foe that bars the way (T-833): as much as the player's own, so that blow
+# for blow gains nothing. (With twice as much a trial's search swapped 47 of 48 for a win.)
+FOE_WORTH = 150.0
 LONGEST = 24_000  # moves: a search whose way is this long is over (27 minutes of play)
 GIVE_UP = 8  # times in a row of going back with nothing new to show for it
 BACK_MOST = 20  # rounds
@@ -154,6 +158,7 @@ class Search:
         self._before: list[list[Reached]] = []  # the rounds that led to the first way through
         self._far = self.best  # the best of this floor since it was last begun
         self._since = 0  # the moves when it was
+        self._other_ways = 0  # times it went back to come at the furthest place another way
         self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
         self._found: list[Reached] = []  # what it has found so far
 
@@ -279,7 +284,7 @@ class Search:
 
     def _judge(self, found: list[Reached]) -> None:
         """Go on from the best of what a round found, look further ahead, or go back."""
-        held, care = self._rounds[-1], self.care
+        held, care, patient = self._rounds[-1], self.care, self._other_ways < OTHER_WAYS
 
         def by(reached: Reached) -> float:
             return worth(reached, care)
@@ -301,7 +306,7 @@ class Search:
             alive = [reached for reached in kept if reached.moment.health != 0]
             best = max(alive, key=worth, default=self._far)
             if worth(best) >= worth(self._far) + WORTH_GOING_ON:
-                self._far, self.stuck = best, 0
+                self._far, self.stuck, self._other_ways = best, 0, 0
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
                 self.best = best
             through = [r for r in alive if r.moment.passed > self._floor[0].moment.passed]
@@ -309,16 +314,24 @@ class Search:
                 self._through(max(through, key=worth))
             elif self.over and self._arrivals:
                 self._go_on()
-        elif found and self.ahead < AHEAD_MOST:
+        elif found and self.ahead * 2 < (WORTH_AHEAD if patient else AHEAD_MOST + 1):
             self.ahead *= 2
+        elif patient:
+            self._other_ways += 1
+            self.ahead = ROUND_MOVES
+            self._back_up(2 * self._other_ways)
         else:
             self.ahead = ROUND_MOVES
             self.stuck += 1
             if self.stuck >= GIVE_UP and self._arrivals:
                 self._go_on()  # this floor is not got through again: as well as it was, then
                 return
-            back = int(self._rng.integers(1, 2 + min(BACK_MOST, 2 * self.stuck)))
-            del self._rounds[max(1, len(self._rounds) - back) :]
+            self._back_up(min(BACK_MOST, 2 * self.stuck))
+
+    def _back_up(self, most: int) -> None:
+        """Go back to one of the rounds before: up to ``most`` of them, or one."""
+        back = int(self._rng.integers(1, 2 + most))
+        del self._rounds[max(1, len(self._rounds) - back) :]
 
     # --- floor by floor (T-831) ---------------------------------------------------------------
 
@@ -390,3 +403,4 @@ class Search:
 
     def _begin_floor(self, far: Reached) -> None:
         self.ahead, self.stuck, self._far, self._since = ROUND_MOVES, 0, far, self.moves
+        self._other_ways = 0

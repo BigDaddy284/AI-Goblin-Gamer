@@ -59,7 +59,7 @@ class Backwards:
         self._jobs: deque[_Job] = deque()
         self._found: list[Reached] = []
         self.moves = 0  # played, by all the copies together
-        self.over = end.moment.hurt - begin.moment.hurt < LESS
+        self.over = end.moment.hurt_at_most - begin.moment.hurt < LESS
 
     def round(
         self,
@@ -169,7 +169,7 @@ class Backwards:
             if over or env.surely_hurt > end.hurt - LESS:
                 return None, played + 1
             # (Till it is clear whether the last hit was one it plays on: T-835.)
-            bettered = env.hurt < end.hurt - LESS
+            bettered = env.hurt_at_most < end.hurt - LESS
             if env.passed >= end.passed and env.health != 0 and bettered:
                 return replace(self.best, moment=env.moment(), paid=paid), played + 1
         return None, len(rest) + SPARE

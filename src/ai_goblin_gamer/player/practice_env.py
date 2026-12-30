@@ -247,6 +247,12 @@ class _Ground:
         if self.lasted >= PLACE_SURE or max(self.far) >= PLACE_GROUND:
             self.sure = self.passed
 
+    def behind(self) -> float:
+        """What it would pay to come from here to where new ground begins, if that were new
+        (T-836)."""
+        ways = zip(self.place, self.far, self.placed, strict=True)
+        return self.share * sum(far - abs(place) for place, far, placed in ways if placed) / 8
+
     def settles(self, contrast: int) -> bool:
         """Whether a place whose picture is this strong by now is fully shown."""
         if contrast > self.strong + PLAIN:
@@ -260,12 +266,11 @@ class _Ground:
 class _CountOff:
     """Health that goes down move after move with points for it is counted off, as games do at a
     level's end, and is no hit. One time with points may be a hit in the move that someone was
-    level's end, and is no hit. One time with points may be a hit in the move that someone was
     beaten in, and the search would look for such moves if they cost nothing (T-835). So every
     loss counts as a hit until the last COUNTED of them in a row went mostly with points; and
     they are hits after all if it stops with some health left (whoever is held, or burns, may
-    get points all the while). It ends as it should where there is none left, or it is filled
-    up again."""
+    get points all the while). It ends as it should where there is none left, or some is given
+    back."""
 
     last: tuple[bool, ...] = ()  # the last COUNTED losses: did they go with points?
     lost: float = 0.0  # what is held against the way, and may yet be let off
@@ -357,6 +362,16 @@ class Moment:
     def taken(self) -> float:
         """What was taken off whoever bars the way in this place, in full healths (T-833)."""
         return 0.0 if self.foe is None else self.foe.taken
+
+    @property
+    def behind(self) -> float:
+        """The ground given up since it was furthest in this place, in pay (T-836)."""
+        return self.here.behind()
+
+    @property
+    def hurt_at_most(self) -> float:
+        """The health lost, with what was let off and may still turn out to be hits."""
+        return self.hurt + self.off.let
 
     @property
     def spared(self) -> bool:
@@ -744,6 +759,16 @@ class PracticeEnv:
     def taken(self) -> float:
         """What was taken off whoever bars the way in this place, in full healths (T-833)."""
         return self._foe.taken
+
+    @property
+    def behind(self) -> float:
+        """The ground given up since it was furthest in this place, in pay (T-836)."""
+        return self._here.behind()
+
+    @property
+    def hurt_at_most(self) -> float:
+        """The health lost, with what was let off and may still turn out to be hits."""
+        return self.hurt + self._off.let
 
     @property
     def surely_hurt(self) -> float:

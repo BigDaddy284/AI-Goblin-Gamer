@@ -91,6 +91,28 @@ def test_going_back_over_old_ground_pays_nothing_and_costs_nothing() -> None:
     assert rewards(env, 1, "Right") == [STEP / 8]
 
 
+def test_what_was_given_up_is_known_until_it_is_won_back() -> None:
+    env, _ = taught()
+    assert env.behind == 0
+    rewards(env, 5, "Right")
+    rewards(env, 2, "Down")
+    assert env.behind == 0
+    rewards(env, 3, "Left")
+    assert env.behind == 3 * STEP / 8  # as new ground is paid
+    rewards(env, 1, "Up")
+    assert env.behind == (3 * STEP + 4) / 8  # each way apart
+    rewards(env, 3, "Right")
+    rewards(env, 1, "Down")
+    assert env.behind == 0
+
+
+def test_where_no_ground_is_found_nothing_is_given_up() -> None:
+    env, _ = room()
+    rewards(env, 5, "Right")
+    rewards(env, 3, "Left")
+    assert env.behind == 0
+
+
 def test_ground_the_other_way_from_the_start_counts_as_well() -> None:
     env, _ = taught()
     assert rewards(env, 3, "Left") == [STEP / 8] * 3

@@ -137,6 +137,70 @@ def test_it_comes_at_a_place_another_way_before_it_takes_a_hit() -> None:
     assert search.ahead == ROUND_MOVES  # patient again
 
 
+def back(reached: Reached, pixels: int) -> Reached:
+    """The same, but so far behind the furthest it has been."""
+    here = replace(reached.moment.here, place=[500 - pixels, 0], far=[500, 0], placed=[True, False])
+    return replace(reached, moment=replace(reached.moment, here=here))
+
+
+def test_points_got_on_the_way_back_do_not_pay_for_the_ground_given_up() -> None:
+    """After a fight the way on is a little way off, and there is nothing new on it; the other
+    way there are points."""
+    begin = copy_of().moment()
+    fought = back(at(begin, 10.0), 80)
+    assert worth(fought) == worth(at(begin, 10.0)) - 80 / 8
+    search = Search([begin], foe=NOBODY)
+    search._judge([back(at(begin, 30.0, number=2), 80)])
+    points, nearer = back(at(begin, 34.0, number=3), 160), back(at(begin, 30.0, number=4), 40)
+    search._judge([points, nearer])
+    assert search.now[0] is nearer
+    assert points not in search.now[:2]
+    search.ahead = WORTH_AHEAD  # also where a hit would be put up with
+    search._judge([points])
+    assert search.ahead == 2 * WORTH_AHEAD
+    assert search.now[0] is nearer
+
+
+def test_what_rushed_on_and_is_lost_is_not_gone_on_from_before_the_longest_look() -> None:
+    begin = copy_of().moment()
+    search, held = Search([begin], foe=NOBODY), at(begin, 100.0, number=2)
+    search._judge([held])
+    lost = at(replace(begin, health=0.0), 110.0, 0.8, number=3)
+    search.ahead = WORTH_AHEAD
+    search._judge([lost, at(begin, 90.0, number=4)])
+    assert (search.ahead, search.now[0]) == (AHEAD_MOST, held)
+    search._judge([lost, at(begin, 90.0, number=4)])
+    # A game may count off all the health there is as a level ends: then this is the way on.
+    assert search.now == (lost,)
+
+
+def test_past_a_hit_it_is_further_whatever_that_cost() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    search._judge([at(begin, 100.0, number=2)])
+    search.stuck, search._other_ways, search.ahead = 6, OTHER_WAYS, WORTH_AHEAD
+    past = at(begin, 100.0 + FURTHER_ON, 0.9, number=3)
+    search._judge([past])
+    assert search.now == (past,)
+    assert (search.stuck, search._other_ways) == (0, 0)
+    assert search.best.paid == 100  # that is still by what it cost
+    search.stuck = 6
+    search._judge([at(begin, 101.0 + FURTHER_ON, 0.9, number=4)])
+    assert search.stuck == 6  # but hardly further than that is not
+
+
+def test_a_way_past_a_hit_that_is_as_long_as_can_be_ends_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_module, "LONGEST", 1000)
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    search._judge([at(begin, 100.0, number=2)])
+    search.ahead = WORTH_AHEAD
+    search._judge([at(replace(begin, moves=(0,) * 1000), 110.0, 0.9, number=3)])
+    assert search.over
+
+
 def test_a_step_further_on_is_the_same_place_still() -> None:
     begin = copy_of().moment()
     search, paid = Search([begin], foe=NOBODY), 0.0

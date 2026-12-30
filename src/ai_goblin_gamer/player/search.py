@@ -93,12 +93,19 @@ def worth(reached: Reached, care: float = 1.0) -> float:
 
 def _worth(at: Moment | PracticeEnv, paid: float, care: float) -> float:
     lost = HEALTH_WORTH * care * at.hurt
-    return PLACE_WORTH * care * at.passed + paid + FOE_WORTH * at.taken - lost
+    # Ground given up is still to be won back, and pays nothing then (T-836). Else a few points
+    # got on the way back are worth more than the way on.
+    return PLACE_WORTH * care * at.passed + paid - at.behind + FOE_WORTH * at.taken - lost
 
 
 def _got(reached: Reached) -> float:
     """What it is worth, whatever it cost."""
     return worth(reached) + HEALTH_WORTH * reached.moment.hurt
+
+
+def _on(reached: Reached) -> float:
+    """How far it got: its pay, less the ground given up."""
+    return reached.paid - reached.moment.behind
 
 
 def _same(one: Reached, other: Reached) -> bool:
@@ -123,7 +130,7 @@ def best_of(found: Sequence[Reached], keep: int = KEPT, care: float = 1.0) -> li
         return sorted(some, key=lambda reached: worth(reached, care), reverse=True)
 
     def by_pay(some: Sequence[Reached]) -> list[Reached]:
-        return sorted(some, key=lambda reached: reached.paid, reverse=True)
+        return sorted(some, key=_on, reverse=True)
 
     take(by_worth(found), keep if care > 1 else max(1, keep * 3 // 4), max(2, keep // 3))
     alive = [reached for reached in found if reached.moment.health != 0]
@@ -170,14 +177,17 @@ class Search:
         self._before: list[list[Reached]] = []  # the rounds that led to the first way through
         self._far = self.best  # the best of this floor since it was last begun
         self._since = 0  # the moves when it was
-        self._place = worth(self.best)  # where the way was barred, or could be from here on
+        # How far on this floor it has been, whatever that cost; and how far when it last
+        # began to count the times below.
+        self._most = self._place = _got(self.best)
         self._other_ways = 0  # times it went back to come at that place another way
         self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
         self._found: list[Reached] = []  # what it has found so far
 
     @property
     def over(self) -> bool:
-        return self.stuck >= GIVE_UP or len(self._far.moment.moves) >= LONGEST
+        long = min(len(r.moment.moves) for r in self._rounds[-1]) >= LONGEST
+        return self.stuck >= GIVE_UP or long or len(self._far.moment.moves) >= LONGEST
 
     @property
     def now(self) -> tuple[Reached, ...]:
@@ -279,7 +289,7 @@ class Search:
         care = self.care
         pays = max(worth(held, care) for held in self._rounds[-1]) + WORTH_GOING_ON
         # As in ``_judge``: without care to get on at all pays, whatever it cost.
-        on = max(held.paid for held in self._rounds[-1]) + WORTH_GOING_ON
+        on = max(map(_on, self._rounds[-1])) + WORTH_GOING_ON
         seen, paid = env.go_to(job.reached.moment), job.reached.paid
         strays = Strays(job.rng, job.stray)
         for played in range(self.ahead):
@@ -293,7 +303,9 @@ class Search:
             if over:
                 return None, played + 1
             looked = (played + 1) % ROUND_MOVES == 0 and env.health != 0
-            if looked and (_worth(env, paid, care) >= pays or (care == 1 and paid >= on)):
+            if looked and (
+                _worth(env, paid, care) >= pays or (care == 1 and paid - env.behind >= on)
+            ):
                 break
         return Reached(env.moment(), paid, next(self._numbers), job.reached.number), played + 1
 
@@ -311,10 +323,12 @@ class Search:
             # There may be no way on without a hit: then to get on at all pays. It goes on from
             # those that did, and from none before the hit: with care again they would be liked
             # better, and what was gained lost at once.
-            well, far = max(map(by, held)), max(reached.paid for reached in held)
-            on = [r for r in found if max(by(r) - well, r.paid - far) >= WORTH_GOING_ON]
-            if on:
-                kept, gain = best_of(on), WORTH_GOING_ON
+            well, far = max(map(by, held)), max(map(_on, held))
+            on = [r for r in found if max(by(r) - well, _on(r) - far) >= WORTH_GOING_ON]
+            # What rushed on and has no health left is no way on while there is a longer look.
+            living = [r for r in on if r.moment.health != 0]
+            on = living or (on if self.ahead >= AHEAD_MOST else [])
+            kept, gain = (best_of(on), WORTH_GOING_ON) if on else (held, 0.0)
         if gain >= WORTH_GOING_ON:
             self.ahead = ROUND_MOVES
             self._rounds.append(kept)
@@ -326,9 +340,12 @@ class Search:
             alive = [reached for reached in kept if reached.moment.health != 0]
             best = max(alive, key=worth, default=self._far)
             if worth(best) >= worth(self._far) + WORTH_GOING_ON:
-                self._far, self.stuck = best, 0
-            if worth(best) >= self._place + FURTHER_ON:
-                self._place, self._other_ways = worth(best), 0
+                self._far = best
+            most = max(map(_got, alive), default=self._most)
+            if most >= self._most + WORTH_GOING_ON:
+                self._most, self.stuck = most, 0
+            if most >= self._place + FURTHER_ON:
+                self._place, self._other_ways = most, 0
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
                 self.best = best
             through = [r for r in alive if r.moment.passed > self._floor[0].moment.passed]
@@ -346,7 +363,7 @@ class Search:
         got = max(map(_got, found), default=-math.inf)
         hits = got >= max(map(_got, held)) + WORTH_GOING_ON  # are all that bars the way
         longer = 2 * self.ahead
-        if longer >= WORTH_AHEAD and hits and self._other_ways < OTHER_WAYS:
+        if longer == WORTH_AHEAD and hits and self._other_ways < OTHER_WAYS:
             self._other_ways += 1
             self.ahead = ROUND_MOVES
             self._back_up(2 * self._other_ways)
@@ -410,7 +427,7 @@ class Search:
         self._arrivals.append(end)
         self._before = self._before or self._rounds
         begin = self._begun(end)
-        lost = 0.0 if begin is None else end.moment.hurt - begin.moment.hurt
+        lost = 0.0 if begin is None else end.moment.hurt_at_most - begin.moment.hurt
         if lost > CLEAN and len(self._arrivals) < FLOOR_TRIES:
             self._rounds = [list(self._floor)]
             self._begin_floor(max(self._floor, key=worth))
@@ -423,7 +440,7 @@ class Search:
         it yet, and then the search goes back past it."""
 
         def good(end: Reached) -> tuple[int, float, int]:
-            return (-end.moment.passed, end.moment.hurt, len(end.moment.moves))
+            return (-end.moment.passed, end.moment.hurt_at_most, len(end.moment.moves))
 
         ways = sorted(self._arrivals, key=good)
         self._rounds = [*self._before[:1], *self._before[1:][-ROUNDS_KEPT + 2 :], ways]
@@ -435,4 +452,5 @@ class Search:
 
     def _begin_floor(self, far: Reached) -> None:
         self.ahead, self.stuck, self._far, self._since = ROUND_MOVES, 0, far, self.moves
-        self._place, self._other_ways = worth(far), 0
+        self._most = self._place = _got(far)
+        self._other_ways = 0

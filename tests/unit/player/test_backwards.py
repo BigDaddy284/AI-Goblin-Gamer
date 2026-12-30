@@ -166,6 +166,48 @@ def test_a_way_is_never_changed_for_a_worse_one(pool: ThreadPoolExecutor) -> Non
         assert rounds < 40
 
 
+class Burns(Spikes):
+    """B gives points, and burns. The door leaves the health as it is."""
+
+    def _do_advance_frames(self, count: int) -> None:
+        level, health = self.ram[LEVEL], self.ram[HEALTH]
+        super()._do_advance_frames(count)
+        if self.ram[LEVEL] > level:
+            self.ram[HEALTH] = health
+        if any(b.name.endswith("B") for b in self.held) and self.ram[HEALTH] > 2:
+            self.ram[HEALTH] -= 2
+            self.ram[SCORE] += 5
+
+
+def test_health_let_off_but_not_for_certain_makes_no_way_better(pool: ThreadPoolExecutor) -> None:
+    env = copy_of(game=Burns())
+    env._map = replace(
+        MAP,
+        values={**MAP.values, "score": ValueSpec(SCORE, "|u1")},
+        reward={**MAP.reward, "score": 1.0},
+    )
+    env.reset(at_start=True, idle=0)
+    begin = Reached(env.moment(), 0.0, 1)
+    end = way(env, begin, *[WALK] * 5, *[OVER] * (STEPS - 5), UP)
+    assert end.moment.hurt == end.moment.hurt_at_most == pytest.approx(8 / 24)
+    back = Backwards(begin, end)
+    back.round([env], plays(env), pool)
+    back._along = [begin]
+    # Six moves that burn, and through the door in the last of them.
+    burning = way(env, begin, *[OVER] * (STEPS - 5), *[("B", "Right")] * 5, ("B", "Up"))
+    held = burning.moment
+    assert held.passed == 1
+    assert held.hurt == 0
+    assert held.hurt_at_most > end.moment.hurt
+    job = replace(back._plan()[0], as_before=False, heat=1.0, stray=0.0)
+    chosen = iter(held.moves[len(begin.moment.moves) :])
+    waits = move(env, "Down")
+    reached, _ = back._try(
+        env, job, lambda seen, heat: next(chosen, waits), lambda: False, lambda: None
+    )
+    assert reached is None
+
+
 def test_a_try_is_not_given_up_for_health_that_may_be_counted_off() -> None:
     game, env = scored()
     assert lost(game, env, (4, 0)) == [4]

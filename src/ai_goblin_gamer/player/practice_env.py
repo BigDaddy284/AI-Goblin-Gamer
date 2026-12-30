@@ -259,12 +259,19 @@ class Moment:
     score: float
     levels: int
     health: float | None
+    ground: tuple[int, ...]  # the bytes the ground is counted by
     here: _Ground = field(repr=False)
 
     @property
     def passed(self) -> int:
         """How many new places had been come to since the starting point."""
         return self.here.passed
+
+    @property
+    def attempt(self) -> Attempt:
+        """The way here as a try from the starting point."""
+        steps, how = len(self.moves), (self.progress, self.score)
+        return Attempt(*how, steps, self.levels, False, True, self.moves, ground=self.ground)
 
     @property
     def seen(self) -> Picture:
@@ -510,6 +517,11 @@ class PracticeEnv:
         self._release(spot)
 
     @property
+    def memory(self) -> bytes:
+        """The game's main memory as last read."""
+        return self._ram
+
+    @property
     def progress(self) -> float:
         """Ground gained so far in this attempt."""
         return self._progress
@@ -575,11 +587,7 @@ class PracticeEnv:
                 lost,
                 self._from_start,
                 tuple(self._made) if self._from_start else (),
-                ground=tuple(
-                    count.address
-                    for count, placed in zip(self._counts, self._here.placed, strict=True)
-                    if count is not None and placed
-                ),
+                ground=self._counted_by(),
             )
             if self._spotting:
                 self._end_try(lost)
@@ -593,6 +601,14 @@ class PracticeEnv:
         if self._spotting and self._steps % SPOT_EVERY == 0:
             self._keep_moment()
         return np.concatenate(self._frames), reward, False, None
+
+    def _counted_by(self) -> tuple[int, ...]:
+        """The bytes this try's ground is counted by."""
+        return tuple(
+            count.address
+            for count, placed in zip(self._counts, self._here.placed, strict=True)
+            if count is not None and placed
+        )
 
     def _go(self, move: int) -> tuple[float, bool, bool]:
         """Play one move: its pay, whether the go was lost by it, and whether the map's own
@@ -661,6 +677,7 @@ class PracticeEnv:
             score=self._score,
             levels=self._levels,
             health=self.health,
+            ground=self._counted_by(),
             here=self._here.copy(),
         )
 

@@ -39,6 +39,7 @@ __all__ = [
 ROUND_MOVES = 24  # how far a round plays on: 1.6 seconds of play
 AHEAD_MOST = 384  # and how far at most, when nothing nearer pays
 KEPT = 8  # moments gone on from
+STAYING = 2  # of those gone on from, how many stay in the running with what a round finds
 TRIES_EACH = 6  # tries a round for each copy
 WORTH_GOING_ON = 1.5  # pay: a round that gains less has gained nothing (12 pixels of ground)
 PLACE_WORTH = 1000.0  # one place further is worth more than all that can be got in one
@@ -89,7 +90,9 @@ def best_of(found: Sequence[Reached], keep: int = KEPT) -> list[Reached]:
                 kept.append(reached)
 
     take(sorted(found, key=worth, reverse=True), max(1, keep * 3 // 4), max(2, keep // 3))
-    take(sorted(found, key=lambda reached: reached.paid, reverse=True), keep, keep)
+    alive = [reached for reached in found if reached.moment.health != 0]
+    for rest in (alive, found):  # one with no health left goes on for a moment, and is lost
+        take(sorted(rest, key=lambda reached: reached.paid, reverse=True), keep, keep)
     return kept
 
 
@@ -129,9 +132,11 @@ class Search:
         choose: Choose,
         pool: Executor,
         stop: Callable[[], bool] = lambda: False,
+        moved: Callable[[int], object] = lambda n: None,
     ) -> list[int]:
         """Play on once from the moments held; which of ``envs`` failed (what the others found
-        counts). ``stop`` is asked at every move: told so, the round is as if it had not been."""
+        counts). ``stop`` is asked at every move: told so, the round is as if it had not been.
+        ``moved`` is told which of ``envs`` has made a move."""
         jobs = iter(self._jobs(TRIES_EACH * len(envs)))
         handing = threading.Lock()
         found: list[Reached] = []
@@ -144,7 +149,7 @@ class Search:
                         job = next(jobs, None)
                     if job is None:
                         return
-                    reached, played = self._try(envs[n], job, choose, stop)
+                    reached, played = self._try(envs[n], job, choose, stop, lambda: moved(n))
                     with handing:
                         self.moves += played
                         if reached is not None:
@@ -172,7 +177,12 @@ class Search:
         return jobs
 
     def _try(
-        self, env: PracticeEnv, job: _Job, choose: Choose, stop: Callable[[], bool]
+        self,
+        env: PracticeEnv,
+        job: _Job,
+        choose: Choose,
+        stop: Callable[[], bool],
+        moved: Callable[[], object],
     ) -> tuple[Reached | None, int]:
         """Play on from the job's moment: where it got to, or None if it died on the way (or
         was told to stop), and how many moves it played."""
@@ -189,6 +199,7 @@ class Search:
                 move = choose(seen, job.heat)
             seen, pay, over = env.explore(move)
             paid += pay
+            moved()
             if over:
                 return None, played + 1
         return Reached(env.moment(), paid, job.reached), self.ahead
@@ -197,8 +208,8 @@ class Search:
         """Go on from the best of what a round found, look further ahead, or go back."""
         held = self._rounds[-1]
         most, far = max(map(worth, held)), max(reached.paid for reached in held)
-        # The moments gone on from stay in the running: a round's luck may be worse than theirs.
-        kept = best_of([*found, *held])
+        # The best gone on from stay in the running: a round's luck may be worse than theirs.
+        kept = best_of([*found, *sorted(held, key=worth, reverse=True)[:STAYING]])
         gains = max(map(worth, kept)) - most, max(reached.paid for reached in kept) - far
         if max(gains) >= WORTH_GOING_ON:
             self.ahead = ROUND_MOVES

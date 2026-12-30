@@ -18,7 +18,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -42,6 +42,7 @@ from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Picture, PracticeEnv, gained
+from ai_goblin_gamer.player.search import Search
 from ai_goblin_gamer.storage.busy import is_there, patiently
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.ground import WAYS, GroundCount, GroundFinder
@@ -70,6 +71,8 @@ RECENT = 100  # a curve point is the mean of this many of the latest attempts
 # beside the points. No mark (0.2.0rc16 and before): in a game with points, only those. Such a
 # learner has learnt to stand where the points are, and was too sure of it to learn otherwise.
 PAY = 2
+# T-827: the copies take turns of searching and of learning, where they can share their moments.
+SEARCH_SECONDS, LEARN_SECONDS = 60.0, 60.0
 MODES = {"pc": 0.5, "away": 0.0}  # the way of working -> the share of the time at rest
 
 
@@ -240,6 +243,8 @@ class Farm:
         max_steps: int = 6000,
         idle_steps: int = 450,
         disk_cap: int = DISK_CAP,
+        search_seconds: float = SEARCH_SECONDS,
+        learn_seconds: float = LEARN_SECONDS,
         seed: int = 0,
         close_copy: Callable[[int], None] | None = None,
         free_memory: Callable[[], int | None] = free_memory,
@@ -263,6 +268,13 @@ class Farm:
         self._retry = float(retry_seconds)
         self._env_settings = {"hold": hold, "max_steps": max_steps, "idle_steps": idle_steps}
         self._disk_cap = disk_cap
+        _number(search_seconds, "search_seconds", 0.0)
+        _number(learn_seconds, "learn_seconds", 0.0)
+        self._turns = {True: float(search_seconds), False: float(learn_seconds)}
+        self._searching, self._turn_left = True, float(search_seconds)
+        self._search: Search | None = None
+        self._searches = 0  # begun so far
+        self._search_known: tuple[int, ...] = ()  # what its ground is counted by
         self._seed = seed
         # What the copies find of the game's ground, together (T-802): the first copy's finder
         # is every later copy's, and it is kept while practice is stopped.
@@ -393,20 +405,13 @@ class Farm:
                         self._stopping.wait(self._retry)
                         continue
                     began = time.monotonic()
-                    played = self._play(pool)
+                    searching = self._takes_turns()
+                    played = self._look(pool) if searching else self._learn(pool)
                     if played is None:
-                        if self._learner is not None:  # the copies' tries were cut (T-786)
-                            self._learner.memory.drop_open()
                         continue
-                    rollout, paused = played
-                    assert self._learner is not None
-                    learning = time.monotonic()
-                    self._moved.append(self._learner.update(rollout).moved)
-                    self._spent[2] += time.monotonic() - learning
-                    self._spent[3] += rollout.moves.size * self._hold
-                    self.updates = self._learner.updates
-                    frames = rollout.moves.size * self._hold
+                    frames, paused = played
                     busy = time.monotonic() - began - paused
+                    self._turn_left -= busy
                     self._frames += frames
                     self._session_frames += frames
                     self._seconds += busy
@@ -424,6 +429,145 @@ class Farm:
             for index in list(self._copies):
                 self._close(index)
             self._state = "failed" if failed else "stopped"
+
+    def _learn(self, pool: ThreadPoolExecutor) -> tuple[int, float] | None:
+        """A rollout from every copy, learnt from: its frames, and the seconds spent paused;
+        None if it was cut short."""
+        played = self._play(pool)
+        assert self._learner is not None
+        if played is None:
+            self._learner.memory.drop_open()  # the copies' tries were cut (T-786)
+            return None
+        rollout, paused = played
+        learning = time.monotonic()
+        self._moved.append(self._learner.update(rollout).moved)
+        self._spent[2] += time.monotonic() - learning
+        frames = rollout.moves.size * self._hold
+        self._spent[3] += frames
+        self.updates = self._learner.updates
+        return frames, paused
+
+    # --- the search (T-827) ---------------------------------------------------------------------
+
+    def _takes_turns(self) -> bool:
+        """Whether it is the search's turn now. At the end of a turn the copies change over."""
+        if not self._turns[True] or not all(c.env.searchable for c in self._copies.values()):
+            return False
+        if self._turn_left <= 0:
+            self._searching = not self._searching
+            self._turn_left = self._turns[self._searching]
+            if not self._searching:
+                self._after_search()
+        return self._searching
+
+    def _look(self, pool: ThreadPoolExecutor) -> tuple[int, float] | None:
+        """One round of the search with every copy: as ``_learn``."""
+        assert self._learner is not None
+        order = sorted(self._copies)
+        copies = [self._copies[index] for index in order]
+        search = self._the_search(order)
+        if search is None:
+            return None
+        chooser = _Chooser(self._learner.policy, len(copies))
+        paused: defaultdict[int, float] = defaultdict(float)  # by the thread that waited
+        choosing: defaultdict[int, float] = defaultdict(float)
+
+        def choose(seen: Picture, heat: float) -> int:
+            asked = time.monotonic()
+            move = chooser.choose(seen, heat)[0]
+            choosing[threading.get_ident()] += time.monotonic() - asked
+            return move
+
+        def stop() -> bool:
+            paused[threading.get_ident()] += self._wait_out_pause()
+            return self._stopping.is_set()
+
+        before, began = search.moves, time.monotonic()
+        envs = [copy.env for copy in copies]
+        failed = search.round(envs, choose, pool, stop, lambda n: self._hand_picture(copies[n]))
+        waited = max(paused.values(), default=0.0)
+        frames = (search.moves - before) * self._hold
+        chose = sum(choosing.values()) / len(copies)
+        self._spent[0] += chose
+        self._spent[1] += time.monotonic() - began - waited - chose
+        self._spent[3] += frames
+        self._remake([order[n] for n in failed])
+        return frames, waited
+
+    def _wait_out_pause(self) -> float:
+        """The seconds waited here because practice is paused."""
+        if self._running.is_set():
+            return 0.0
+        waited = time.monotonic()
+        self._state = "paused"
+        self._running.wait()
+        self._state = "learning"
+        return time.monotonic() - waited
+
+    def _the_search(self, order: list[int]) -> Search | None:
+        """The search under way; a new one from the starting point when there is none, when it
+        is over, or when what the ground is counted by is no longer what it was. None if a
+        copy failed as it was brought there."""
+        old, known = self._search, self._known()
+        if old is not None and not old.over and known == self._search_known:
+            return old
+        if old is not None:
+            self._keep_found(old)
+        moments = []
+        for index in order:
+            env = self._copies[index].env
+            try:
+                env.reset(at_start=True)
+                moments.append(env.moment())
+            except GoblinError:
+                self._remake([index])
+                return None
+        self._searches += 1
+        self._search = Search(moments, seed=self._seed + self._searches)
+        self._search_known = known
+        return self._search
+
+    def _after_search(self) -> None:
+        """The search's turn is over: keep what it found, and every copy begins a new try."""
+        assert self._learner is not None
+        if self._search is not None:
+            self._keep_found(self._search)
+        self._learner.memory.drop_open()
+        failed = []
+        for index, copy in self._copies.items():
+            try:
+                copy.seen = copy.env.reset()
+            except GoblinError:
+                failed.append(index)
+        self._remake(failed)
+
+    def _keep_found(self, search: Search) -> None:
+        """Keep the way to the search's best moment as the best run, if it got further than
+        the best so far, and if its moves, played from the starting point in one go with
+        nothing loaded on the way, end in that same moment."""
+        moment = search.best.moment
+        run = self._run_of(moment.attempt)
+        if run is None or not self._store.is_better(run) or not self._copies:
+            return
+        index = min(self._copies)
+        env = self._copies[index].env
+        try:
+            env.reset(at_start=True, idle=0)
+            over = False
+            for move in moment.moves:
+                if self._stopping.is_set():
+                    return
+                over = env.explore(move)[2]
+                if over:
+                    break
+            same = not over and env.memory == moment.memory
+        except GoblinError:
+            self._remake([index])
+            return
+        if same:
+            self._save_best(run)
+        else:
+            _LOG.warning("What the search found did not play again the same: it is not kept.")
 
     def _fit_copies(self) -> None:
         wanted = self._wanted
@@ -600,19 +744,7 @@ class Farm:
         if self._stopping.is_set():
             return None
         if failed:
-            for index in failed:
-                self._close(index)
-                if not self._room():  # perhaps why it failed; opened when there is (T-793)
-                    self._event_note = f"Copy {index} stopped."
-                    continue
-                problem = self._open(index)
-                self._event_note = (
-                    f"Copy {index} stopped and was started again."
-                    if not problem
-                    else f"Copy {index} stopped and would not start again."
-                )
-                if problem:
-                    self._tried[index] = time.monotonic()
+            self._remake(failed)
             return None
         chose = float(np.mean(choosing))  # the copies chose side by side: a copy's share
         self._spent[0] += chose
@@ -621,6 +753,22 @@ class Farm:
         return Rollout(
             out.seen, out.moves, out.log_probs, out.values, out.rewards, out.ends, last
         ), paused
+
+    def _remake(self, failed: list[int]) -> None:
+        """Close the copies that failed and make them again."""
+        for index in failed:
+            self._close(index)
+            if not self._room():  # perhaps why it failed; opened when there is (T-793)
+                self._event_note = f"Copy {index} stopped."
+                continue
+            problem = self._open(index)
+            self._event_note = (
+                f"Copy {index} stopped and was started again."
+                if not problem
+                else f"Copy {index} stopped and would not start again."
+            )
+            if problem:
+                self._tried[index] = time.monotonic()
 
     def _gather(
         self,
@@ -650,12 +798,7 @@ class Farm:
     ) -> float | None:
         paused = 0.0
         for t in range(self._rollout):
-            if not self._running.is_set():
-                waited = time.monotonic()
-                self._state = "paused"
-                self._running.wait()
-                self._state = "learning"
-                paused += time.monotonic() - waited
+            paused += self._wait_out_pause()
             if self._stopping.is_set() or abandon.is_set():
                 return -1.0
             out.seen[t, n] = copy.seen
@@ -683,11 +826,19 @@ class Farm:
     def _consider(self, attempt: Attempt) -> None:
         """Keep a try from the starting point as the best run if it got further (T-796). A
         disk that won't take it is said, and practice goes on."""
+        run = self._run_of(attempt)
+        if run is not None:
+            self._save_best(run)
+
+    def _run_of(self, attempt: Attempt) -> Run | None:
+        """The try as a run to keep; None if it is not one from the starting point."""
         if not attempt.from_start or not attempt.moves:
-            return
+            return None
         amount, found = gained(attempt, self._map, self._known())
         hold = self._env_settings["hold"]
-        run = Run(attempt.moves, hold, amount, attempt.levels, attempt.lost_life, found)
+        return Run(attempt.moves, hold, amount, attempt.levels, attempt.lost_life, found)
+
+    def _save_best(self, run: Run) -> None:
         try:
             self._store.save_best(run)
             self._best_note = ""
@@ -730,6 +881,23 @@ class Farm:
                 self._learner.lr,
             )
         self._moved = []
+
+    def _say_search(self) -> None:
+        """Write in the log how far the search is (T-827)."""
+        if self._search is None:
+            return
+        best = self._search.best.moment
+        health = "" if best.health is None else f", {round(100 * best.health)}% of its health left"
+        _LOG.info(
+            "Search %d: its best moment is %d far, %d new places on%s; %d moves tried, "
+            "gone back %d times since it last got further.",
+            self._searches,
+            round(best.progress),
+            best.passed,
+            health,
+            self._search.moves,
+            self._search.stuck,
+        )
 
     def _say_found(self) -> None:
         """Write in the log what the copies have newly found of the game's ground (T-802),
@@ -776,6 +944,7 @@ class Farm:
             self._store.trim(self._disk_cap)
             self._save_note = ""
             self._say_pace()
+            self._say_search()
             self._say_found()
         except (GoblinError, OSError) as exc:
             # Another program may hold the file for a moment; the next save tries again.

@@ -3,6 +3,8 @@ health, and doors that open to a button. No game's facts."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ai_goblin_gamer.adapters import ScreenImage, SharesStates, StateHandle
 from ai_goblin_gamer.core import Button, Capabilities, Capability, Frame, GameId, MemoryRegion
 from ai_goblin_gamer.understanding.value_maps import ValueMap, ValueSpec
@@ -110,6 +112,13 @@ class Spikes(SharesStates):
 
     def _do_release_state(self, handle: StateHandle) -> None:
         del self.states[handle.id]
+
+    def _do_save_state_file(self, path: Path) -> None:
+        path.write_bytes(bytes(self.ram) + self.frame.to_bytes(4, "little"))
+
+    def _do_load_state_file(self, path: Path) -> None:
+        data = path.read_bytes()
+        self.ram[:], self.frame = data[:64], int.from_bytes(data[64:], "little")
 
     def _do_give_state(self, handle: StateHandle) -> tuple[bytes, Frame]:
         ram, frame = self.states[handle.id]

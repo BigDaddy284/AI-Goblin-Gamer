@@ -236,6 +236,13 @@ class LearningStore:
                 self._write_best(self._best)
             return better
 
+    def is_better(self, run: Run) -> bool:
+        """Whether ``run`` got further than the best so far (as ``save_best`` judges it). No,
+        if the best so far can't be read just now."""
+        with self._best_lock, contextlib.suppress(StorageError):
+            return _better(run, self._load_best())
+        return False
+
     def forget_best(self) -> None:
         """For a new starting point: moves made from the old one do not play from it, nor do
         those of the runs kept so far."""

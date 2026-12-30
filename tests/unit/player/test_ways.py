@@ -15,13 +15,13 @@ from ai_goblin_gamer.player.ways import Way, Ways
 SIDE = 84
 
 
-def way(moves: list[int], worth: float = 1.0, shade: int = 0) -> Way:
+def way(moves: list[int], worth: float = 1.0, shade: int = 0, search: int = 0) -> Way:
     """Its picture before move n is filled with ``shade`` + 10 n + the colour's number."""
     pictures = np.zeros((len(moves), 3, SIDE, SIDE), np.uint8)
     for n in range(len(moves)):
         for colour in range(3):
             pictures[n, colour] = shade + 10 * n + colour
-    return Way(pictures, np.array(moves, np.int64), worth)
+    return Way(pictures, np.array(moves, np.int64), worth, search)
 
 
 def test_the_learner_sees_the_last_four_pictures_the_first_standing_in_before_there_are_four() -> (
@@ -35,22 +35,28 @@ def test_the_learner_sees_the_last_four_pictures_the_first_standing_in_before_th
     assert shades[2] == [10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42]
 
 
-def test_the_best_few_are_held_and_none_twice() -> None:
+def test_the_best_few_are_held_one_of_each_search() -> None:
     ways = Ways(2)
-    fair, good, poor, best = way([1], 2.0), way([2], 3.0), way([3], 1.0), way([4], 4.0)
+    fair, good = way([1], 2.0, search=1), way([2], 3.0, search=2)
+    poor, best = way([3], 1.0, search=3), way([4], 4.0, search=4)
     assert ways.add(fair)
     assert ways.add(good)
+    assert not ways.wants(1.0, 3)
     assert not ways.add(poor)
+    assert ways.wants(4.0, 4)
     assert ways.add(best)
-    assert not ways.add(way([4], 9.0))  # the same moves again
     assert list(ways.best) == [best, good]
+    further = way([2, 2], 3.5, search=2)  # the same search, further on: in its place
+    assert not ways.add(way([2], 2.5, search=2))
+    assert ways.add(further)
+    assert list(ways.best) == [best, further]
     assert len(ways) == 2
 
 
 def test_moves_are_drawn_from_every_way_with_what_was_seen_before_them() -> None:
     ways = Ways()
     ways.add(way([5, 6], 2.0))
-    ways.add(way([7, 8, 9], 1.0, shade=100))
+    ways.add(way([7, 8, 9], 1.0, shade=100, search=1))
     seen, moves = ways.sample(np.random.default_rng(0), 200)
     assert (seen.shape, moves.shape) == ((200, 12, SIDE, SIDE), (200,))
     pairs = {(int(picture[-3, 0, 0]), int(move)) for picture, move in zip(seen, moves, strict=True)}

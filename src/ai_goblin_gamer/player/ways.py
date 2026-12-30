@@ -13,6 +13,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.player.practice_env import Moment
 
 __all__ = ["WAYS_KEPT", "Way", "Ways"]
 
@@ -24,11 +25,15 @@ Pictures = npt.NDArray[np.uint8]
 @dataclass(frozen=True, eq=False)
 class Way:
     """A way from the starting point: the small picture before each move, the move, and how
-    good the search held it to be. The learner sees the last ``stack`` pictures at once."""
+    good the search held it to be. The learner sees the last ``stack`` pictures at once.
+    ``search`` tells which search it is from, and ``moments`` are some of those along it, for
+    practice to begin at."""
 
     pictures: Pictures = field(repr=False)  # (moves, 3, SIDE, SIDE)
     moves: npt.NDArray[np.int64] = field(repr=False)
     worth: float
+    search: int = 0
+    moments: tuple[Moment, ...] = field(default=(), repr=False)
     stack: int = 4
 
     def __post_init__(self) -> None:
@@ -60,14 +65,28 @@ class Ways:
         """The best first."""
         return tuple(self._ways)
 
+    @property
+    def moments(self) -> tuple[Moment, ...]:
+        """Those along all the ways."""
+        return tuple(moment for way in self._ways for moment in way.moments)
+
+    def wants(self, worth: float, search: int) -> bool:
+        """Whether a way of ``worth`` from this search would be held: only one of each search
+        is, its best."""
+        for way in self._ways:
+            if way.search == search:
+                return worth > way.worth
+        return len(self._ways) < self._keep or worth > self._ways[-1].worth
+
     def add(self, way: Way) -> bool:
         """Hold ``way`` if it is among the best; whether it is."""
         if not isinstance(way, Way):
             raise InvalidValueError("a way to keep is a Way")
-        if any(np.array_equal(way.moves, other.moves) for other in self._ways):
+        if not self.wants(way.worth, way.search):
             return False
-        self._ways = sorted([*self._ways, way], key=lambda w: w.worth, reverse=True)[: self._keep]
-        return way in self._ways
+        ways = [way, *(other for other in self._ways if other.search != way.search)]
+        self._ways = sorted(ways, key=lambda w: w.worth, reverse=True)[: self._keep]
+        return True
 
     def sample(
         self, rng: np.random.Generator, count: int

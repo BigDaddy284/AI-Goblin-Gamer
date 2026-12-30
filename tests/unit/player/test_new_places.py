@@ -8,15 +8,7 @@ from door_game import BLANK, DOOR, STEP, Doors, lose_a_life, practice, rewards, 
 from room_game import HIGH, LIVES, START_X, WIDE
 
 from ai_goblin_gamer.adapters import ScreenImage
-from ai_goblin_gamer.player import practice_env
 from ai_goblin_gamer.player.practice_env import LIFE_REWARD, SPOT_EVERY, PracticeEnv
-
-
-@pytest.fixture
-def spots_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tries that are not from the start begin at a trouble spot. (was: they always did;
-    since T-821 half of them begin where a place began, which test_place_begins.py is for)"""
-    monkeypatch.setattr(practice_env, "BEGINS_PLACES", 0)
 
 
 @pytest.mark.parametrize("way", ["Right", "Left"])
@@ -132,7 +124,6 @@ def test_a_try_that_ends_while_the_picture_is_blank_leaves_nothing_to_the_next()
     assert rewards(env, 6, "Right") == [0.0] * 6
 
 
-@pytest.mark.usefixtures("spots_only")
 def test_a_try_from_a_trouble_spot_in_a_new_place_is_counted_from_that_place() -> None:
     game = Doors((1000,))
     env = practice(game, spots=True, seed=3)
@@ -181,7 +172,6 @@ def spot_while(game: Doors, env: PracticeEnv, plain: str) -> None:
     assert env.spots == 1
 
 
-@pytest.mark.usefixtures("spots_only")
 def test_a_spot_kept_in_a_flash_is_still_in_the_same_place() -> None:
     game = Doors((), 0)
     env = practice(game, spots=True, seed=3)

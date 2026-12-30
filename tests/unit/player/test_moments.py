@@ -92,7 +92,7 @@ def test_a_level_got_to_counts_as_a_place_passed() -> None:
     assert game.ram[HEALTH] == FULL
 
 
-def test_a_search_leaves_no_trouble_spot_or_place_and_practice_begins_anew() -> None:
+def test_a_search_leaves_no_trouble_spot_and_practice_begins_anew() -> None:
     env, game = copy_of()
     held = len(game.states)
     for _ in range(30):  # ordinary practice, with moments kept for a trouble spot
@@ -103,7 +103,7 @@ def test_a_search_leaves_no_trouble_spot_or_place_and_practice_begins_anew() -> 
     assert len(game.states) == held
     for _ in range(50):
         env.explore(move(env, OVER))
-    assert (env.spots, env.begins, len(game.states)) == (0, 0, held)
+    assert (env.spots, len(game.states)) == (0, held)
     env.reset()
     assert env.progress == 0
     assert env.moment().moves == (0,) * env.idle_begun

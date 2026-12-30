@@ -6,6 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
 from made_engine import AT, COMMAND, GAME, LIVES, PLAIN, start_file
 
 from ai_goblin_gamer.adapters.engine import EngineAdapter
@@ -25,7 +26,10 @@ A_MAP = ValueMap(
 A_MAP_OF_LIVES = ValueMap(values={"lives": ValueSpec(LIVES, "|u1")}, reward={}, done={})
 
 
-def test_the_farm_practises_on_engine_copies_and_leaves_none_running(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("searches", "learns"), [(0.0, 60.0), (0.5, 0.5)])  # T-830: both
+def test_the_farm_practises_on_engine_copies_and_leaves_none_running(
+    tmp_path: Path, searches: float, learns: float
+) -> None:
     game = tmp_path / "game.nes"
     game.write_bytes(GAME)
     store = LearningStore(tmp_path, GameId("NES", "sha1", "ab" * 20))
@@ -43,11 +47,11 @@ def test_the_farm_practises_on_engine_copies_and_leaves_none_running(tmp_path: P
 
     farm = Farm(
         make, 3, store, A_MAP, rollout=32, checkpoint_seconds=0.0, max_steps=60,
-        free_memory=lambda: 64 << 30, search_seconds=0.0,
+        free_memory=lambda: 64 << 30, search_seconds=searches, learn_seconds=learns,
     )  # fmt: skip
     farm.start()
     try:
-        end = time.monotonic() + 60
+        end = time.monotonic() + 120
         while farm.updates < 3 and time.monotonic() < end:
             time.sleep(0.05)
         programs[1].kill()  # one ends by itself: it is made again and practice goes on

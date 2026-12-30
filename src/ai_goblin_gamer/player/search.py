@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import itertools
 import threading
+from collections import deque
 from collections.abc import Callable, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass
@@ -48,6 +49,7 @@ PLACE_WORTH = 1000.0  # one place further is worth more than all that can be got
 # healthiest moments and hardly got on in 10 minutes; with 150 it got to the same place with 42
 # of 48 health in under 3, and past it.)
 HEALTH_WORTH = 150.0
+LONGEST = 24_000  # moves: a search whose way is this long is over (27 minutes of play)
 GIVE_UP = 8  # times in a row of going back with nothing new to show for it
 BACK_MOST = 20  # rounds
 ROUNDS_KEPT = 60  # to go back to, and where it began: up to 150 MB
@@ -123,10 +125,12 @@ class Search:
         self.stuck = 0  # times in a row it has gone back with nothing new to show for it
         self.best = max(self._rounds[0], key=worth)  # the best moment of the search so far
         self.moves = 0  # played, by all the copies together
+        self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
+        self._found: list[Reached] = []  # what it has found so far
 
     @property
     def over(self) -> bool:
-        return self.stuck >= GIVE_UP
+        return self.stuck >= GIVE_UP or len(self.best.moment.moves) >= LONGEST
 
     @property
     def now(self) -> tuple[Reached, ...]:
@@ -140,20 +144,24 @@ class Search:
         pool: Executor,
         stop: Callable[[], bool] = lambda: False,
         moved: Callable[[int], object] = lambda n: None,
+        enough: Callable[[], bool] = lambda: False,
     ) -> list[int]:
         """Play on once from the moments held; which of ``envs`` failed (what the others found
-        counts). ``stop`` is asked at every move: told so, the round is as if it had not been.
-        ``moved`` is told which of ``envs`` has made a move."""
-        jobs = iter(self._jobs(TRIES))
+        counts). ``stop`` is asked at every move: told so, nothing more comes of the search.
+        ``enough`` is asked before every try: told so, the round is left as it is, and the next
+        call goes on with it, with whichever copies there are then (T-830). ``moved`` is told
+        which of ``envs`` has made a move."""
+        if not self._jobs:
+            self._jobs.extend(self._plan(TRIES))
+        jobs, found = self._jobs, self._found
         handing = threading.Lock()
-        found: list[Reached] = []
         failed: list[int] = []
 
         def work(n: int) -> None:
             try:
-                while not stop():
+                while not stop() and not enough():
                     with handing:
-                        job = next(jobs, None)
+                        job = jobs.popleft() if jobs else None
                     if job is None:
                         return
                     reached, played = self._try(envs[n], job, choose, stop, lambda: moved(n))
@@ -165,11 +173,13 @@ class Search:
                 failed.append(n)
 
         list(pool.map(work, range(len(envs))))
-        if not stop() and (found or len(failed) < len(envs)):
-            self._judge(found)
+        if not stop() and not jobs:
+            self._found = []
+            if found or len(failed) < len(envs):
+                self._judge(found)
         return sorted(failed)
 
-    def _jobs(self, count: int) -> list[_Job]:
+    def _plan(self, count: int) -> list[_Job]:
         """The round's tries, from each moment held in turn: first from each of them as the
         policy would play, then ever more ways of its own."""
         held, rng = self._rounds[-1], self._rng
@@ -223,7 +233,11 @@ class Search:
             self._rounds.append(kept)
             if len(self._rounds) > ROUNDS_KEPT:
                 del self._rounds[1]
-            best = max(self._rounds[-1], key=worth)
+            # One with no health left is most likely lost, only not yet over. It is gone on from
+            # all the same (a game may count off what is left as a level ends), but it is no
+            # find to keep (T-830).
+            alive = [reached for reached in kept if reached.moment.health != 0]
+            best = max(alive, key=worth, default=self.best)
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
                 self.best, self.stuck = best, 0
         elif found and self.ahead < AHEAD_MOST:

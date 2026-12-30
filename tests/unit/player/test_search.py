@@ -83,7 +83,7 @@ def test_it_finds_a_way_past_the_spikes_that_the_policy_walks_into(
 
 def test_worth_is_places_then_pay_with_the_health_left() -> None:
     here = copy_of().moment()
-    further = replace(here.here, passed=1)
+    further = replace(here.here, passed=1, sure=1)
     healthy, hurt = at(here, 50.0, health=1.0), at(here, 50.0, health=0.5)
     assert worth(healthy) > worth(hurt)
     assert worth(at(here, 0.0, health=0.1, here=further)) > worth(at(here, 500.0, health=1.0))

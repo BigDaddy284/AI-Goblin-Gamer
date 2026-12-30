@@ -7,79 +7,31 @@ import itertools
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from line_game import MAP as LINE_MAP
 from line_game import Line
-from spike_game import MAP, Spikes
+from spike_farm import HOLD, ROLLOUT, Copies, farm_of, stop_every_farm, store_of, wait_for
+from spike_game import Spikes
 
-from ai_goblin_gamer.adapters import EmulatorAdapter
-from ai_goblin_gamer.core import AdapterError, GameId
-from ai_goblin_gamer.player.farm import Farm
+from ai_goblin_gamer.core import AdapterError
+from ai_goblin_gamer.player.practice_env import SPOT_KEEP, SPOTS_MOST, moves_for
 from ai_goblin_gamer.player.search import HEALTH_WORTH
 from ai_goblin_gamer.player.self_imitation import Memory
 from ai_goblin_gamer.storage.learning import LearningStore, Run
-from ai_goblin_gamer.understanding.value_maps import ValueMap
-
-ROLLOUT, HOLD, GB = 8, 4, 1 << 30
-_MADE: list[Farm] = []
 
 
 @pytest.fixture(autouse=True)
 def _every_farm_is_stopped() -> Iterator[None]:
     yield
-    while _MADE:
-        _MADE.pop().stop()
+    stop_every_farm()
 
 
 @pytest.fixture
 def store(tmp_path: Path) -> LearningStore:
     return store_of(tmp_path, Spikes())
-
-
-def store_of(folder: Path, game: EmulatorAdapter) -> LearningStore:
-    game.connect()
-    game.take_over()
-    store = LearningStore(folder, GameId("TEST", "crc32", "825a0001"))
-    game.save_state_file(store.start_path)
-    return store
-
-
-class Copies:
-    def __init__(self, kind: Callable[[], EmulatorAdapter] = Spikes) -> None:
-        self.kind = kind
-        self.made: list[tuple[int, EmulatorAdapter]] = []
-
-    def __call__(self, index: int) -> EmulatorAdapter:
-        game = self.kind()
-        game.connect()
-        self.made.append((index, game))
-        return game
-
-
-def farm_of(
-    store: LearningStore, copies: Copies, the_map: ValueMap = MAP, **settings: object
-) -> Farm:
-    chosen = {
-        "rollout": ROLLOUT,
-        "checkpoint_seconds": 0.0,
-        "search_seconds": 1.0,
-        "learn_seconds": 0.2,
-        "free_memory": lambda: 64 * GB,
-        **settings,
-    }
-    farm = Farm(copies, 3, store, the_map, **chosen)  # type: ignore[arg-type]
-    _MADE.append(farm)
-    return farm
-
-
-def wait_for(what: Callable[[], object], seconds: float = 120.0) -> None:
-    end = time.monotonic() + seconds
-    while not what():
-        assert time.monotonic() < end, "waited too long"
-        time.sleep(0.01)
 
 
 def test_it_searches_and_learns_in_turns_and_the_best_run_plays_again(
@@ -101,14 +53,14 @@ def test_it_searches_and_learns_in_turns_and_the_best_run_plays_again(
     game = Spikes()
     game.connect()
     game.load_state_file(store.start_path)
-    from ai_goblin_gamer.player.practice_env import moves_for  # noqa: PLC0415
-
     moves = moves_for(game.capabilities.buttons)
     for move in best.moves:
         game.play_step(moves[move], best.hold)
     assert game.x == best.progress
     assert game.ram[0x21] == best.levels
-    assert all(len(game.states) == 0 for _, game in copies.made if isinstance(game, Spikes))
+    # of the thousands of moments passed on none is left; only what the try put by has kept (T-830)
+    kept = [len(game.states) for _, game in copies.made if isinstance(game, Spikes)]
+    assert max(kept) <= 2 * SPOT_KEEP + SPOTS_MOST
 
 
 def test_time_and_frames_searched_count_as_practice(store: LearningStore) -> None:

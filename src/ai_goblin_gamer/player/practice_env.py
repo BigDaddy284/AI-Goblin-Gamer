@@ -116,6 +116,15 @@ ALIKE_SHARE = 0.9  # and the pictures are alike if this share of their points is
 # brighter for this many steps: all pictures that are nearly black look the same.
 SETTLED = 3
 LEVEL_REWARD = 5.0
+# What the search goes by (T-830). A new place is one it has surely got to once this much ground
+# was gained in it, or it has lasted this many moves: between a fatal hit and the life it costs
+# a game may put up a screen of its own, which is no place further.
+PLACE_GROUND = 16
+PLACE_SURE = 60
+# And points pay it only so much until the way has gone on by as much ground as STRETCH pays
+# for: where enemies keep coming back it would stand and gather points for ever.
+POINTS_MOST = 5.0
+STRETCH = 8.0
 LIFE_REWARD = -3.0
 MAIN_MEMORY = "RAM"
 _DIRECTIONS = ("Up", "Down", "Left", "Right")
@@ -210,6 +219,9 @@ class _Ground:
     begun: list[tuple[Picture, int]] = field(default_factory=list)
     share: float = 1.0  # how much this place's ground counts: less each time it comes up
     passed: int = 0  # how many new places the try has come to, since the starting point
+    sure: int = 0  # and how many of them it has surely got to (T-830)
+    lasted: int = 0  # moves made in this place
+    tops: dict[str, int] = field(default_factory=dict)  # the highest of each level value
     # From when the picture goes plain until the place it comes back with is known: the last
     # picture that showed something, big and small, and the memory with it (if there was one);
     # how strong the new picture is, and for how many steps it has got no stronger.
@@ -221,8 +233,14 @@ class _Ground:
     def copy(self) -> _Ground:
         kept = replace(self)
         kept.place, kept.far, kept.placed = self.place[:], self.far[:], self.placed[:]
-        kept.begun = self.begun[:]
+        kept.begun, kept.tops = self.begun[:], dict(self.tops)
         return kept
+
+    def last(self) -> None:
+        """One more move was made here."""
+        self.lasted += 1
+        if self.lasted >= PLACE_SURE or max(self.far) >= PLACE_GROUND:
+            self.sure = self.passed
 
     def settles(self, contrast: int) -> bool:
         """Whether a place whose picture is this strong by now is fully shown."""
@@ -251,11 +269,13 @@ class Moment:
     health: float | None
     ground: tuple[int, ...]  # the bytes the ground is counted by
     here: _Ground = field(repr=False)
+    full: int = 0  # the health that ``health`` is the share of
+    stretch: tuple[float, float] = (0.0, 0.0)  # what points and ground paid the search lately
 
     @property
     def passed(self) -> int:
-        """How many new places had been come to since the starting point."""
-        return self.here.passed
+        """How many new places had surely been got to since the starting point."""
+        return self.here.sure
 
     @property
     def attempt(self) -> Attempt:
@@ -267,6 +287,19 @@ class Moment:
     def seen(self) -> Picture:
         """The pictures the learner sees there."""
         return np.concatenate(self.frames)
+
+
+@dataclass(frozen=True, eq=False)
+class _PutBy:
+    """A try put by while the search has the copy (T-830), and all that practice counts of it."""
+
+    moment: Moment
+    counted: tuple[int, int, int]  # steps, idle, and the step ground was last gained at
+    idle_begun: int
+    from_start: bool
+    spot: StateHandle | None
+    heat: float
+    moments: list[tuple[int, StateHandle, _Ground]]
 
 
 def _whole(value: object, name: str, least: int, most: int | None = None) -> int:
@@ -292,7 +325,7 @@ def _true(rule: DoneRule, value: int) -> bool:
 
 
 class PracticeEnv:
-    def __init__(  # noqa: PLR0913
+    def __init__(  # noqa: PLR0913, PLR0915
         self,
         adapter: EmulatorAdapter,
         value_map: ValueMap,
@@ -359,6 +392,9 @@ class PracticeEnv:
         self._strikes: dict[str, int] = {}  # by a spot's id: its tries in a row that were no use
         self._spot: StateHandle | None = None  # the spot this try began at
         self.along: Sequence[Moment] = ()  # moments of the ways found, for tries to begin at
+        self._aside: _PutBy | None = None  # the try the search came between
+        self._points = 0.0  # what the latest move's points paid
+        self._stretch = (0.0, 0.0)  # what points and ground paid the search lately
         self._from_start = True
         # moves played from the start and not, and of those not, from along a way and from spots
         self._played, self._apart = {True: 0, False: 0}, {True: 0, False: 0}
@@ -399,6 +435,7 @@ class PracticeEnv:
 
     def let_go(self) -> None:
         """Free every moment and spot this practice kept (not the starting point)."""
+        self._drop_aside()
         kept = [*(handle for _, handle, _ in self._moments), *self._spots]
         self._moments, self._spots, self._strikes, self._spot = [], [], {}, None
         self._spot_ground = {}
@@ -414,14 +451,19 @@ class PracticeEnv:
         while len(self._moments) > SPOT_KEEP:
             self._release(self._moments.pop(0)[1])
 
+    def _ways_on(self) -> Sequence[Moment]:
+        """The moments a try can begin at along a way: none where a moment can't come in."""
+        return self.along if self.searchable else ()
+
     def _begin_apart(self) -> StateHandle | Moment:
         """Where a try that is not from the start begins: along a way found, or at a trouble
         spot; for a spot ``_here`` is then where the game was."""
-        if not (self.along and self._spots):
+        ways = self._ways_on()
+        if not (ways and self._spots):
             self._apart = {True: 0, False: 0}
         along, spots = self._apart[True], self._apart[False]
-        if self.along and (not self._spots or along * (1 - WAY_SHARE) <= spots * WAY_SHARE):
-            return self.along[int(self._rng.integers(len(self.along)))]
+        if ways and (not self._spots or along * (1 - WAY_SHARE) <= spots * WAY_SHARE):
+            return ways[int(self._rng.integers(len(ways)))]
         self._spot = spot = self._spots[int(self._rng.integers(len(self._spots)))]
         if self._rng.random() < HOT_SHARE:
             self.heat = SPOT_HEAT
@@ -480,7 +522,8 @@ class PracticeEnv:
         found (``at_start``: the starting point and no other); its first picture,
         (STACK * 3, SIDE, SIDE): each frame's red, green and blue in turn. From the starting
         point it begins with ``idle`` steps of nothing, or with a few if that is not said."""
-        apart = bool(self._spots or self.along)
+        self._leave_try()
+        apart = bool(self._spots or self._ways_on())
         if not apart:
             self._played = {True: 0, False: 0}
         from_start, others = self._played[True], self._played[False]
@@ -508,7 +551,8 @@ class PracticeEnv:
             screen = self._adapter.play_step(frozenset(), self._hold)
         self._values = self._read()
         if self._from_start and self._map.health_name is not None:
-            self._full = self._values[self._map.health_name]
+            # a bar still empty on the first picture is not what a full one reads
+            self._full = self._values[self._map.health_name] or self._full
         self._health = 1.0
         self._see_health()
         # An end rule already true at the start says nothing about this attempt.
@@ -519,6 +563,7 @@ class PracticeEnv:
         }
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
+        self._stretch = (0.0, 0.0)
         self._made = [0] * self.idle_begun
         picture = shrink(screen)
         self._begin_ground(screen, picture)
@@ -583,6 +628,7 @@ class PracticeEnv:
             found = self._ground(memory, screen, picture)
             if not lost:  # a view the game puts back as the go is lost is no ground (T-807)
                 reward += found
+        self._here.last()
         self._made.append(int(move))
         self._steps += 1
         self._idle = 0 if reward > 0 else self._idle + 1
@@ -627,6 +673,8 @@ class PracticeEnv:
             health=self.health,
             ground=self._counted_by(),
             here=self._here.copy(),
+            full=self._full,
+            stretch=self._stretch,
         )
 
     def go_to(self, moment: Moment) -> Picture:
@@ -644,6 +692,7 @@ class PracticeEnv:
         self._values, self._ram, self._rules = moment.values, moment.memory, moment.rules
         self._made = list(moment.moves)
         self._progress, self._score, self._levels = moment.progress, moment.score, moment.levels
+        self._full, self._stretch = moment.full, moment.stretch
         self._health = 1.0 if moment.health is None else moment.health
         self._here = moment.here.copy()
         self._steps = self._idle = self._gained_at = 0
@@ -669,9 +718,48 @@ class PracticeEnv:
     def explore(self, move: int) -> tuple[Picture, float, bool]:
         """Play one move of a search: the pictures after it, its pay, and whether the go is
         over (lost, or ended by the map's own rule). Another try is not begun, and neither
-        idling nor a try's length ends it: that is for the search to judge."""
+        idling nor a try's length ends it: that is for the search to judge. Where there is
+        ground to gain points pay only so much until more of it is gained (T-830)."""
         reward, lost, ended = self._go(move)
+        if self._map.progress_names or self._counts != (None, None):
+            before, ground = self._stretch
+            ground += max(0.0, reward - self._points - (LIFE_REWARD if lost else 0.0))
+            counted = min(self._points, max(0.0, POINTS_MOST - before))
+            reward -= self._points - counted
+            on = ground >= STRETCH
+            self._stretch = (0.0, 0.0) if on else (before + counted, ground)
         return np.concatenate(self._frames), reward, lost or ended
+
+    def put_by(self) -> Picture:
+        """Keep the try that is under way, for ``take_up`` to go on with it when the search
+        has had its turn; the pictures of it now."""
+        self._drop_aside()
+        moment = self.moment()
+        counted = (self._steps, self._idle, self._gained_at)
+        moments, self._moments = self._moments, []
+        self._aside = _PutBy(
+            moment, counted, self.idle_begun, self._from_start, self._spot, self.heat, moments
+        )
+        return moment.seen
+
+    def take_up(self) -> Picture:
+        """Go on with the try put by: the pictures of it. A new try if there is none."""
+        aside, self._aside = self._aside, None
+        if aside is None:
+            return self.reset()
+        try:
+            seen = self.go_to(aside.moment)
+        finally:
+            self._moments = aside.moments
+        self._steps, self._idle, self._gained_at = aside.counted
+        self.idle_begun, self._from_start = aside.idle_begun, aside.from_start
+        self._spot, self.heat = aside.spot, aside.heat
+        return seen
+
+    def _drop_aside(self) -> None:
+        aside, self._aside = self._aside, None
+        for _, handle, _ in [] if aside is None else aside.moments:
+            self._release(handle)
 
     def _leave_try(self) -> None:
         """Let go of what this try kept: it does not go on."""
@@ -723,7 +811,9 @@ class PracticeEnv:
             begun.append((picture, 1))
             passed += 1
         placed = [count is not None for count in self._counts]
-        self._here = _Ground(placed=placed, begun=begun, share=1 / times, passed=passed)
+        self._here = _Ground(
+            placed=placed, begun=begun, share=1 / times, passed=passed, sure=self._here.sure
+        )
 
     def _same_place(self, screen: ScreenImage, picture: Picture) -> bool:
         """Whether the picture that is back shows the place it showed before it went plain (a
@@ -814,7 +904,7 @@ class PracticeEnv:
 
     def _reward(self, before: dict[str, int], now: dict[str, int]) -> tuple[float, bool]:
         a_map = self._map
-        reward = 0.0
+        reward = self._points = 0.0
         for name in a_map.progress_names:
             gained = now[name] - before[name]
             if a_map.values[name].size == 1:  # a one-byte count that went round
@@ -825,14 +915,19 @@ class PracticeEnv:
         for name in a_map.score_names:
             gained = now[name] - before[name]
             if gained > 0:
-                reward += min(1.0, 0.2 * math.log1p(gained))
+                self._points += min(1.0, 0.2 * math.log1p(gained))
                 self._score += gained
+        reward += self._points
         for name in a_map.level_names:
             if 0 < now[name] - before[name] < 4:
                 reward += LEVEL_REWARD
                 self._levels += 1
-                if self._counts == (None, None):  # else the picture tells where one begins
+                top = self._here.tops.get(name, before[name])
+                # else the picture tells where one begins; and back and forth is no further
+                if self._counts == (None, None) and now[name] > top:
                     self._here.passed += 1
+                    self._here.sure = self._here.passed
+                self._here.tops[name] = max(top, now[name])
         lives = a_map.lives_name
         lost = lives is not None and now[lives] < before[lives]
         return (reward + LIFE_REWARD if lost else reward), lost

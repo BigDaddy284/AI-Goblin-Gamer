@@ -991,7 +991,12 @@ class Farm:
         if self._search is None:
             return
         best = self._search.best.moment
-        health = "" if best.health is None else f", {round(100 * best.health)}% of its health left"
+        health = ""
+        if best.health is not None:
+            left, lost = round(100 * best.health), round(100 * best.hurt)
+            health = f", {left}% of its health left and {lost}% of a full bar lost on the way"
+        if self._search.working_back:
+            health += " (working back from the end of a floor, for fewer hits)"
         _LOG.info(
             "Search %d: its best moment is %d far, %d new places on%s; %d moves tried, "
             "gone back %d times since it last got further.",

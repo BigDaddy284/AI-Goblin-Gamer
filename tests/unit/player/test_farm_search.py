@@ -18,7 +18,6 @@ from spike_game import Spikes
 
 from ai_goblin_gamer.core import AdapterError
 from ai_goblin_gamer.player.practice_env import SPOT_KEEP, SPOTS_MOST, moves_for
-from ai_goblin_gamer.player.search import HEALTH_WORTH
 from ai_goblin_gamer.player.self_imitation import Memory
 from ai_goblin_gamer.storage.learning import LearningStore, Run
 
@@ -102,7 +101,8 @@ def test_the_search_goes_on_in_its_next_turn(
     assert search is not None
     said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Search ")]
     assert said
-    assert "% of its health left" in said[-1]
+    assert "% of its health left and " in said[-1]
+    assert "% of a full bar lost on the way" in said[-1]
     begun = {line.split(":")[0] for line in said}
     assert begun == {f"Search {n}" for n in range(1, farm._searches + 1)}
     assert farm._searches < farm.updates  # not one a turn
@@ -296,7 +296,7 @@ def test_the_best_run_is_followed_again_after_the_app_is_started_again(
         return
     assert [way.search for way in ways] == [0]
     assert len(ways[0].moments) == 1
-    assert ways[0].worth == pytest.approx(248 / 8 + HEALTH_WORTH)
+    assert ways[0].worth == pytest.approx(248 / 8)  # T-831, was: and all the health left
 
 
 def test_a_search_that_has_got_nowhere_leaves_no_way(store: LearningStore) -> None:

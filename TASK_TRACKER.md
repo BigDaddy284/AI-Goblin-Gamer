@@ -4993,3 +4993,8 @@ Second fix of the user's five hours on our side (see T-802).
 - **Acceptance criteria:** (1) `hurt` is all the health lost since the starting point, those healed since too; a step that brings points loses none (a game may count off what is left at a level's end); it goes with the moment; (2) the search's worth is places, pay, less the health lost; (3) once a new place is surely got to, the way through the place before is worked over from its end backwards: a try counts if it gets there too with less lost; the way is then that one, and it is worked on further; (4) a floor that has still cost over a quarter of the health is searched again from its beginning, three times in all, and the way that lost least is gone on from; a floor not got through again is gone on from as it was; (5) working back can be cut, stopped and paused as a round can, a failed copy is named, and a way that does not play again the same is left as it is; (6) what is found is one way from the starting point, move by move; (7) without health in the map nothing is worked over.
 - **Test plan:** `tests/unit/player/test_backwards.py` (9 tests), `test_search.py`.
 - **Changed tests:** `test_search.py`: worth goes by the health lost, was: left; the rounds are kept from the beginning of the floor, was: of the search.
+
+## T-832: version 0.2.0rc23
+
+- **Objective:** hand T-831 to the user as a build.
+- **Acceptance criteria:** the version is 0.2.0rc23 everywhere; whole suite, lint, format and types pass; a fresh review; CI green on Windows and Linux; the self-check passes on both Windows builds; GitHub keeps rc23, rc22 and rc21.

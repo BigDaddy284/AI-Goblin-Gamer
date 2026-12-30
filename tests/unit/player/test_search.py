@@ -22,6 +22,7 @@ from ai_goblin_gamer.player.search import (
     best_of,
     worth,
 )
+from ai_goblin_gamer.understanding.value_maps import ValueMap
 
 
 @pytest.fixture
@@ -30,11 +31,11 @@ def pool() -> Iterator[ThreadPoolExecutor]:
         yield pool
 
 
-def copy_of(seed: int = 0) -> PracticeEnv:
+def copy_of(seed: int = 0, the_map: ValueMap = MAP) -> PracticeEnv:
     game = Spikes()
     game.connect()
     game.take_over()
-    env = PracticeEnv(game, MAP, game.save_state(), seed=seed)
+    env = PracticeEnv(game, the_map, game.save_state(), seed=seed)
     env.reset()
     return env
 
@@ -81,13 +82,14 @@ def test_it_finds_a_way_past_the_spikes_that_the_policy_walks_into(
     assert again.moment().memory == best.memory
 
 
-def test_worth_is_places_then_pay_with_the_health_left() -> None:
+def test_worth_is_places_then_pay_less_the_health_lost_on_the_way() -> None:
+    # T-831, was: with the health left, which is full again on the next floor
     here = copy_of().moment()
     further = replace(here.here, passed=1, sure=1)
-    healthy, hurt = at(here, 50.0, health=1.0), at(here, 50.0, health=0.5)
+    healthy, hurt = at(here, 50.0, hurt=0.0), at(here, 50.0, hurt=0.5)
     assert worth(healthy) > worth(hurt)
-    assert worth(at(here, 0.0, health=0.1, here=further)) > worth(at(here, 500.0, health=1.0))
-    assert worth(at(here, 51.0, health=1.0)) > worth(healthy)
+    assert worth(at(here, 0.0, hurt=0.9, here=further)) > worth(at(here, 500.0))
+    assert worth(at(here, 51.0)) > worth(healthy)
     # a game whose map says nothing of health is judged by the rest
     assert worth(at(here, 50.0, health=None)) == worth(healthy)
 
@@ -96,7 +98,7 @@ def test_the_best_are_kept_with_none_twice_and_no_parent_taking_over() -> None:
     here = copy_of().moment()
     favoured = [at(here, 100.0 + n, 0, memory=bytes([n]), health=1.0) for n in range(20)]
     others = [at(here, 10.0 * k, k, memory=bytes([50 + k]), health=1.0) for k in (1, 2, 3)]
-    reckless = at(here, 240.0, 1, memory=b"far", health=0.1)
+    reckless = at(here, 240.0, 1, memory=b"far", health=0.1, hurt=0.9)
     twin = at(here, favoured[-1].paid, 2, memory=favoured[-1].moment.memory, health=1.0)
     kept = best_of([*favoured, *others, reckless, twin])
     assert len(kept) == KEPT
@@ -111,8 +113,8 @@ def test_the_best_are_kept_with_none_twice_and_no_parent_taking_over() -> None:
 
 def test_one_with_no_health_left_is_gone_on_from_only_if_there_is_no_better() -> None:
     here = copy_of().moment()
-    dying = at(here, 60.0, 1, memory=b"dying", health=0.0)
-    alive = [at(here, float(n), n, memory=bytes([n]), health=0.5) for n in range(KEPT)]
+    dying = at(here, 60.0, 1, memory=b"dying", health=0.0, hurt=1.0)
+    alive = [at(here, float(n), n, memory=bytes([n]), health=0.5, hurt=0.5) for n in range(KEPT)]
     assert dying not in best_of([dying, *alive], KEPT)
     assert dying in best_of([dying, *alive[:3]])
 
@@ -152,7 +154,8 @@ def test_only_so_many_rounds_are_kept_and_where_it_began(
     pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(search_module, "ROUNDS_KEPT", 3)
-    envs = [copy_of()]
+    values = {name: spec for name, spec in MAP.values.items() if name != "level"}
+    envs = [copy_of(the_map=replace(MAP, values=values))]  # one floor without an end
     over_them = move(envs[0], "A", "Right")
     begin = envs[0].moment()
     search = Search([begin])

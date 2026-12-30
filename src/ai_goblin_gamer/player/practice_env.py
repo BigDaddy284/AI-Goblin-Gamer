@@ -270,6 +270,7 @@ class Moment:
     ground: tuple[int, ...]  # the bytes the ground is counted by
     here: _Ground = field(repr=False)
     full: int = 0  # the health that ``health`` is the share of
+    hurt: float = 0.0  # the shares of it lost on the way here, those healed since too (T-831)
     stretch: tuple[float, float] = (0.0, 0.0)  # what points and ground paid the search lately
 
     @property
@@ -371,6 +372,7 @@ class PracticeEnv:
         self._rules: dict[str, DoneRule] = {}
         self._full = 0  # the health a try from the starting point begins with (T-823)
         self._health = 1.0  # the share of it left, as last read
+        self.hurt = 0.0  # the shares of it lost so far in this try
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._made: list[int] = []  # this try's moves so far
@@ -426,6 +428,11 @@ class PracticeEnv:
         """The share left of the health a try begins with at the starting point, from the
         value map (T-823); None where the map does not say, or it is nothing there."""
         return self._health if self._full > 0 else None
+
+    @property
+    def passed(self) -> int:
+        """How many new places this try has surely got to since the starting point."""
+        return self._here.sure
 
     @property
     def ground(self) -> tuple[GroundCount | None, GroundCount | None]:
@@ -563,7 +570,7 @@ class PracticeEnv:
         }
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
-        self._stretch = (0.0, 0.0)
+        self._stretch, self.hurt = (0.0, 0.0), 0.0
         self._made = [0] * self.idle_begun
         picture = shrink(screen)
         self._begin_ground(screen, picture)
@@ -617,9 +624,11 @@ class PracticeEnv:
         picture = shrink(screen)
         memory = self._ram
         before, now = self._values, self._read()
-        self._values = now
+        self._values, well = now, self._health
         self._see_health()
         reward, lost = self._reward(before, now)
+        if not self._points:  # a game may count off for points what is left at a level's end
+            self.hurt += max(0.0, well - self._health)
         ended = [name for name, rule in self._rules.items() if _true(rule, now[name])]
         if not lost and any(name in self._losing for name in ended):
             lost = True  # the game's own rule ended the go: a lost go, as a lost life is
@@ -674,6 +683,7 @@ class PracticeEnv:
             ground=self._counted_by(),
             here=self._here.copy(),
             full=self._full,
+            hurt=self.hurt,
             stretch=self._stretch,
         )
 
@@ -692,7 +702,7 @@ class PracticeEnv:
         self._values, self._ram, self._rules = moment.values, moment.memory, moment.rules
         self._made = list(moment.moves)
         self._progress, self._score, self._levels = moment.progress, moment.score, moment.levels
-        self._full, self._stretch = moment.full, moment.stretch
+        self._full, self._stretch, self.hurt = moment.full, moment.stretch, moment.hurt
         self._health = 1.0 if moment.health is None else moment.health
         self._here = moment.here.copy()
         self._steps = self._idle = self._gained_at = 0

@@ -22,11 +22,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ai_goblin_gamer.core import GoblinError, InvalidValueError
-from ai_goblin_gamer.player.practice_env import Moment, Picture, PracticeEnv
+from ai_goblin_gamer.core import InvalidValueError
+from ai_goblin_gamer.player.backwards import Backwards
+from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
+from ai_goblin_gamer.player.rounds import HEATS, STRAYS, TRIES, Choose, Reached, Strays, share_out
 
 __all__ = [
     "AHEAD_MOST",
+    "CLEAN",
+    "FLOOR_TRIES",
     "GIVE_UP",
     "KEPT",
     "ROUND_MOVES",
@@ -42,7 +46,6 @@ ROUND_MOVES = 24  # how far a round plays on: 1.6 seconds of play
 AHEAD_MOST = 384  # and how far at most, when nothing nearer pays
 KEPT = 8  # moments gone on from
 STAYING = 2  # of those gone on from, how many stay in the running with what a round finds
-TRIES = 72  # a round, however many copies play them
 WORTH_GOING_ON = 1.5  # pay: a round that gains less has gained nothing (12 pixels of ground)
 PLACE_WORTH = 1000.0  # one place further is worth more than all that can be got in one
 # All of the health, in pay: as much as 1,200 pixels of ground. (With 300 the search kept to its
@@ -53,31 +56,18 @@ LONGEST = 24_000  # moves: a search whose way is this long is over (27 minutes o
 GIVE_UP = 8  # times in a row of going back with nothing new to show for it
 BACK_MOST = 20  # rounds
 ROUNDS_KEPT = 60  # to go back to, and where it began: up to 150 MB
-# How a try strays from the policy: how hot its moves are drawn, and the chance at each move of
-# holding one at random for up to STRAY_MOST moves.
-HEATS = (1.0, 1.5, 2.0, 3.0)
-STRAYS = (0.0, 0.05, 0.1, 0.2, 0.3)
-STRAY_MOST = 8
-
-Choose = Callable[[Picture, float], int]
-
-
-@dataclass(frozen=True, eq=False)
-class Reached:
-    """A moment the search got to: what was paid on the way there since the search began, and
-    the number of the moment it was gone on from (None for one the search began at)."""
-
-    moment: Moment
-    paid: float
-    number: int = 0
-    parent: int | None = None
+# T-831: a floor (a new place) got through with hits is worked over (``Backwards``). When it has
+# then still cost more than CLEAN of all the health it is searched again from its beginning, up
+# to FLOOR_TRIES times in all, and the way that lost least is gone on from.
+CLEAN = 0.25
+FLOOR_TRIES = 3
 
 
 def worth(reached: Reached) -> float:
-    """Places first, then pay, with the health left counted in."""
+    """Places first, then pay, less all the health lost on the way (T-831; it was the health
+    left, which says nothing of a floor once it is full again on the next)."""
     moment = reached.moment
-    health = 1.0 if moment.health is None else moment.health
-    return PLACE_WORTH * moment.passed + reached.paid + HEALTH_WORTH * health
+    return PLACE_WORTH * moment.passed + reached.paid - HEALTH_WORTH * moment.hurt
 
 
 def _same(one: Reached, other: Reached) -> bool:
@@ -125,6 +115,9 @@ class Search:
         self.stuck = 0  # times in a row it has gone back with nothing new to show for it
         self.best = max(self._rounds[0], key=worth)  # the best moment of the search so far
         self.moves = 0  # played, by all the copies together
+        self._seeds = itertools.count(seed)
+        self._back: Backwards | None = None  # the floor being worked over
+        self._arrivals: list[Reached] = []  # the ways through this floor found so far
         self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
         self._found: list[Reached] = []  # what it has found so far
 
@@ -136,6 +129,11 @@ class Search:
     def now(self) -> tuple[Reached, ...]:
         """The moments the next round goes on from."""
         return tuple(self._rounds[-1])
+
+    @property
+    def working_back(self) -> bool:
+        """Whether a floor that was got through is being worked over."""
+        return self._back is not None
 
     def round(
         self,
@@ -151,33 +149,30 @@ class Search:
         ``enough`` is asked before every try: told so, the round is left as it is, and the next
         call goes on with it, with whichever copies there are then (T-830). ``moved`` is told
         which of ``envs`` has made a move."""
+        if self._back is not None:
+            back, before = self._back, self._back.moves
+            failed = back.round(envs, choose, pool, stop, moved, enough)
+            self.moves += back.moves - before
+            if back.over:
+                self._arrived(back.best)
+            return failed
         if not self._jobs:
             self._jobs.extend(self._plan(TRIES))
-        jobs, found = self._jobs, self._found
-        handing = threading.Lock()
-        failed: list[int] = []
+        counting = threading.Lock()
 
-        def work(n: int) -> None:
-            try:
-                while not stop() and not enough():
-                    with handing:
-                        job = jobs.popleft() if jobs else None
-                    if job is None:
-                        return
-                    reached, played = self._try(envs[n], job, choose, stop, lambda: moved(n))
-                    with handing:
-                        self.moves += played
-                        if reached is not None:
-                            found.append(reached)
-            except GoblinError:
-                failed.append(n)
+        def play(n: int, job: _Job) -> None:
+            reached, played = self._try(envs[n], job, choose, stop, lambda: moved(n))
+            with counting:
+                self.moves += played
+                if reached is not None:
+                    self._found.append(reached)
 
-        list(pool.map(work, range(len(envs))))
-        if not stop() and not jobs:
-            self._found = []
+        failed = share_out(self._jobs, envs, play, pool, lambda: stop() or enough())
+        if not stop() and not self._jobs:
+            found, self._found = self._found, []
             if found or len(failed) < len(envs):
                 self._judge(found)
-        return sorted(failed)
+        return failed
 
     def _plan(self, count: int) -> list[_Job]:
         """The round's tries, from each moment held in turn: first from each of them as the
@@ -203,18 +198,14 @@ class Search:
     ) -> tuple[Reached | None, int]:
         """Play on from the job's moment: where it got to, or None if it died on the way (or
         was told to stop), and how many moves it played."""
-        seen, paid, held, move = env.go_to(job.reached.moment), job.reached.paid, 0, 0
+        seen, paid = env.go_to(job.reached.moment), job.reached.paid
+        strays = Strays(job.rng, job.stray)
         for played in range(self.ahead):
             if stop():
                 return None, played
-            if held:
-                held -= 1
-            elif job.rng.random() < job.stray:
-                move = int(job.rng.integers(len(env.moves)))
-                held = int(job.rng.integers(STRAY_MOST))
-            else:
-                move = choose(seen, job.heat)
-            seen, pay, over = env.explore(move)
+            seen, pay, over = env.explore(
+                strays.next(len(env.moves), lambda seen=seen: choose(seen, job.heat))  # type: ignore[misc]
+            )
             paid += pay
             moved()
             if over:
@@ -240,10 +231,59 @@ class Search:
             best = max(alive, key=worth, default=self.best)
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
                 self.best, self.stuck = best, 0
+            through = [reached for reached in alive if reached.moment.passed > self._passed]
+            if through:
+                self._through(max(through, key=worth))
         elif found and self.ahead < AHEAD_MOST:
             self.ahead *= 2
         else:
             self.ahead = ROUND_MOVES
             self.stuck += 1
+            if self.stuck >= GIVE_UP and self._arrivals:
+                self._go_on()  # this floor is not got through again: as well as it was, then
+                return
             back = int(self._rng.integers(1, 2 + min(BACK_MOST, 2 * self.stuck)))
             del self._rounds[max(1, len(self._rounds) - back) :]
+
+    # --- floor by floor (T-831) ---------------------------------------------------------------
+
+    @property
+    def _passed(self) -> int:
+        """The places passed where the floor under way began."""
+        return self._rounds[0][0].moment.passed
+
+    def _begun(self, end: Reached) -> Reached:
+        """Of the moments the floor began at, the one that ``end`` was come to from."""
+        moves = end.moment.moves
+        before = [
+            begin
+            for begin in self._rounds[0]
+            if begin.moment.moves == moves[: len(begin.moment.moves)]
+        ]
+        return max(before, key=lambda begin: len(begin.moment.moves))
+
+    def _through(self, end: Reached) -> None:
+        """The floor was got through: work it over if that took any hits."""
+        back = Backwards(self._begun(end), end, seed=next(self._seeds))
+        if back.over:
+            self._arrived(end)
+        else:
+            self._back = back
+
+    def _arrived(self, end: Reached) -> None:
+        """A way through the floor, as good as it gets: go on from it, or search again."""
+        self._back = None
+        self._arrivals.append(end)
+        lost = end.moment.hurt - self._begun(end).moment.hurt
+        if lost > CLEAN and len(self._arrivals) < FLOOR_TRIES:
+            del self._rounds[1:]
+            self.ahead, self.stuck = ROUND_MOVES, 0
+        else:
+            self._go_on()
+
+    def _go_on(self) -> None:
+        """The next floor, from the way through this one that lost least."""
+        best = min(self._arrivals, key=lambda end: (end.moment.hurt, len(end.moment.moves)))
+        self._rounds, self._arrivals = [[best]], []
+        self.ahead, self.stuck = ROUND_MOVES, 0
+        self.best = best

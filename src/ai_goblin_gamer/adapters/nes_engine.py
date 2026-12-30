@@ -262,6 +262,8 @@ class _Copy:
             b"M": self._begin,
             b"G": self._give,
             b"V": self._view,
+            b"X": self._pass,
+            b"I": self._take,
         }.get(asked)
         if does is None:
             raise AdapterError(f"unknown request {asked!r}")
@@ -302,6 +304,21 @@ class _Copy:
     def _forget(self, what: bytes) -> bytes:
         del self._states[struct.unpack("<I", what)[0]]
         return b""
+
+    def _pass(self, what: bytes) -> bytes:
+        """A kept state whole, with the picture it was kept at, for another copy (T-824)."""
+        state, shown = self._states[struct.unpack("<I", what)[0]]
+        return struct.pack("<I", len(state)) + state + shown
+
+    def _take(self, what: bytes) -> bytes:
+        """Keep a state another copy passed on."""
+        size = struct.unpack_from("<I", what)[0] if len(what) >= 4 else 0
+        state, shown = what[4 : 4 + size], what[4 + size :]
+        if not state or len(shown) != WIDTH * HEIGHT * 3:
+            raise AdapterError("the state is not a whole one")
+        number = next(self._numbers)
+        self._states[number] = (state, shown)
+        return struct.pack("<I", number)
 
     def _begin(self, what: bytes) -> bytes:
         engine, state = self._opened(), start_point(Path(what.decode("utf-8")))

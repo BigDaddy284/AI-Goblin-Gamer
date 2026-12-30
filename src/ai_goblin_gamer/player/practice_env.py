@@ -259,7 +259,7 @@ def _true(rule: DoneRule, value: int) -> bool:
 
 
 class PracticeEnv:
-    def __init__(  # noqa: PLR0913
+    def __init__(  # noqa: PLR0913, PLR0915
         self,
         adapter: EmulatorAdapter,
         value_map: ValueMap,
@@ -303,6 +303,8 @@ class PracticeEnv:
         self.screen: ScreenImage | None = None  # the latest screen, as the emulator gave it
         self._values: dict[str, int] = {}
         self._rules: dict[str, DoneRule] = {}
+        self._full = 0  # the health a try from the starting point begins with (T-823)
+        self._health = 1.0  # the share of it left, as last read
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._made: list[int] = []  # this try's moves so far
@@ -359,6 +361,12 @@ class PracticeEnv:
     def begins(self) -> int:
         """How many moments this copy keeps in which a new place began."""
         return sum(len(kept) for kept in self._begins.values())
+
+    @property
+    def health(self) -> float | None:
+        """The share left of the health a try begins with at the starting point, from the
+        value map (T-823); None where the map does not say, or it is nothing there."""
+        return self._health if self._full > 0 else None
 
     @property
     def ground(self) -> tuple[GroundCount | None, GroundCount | None]:
@@ -495,6 +503,10 @@ class PracticeEnv:
         for _ in range(self.idle_begun):
             screen = self._adapter.play_step(frozenset(), self._hold)
         self._values = self._read()
+        if self._from_start and self._map.health_name is not None:
+            self._full = self._values[self._map.health_name]
+        self._health = 1.0
+        self._see_health()
         # An end rule already true at the start says nothing about this attempt.
         self._rules = {
             name: rule
@@ -524,6 +536,7 @@ class PracticeEnv:
         memory = self._ram
         before, now = self._values, self._read()
         self._values = now
+        self._see_health()
         self._arrived = False
         reward, lost = self._reward(before, now)
         ended = [name for name, rule in self._rules.items() if _true(rule, now[name])]
@@ -567,6 +580,13 @@ class PracticeEnv:
             self._keep_moment()
         self._frames = [*self._frames[1:], picture]
         return np.concatenate(self._frames), reward, False, None
+
+    def _see_health(self) -> None:
+        """A reading above full tells nothing: a byte that went below zero for a moment reads
+        high, which must not look like full health."""
+        name = self._map.health_name
+        if name is not None and 0 < self._full >= self._values[name]:
+            self._health = max(0, self._values[name]) / self._full
 
     def _read(self) -> dict[str, int]:
         self._ram = self._adapter.read_memory(self._region.name, 0, self._region.size)

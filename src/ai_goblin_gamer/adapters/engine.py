@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from ai_goblin_gamer.adapters.base import EmulatorAdapter, ScreenImage, StateHandle
+from ai_goblin_gamer.adapters.base import ScreenImage, SharesStates, StateHandle
 from ai_goblin_gamer.adapters.nes_engine import BUTTONS, HEIGHT, RAM_SIZE, WIDTH
 from ai_goblin_gamer.adapters.pc_speed import full_speed
 from ai_goblin_gamer.adapters.small import SIDE
@@ -151,7 +151,7 @@ class EngineScreen(ScreenImage):
         return hash((self.width, self.height, self.pixels))
 
 
-class EngineAdapter(EmulatorAdapter):
+class EngineAdapter(SharesStates):
     def __init__(
         self,
         library: Path,
@@ -349,6 +349,16 @@ class EngineAdapter(EmulatorAdapter):
         if kept is None:
             raise InvalidValueError(f"the practice engine holds no save state {handle.id!r}")
         self._ask(b"F", struct.pack("<I", kept[0]))
+
+    def _do_give_state(self, handle: StateHandle) -> tuple[bytes, Frame]:
+        number, frame = self._states[handle.id]
+        return self._ask(b"X", struct.pack("<I", number)), Frame(frame)
+
+    def _do_take_state(self, contents: bytes, frame: Frame) -> StateHandle:
+        number = struct.unpack("<I", self._ask(b"I", contents))[0]
+        handle = StateHandle(f"engine-{number}")
+        self._states[handle.id] = (number, frame.number)
+        return handle
 
     def _do_load_state_file(self, path: Path) -> None:
         self._see(self._ask(b"M", str(path).encode("utf-8")))

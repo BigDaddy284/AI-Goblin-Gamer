@@ -4906,3 +4906,31 @@ Second fix of the user's five hours on our side (see T-802).
 - **Objective:** hand T-821 to the user as a build: the version, the Windows builds, the checks, and GitHub tidied (rc21, rc20 and rc19 stay).
 - **Acceptance criteria:** the version is 0.2.0rc21 everywhere; whole suite, lint, format and types pass; CI green on Windows and Linux; the self-check passes on both Windows builds.
 - **Completion report:** done 29 December 2026: the build at fd333f6, the tests at b1dafdf. Whole suite here 6,124 passed, 4 skipped (the files that touch the changed code run again on the final commit: 873 passed); CI on fd333f6 (run 52595163579) green on three machines; on the fourth, Windows with Python 3.11, one older test failed: it waited for exactly 5 runs in the list, from when only 5 were kept, and there a sixth try ended before the stop. The test now checks the list against what is kept, and only that test changed after fd333f6; CI green on all four machines with it (run 52606996418); both Windows builds green with their self-checks (run 52595163636). The first CI run (0b27b0f) stopped at the type check on Python 3.13: numpy 2.6.0 came out that day, and mypy no longer takes a bare `.max()`/`.min()` of two of our arrays; worded so that 2.5 and 2.6 both pass. Handed to the user as AIGG-0.2.0rc21-gpu; rc21, rc20 and rc19 stay on GitHub.
+
+## Readings of 30 December 2026, morning (NES b36ece8f, 0.2.0rc21, a night of practice)
+
+- **Pace:** 1,500 to 1,820 frames a second from 23:54 to 10:38, the processor 84 to 90% busy at 120 to 123% of its rated speed (a free PC: 3,770, 33%, 152%). For a few minutes at 00:14 it was free. So the other program ran all night, and the night was about 62 million frames, half of what it could be.
+- **How far:** no better. The average stands at 2,300 to 2,770, as since about 330 million frames. 48 tries here from the real start: second floor 39 (the brain of 29 December: 40), its last stretch 33 (36), its end 22 (20), third floor 0 (0); mean 2,662 (2,693).
+- **T-821 is not shown to help.** By its own measure it goes unless the next change makes use of it; see T-823.
+- **Why it stands still:** the tries have become one way of playing. The chance of the move taken is 0.8 to 0.95 on the second floor, and of 17 tries that got there nearly all lost the same health at the same places: 48 on the way in, 30 soon after, 12 by 1,900 to 2,300, 10, then 6 at the end (13 the day before). Then they die at the end, 120 to 290 moves on. Every 25 moves on the way pay about 13.5 for ground, hits or no hits, and a life lost costs 3, some 55 moves after the fatal hit: nothing tells the learner that a hit matters.
+
+## The search: trials of 30 December 2026 (outside the repository, game b36ece8f)
+
+- **Loosening the learner does not help soon enough** (8 to 12 minutes each, 130,000 to 390,000 frames, from the night's brain): a cost of 20 for a whole health bar; rollouts of 512; an entropy push of 0.5, with and without the health cost (the policy's entropy stays at 0.15 to 0.20 of 2.83); the move head's weights divided by 3 as well (entropy 0.33 to 0.54, plays much worse); trouble spots before big hits. None beat the night's brain.
+- **A search does.** All 12 copies start from the same few best moments, each plays 24 moves on in its own way (the policy's moves drawn hotter, some held at random), and the best moments that come of it are kept: by places passed, then pay, then health. When nothing within reach pays it looks further ahead, and goes back some way. From the beginning of the second floor it had passed that floor's end at 193 seconds (325,000 frames), which none of 48 tries of the night's brain do, and was on the third floor at 300 seconds, at 3,564 at 464 seconds. It had 42 to 29 of 48 health at the last stretch, against the brain's 6, and won with 5.
+
+## T-823: practice knows where a game keeps its health (30 December 2026)
+
+- **Objective:** the search needs to tell a run with hits from one without, in every game whose map has a health value.
+- **Scope:** `ValueMap.health_name` (by rule from the names, as lives and score are) and `PracticeEnv.health`. The learner's pay is not changed here.
+- **Acceptance criteria:** (1) a value named exactly `health` or `energy`, whatever its case, is the health; `health` before `energy`; an enemy's, one of several players', or one kept in two parts is not; (2) `health` is the share left of what the try began with at the starting point, 0 to 1; (3) a reading below nothing counts as none; one above full leaves the share as it was the step before (a byte that went below zero reads high for a moment, which must not look like full health); (4) None where the map has none, the main memory does not hold it, or it is nothing at the start; (5) nothing else of practice changes.
+- **Test plan:** `tests/unit/understanding/test_value_maps.py`, `tests/unit/player/test_health.py`, on made-up maps and the line game.
+- **Completion report:** built test first (12 tests of practice, 6 of the names).
+
+## T-824: a kept moment can be passed from one practice copy to another (30 December 2026)
+
+- **Objective:** the copies of the search work on the same few best moments, so a moment one copy kept must reach the others.
+- **Scope:** `SharesStates` in `adapters/base.py`, an adapter whose kept states can be handed over; the practice copies on EmuHawk's NES engine are such adapters. EmuHawk itself is not (yet): its hidden copies practise as before.
+- **Acceptance criteria:** (1) a state given by one copy and taken by another of the same game brings back the same frame, memory, small and big picture, and plays on the same; (2) its history comes with it (written to or not, from the user's starting point or not); (3) giving leaves the game and the state as they were; a taken state is a kept state of its own, freed on its own; (4) refused: a handle not made here, a thing that is not a passed state, a state of another game; (5) an answer cut short or of a wrong size is an `AdapterError`, and the copy lives on where its program does.
+- **Test plan:** `tests/unit/adapters/test_passing_states.py`, on the made-up engine in its own programs.
+- **Completion report:** built test first (8 tests, seen to fail, then pass; the engine's 40 older tests pass).

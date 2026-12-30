@@ -774,3 +774,46 @@ class EmulatorAdapter(ABC):
     def _do_power_on(self) -> None:
         """Restart the game. Adapters that report ``POWER_ON`` must override this."""
         raise AdapterError("this adapter reports power-on but doesn't implement it")
+
+
+@dataclass(frozen=True, slots=True)
+class PassedState:
+    """A save state on its way from one copy of a game to another (T-824): what the emulator
+    needs of it, which the lab doesn't look into, and what the lab knows of it."""
+
+    contents: bytes = field(repr=False)
+    frame: Frame
+    history: History
+    game: GameId
+
+
+class SharesStates(EmulatorAdapter):
+    """An adapter whose save states can be passed to another connection to the same game
+    (T-824). A state's history goes with it: a moment that was written to on the way stays
+    one, whichever copy it is loaded in."""
+
+    def give_state(self, handle: StateHandle) -> PassedState:
+        """The save state, for another copy to take in. The game and the state stay as they
+        were."""
+        self._require(Capability.SAVE_STATES)
+        history = self._known_state(handle)
+        contents, frame = self._call(self._do_give_state, handle)
+        return PassedState(contents, frame, history, self.game_id())
+
+    def take_state(self, passed: PassedState) -> StateHandle:
+        """Keep a save state that another copy gave: a state of this connection from now on,
+        to be loaded and released like any other. The game stays where it was."""
+        self._require(Capability.SAVE_STATES)
+        if not isinstance(passed, PassedState):
+            raise InvalidValueError(f"expected a PassedState, got {passed!r}")
+        if passed.game != self.game_id():
+            raise InvalidValueError("the state is one of another game")
+        handle: StateHandle = self._call(self._do_take_state, passed.contents, passed.frame)
+        self._state_histories[handle.id] = passed.history
+        return handle
+
+    @abstractmethod
+    def _do_give_state(self, handle: StateHandle) -> tuple[bytes, Frame]: ...
+
+    @abstractmethod
+    def _do_take_state(self, contents: bytes, frame: Frame) -> StateHandle: ...

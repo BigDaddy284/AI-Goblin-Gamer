@@ -112,6 +112,16 @@ class ValueMap:
         return None
 
     @property
+    def health_name(self) -> str | None:
+        """The value that counts the player's health (T-823): the one so named, and no other;
+        an enemy's, one of several players' or half of one goes by a longer name."""
+        for wanted in ("health", "energy"):
+            for name in self.values:
+                if name.lower() == wanted:
+                    return name
+        return None
+
+    @property
     def score_names(self) -> tuple[str, ...]:
         """Values the map rewards, or that are called a score."""
         apart = {*self.progress_names, *self.level_names, self.lives_name}

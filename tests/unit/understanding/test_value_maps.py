@@ -230,6 +230,22 @@ def test_which_values_mean_what_is_chosen_by_rule(
     assert the_map.level_names == levels
 
 
+@pytest.mark.parametrize(
+    ("names", "health"),
+    [
+        (["score", "health", "lives"], "health"),
+        (["Health"], "Health"),
+        (["energy"], "energy"),
+        (["energy", "health"], "health"),
+        (["enemy_health", "health_1", "health2", "energy_lo", "energy_tanks", "life"], None),
+        ([], None),
+    ],
+)
+def test_health_is_the_one_value_so_named(names: list[str], health: str | None) -> None:
+    """T-823: not an enemy's, not one of several players', not half of one."""
+    assert a_map(names, {}, []).health_name == health
+
+
 def test_file_keys_are_the_whole_file_and_the_file_past_a_16_byte_header(tmp_path: Path) -> None:
     body = bytes(range(256)) * 3
     path = tmp_path / "cartridge.bin"
@@ -262,6 +278,7 @@ def test_the_shipped_maps_all_load() -> None:
     assert all(isinstance(m, ValueMap) and m.values for m in maps.values())
     assert sum(1 for m in maps.values() if m.lives_name) > 250
     assert sum(1 for m in maps.values() if m.score_names) > 270
+    assert sum(1 for m in maps.values() if m.health_name) > 100
 
 
 def test_the_shipped_maps_name_no_game_and_carry_their_licence() -> None:

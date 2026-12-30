@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, fields
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -26,6 +27,7 @@ from torch import nn
 from ai_goblin_gamer.core import GoblinError, InvalidValueError
 from ai_goblin_gamer.player.policy import LAYERS, SIDE, Policy, PolicyError, read_file
 from ai_goblin_gamer.player.self_imitation import Memory
+from ai_goblin_gamer.player.ways import Ways
 
 __all__ = [
     "LR_TRAINED",
@@ -59,6 +61,12 @@ SIZED_ON = 768
 # slower. One trained with steps of one size goes on from 5e-5, as in the trial.
 LR_TRAINED, LR_LEAST, LR_MOST = 5e-5, 1e-6, 2.5e-4
 IMITATION_VALUE = 0.01  # how much the value is moved towards a remembered return
+
+# T-828: how the ways the search found are followed after each update: FOLLOW_STEPS draws of
+# FOLLOW_BATCH of their moves, in steps of a size of their own, which ``right_sized`` leaves be.
+FOLLOW_STEPS = 8
+FOLLOW_BATCH = 128
+FOLLOW_LR = 5e-5
 
 
 @dataclass(frozen=True)
@@ -174,6 +182,9 @@ class Learner:
         self.imitation_steps = imitation_steps
         self.memory = Memory(MEMORY_KEEP, gamma=gamma)  # kept in memory only, never saved
         self._optimiser = torch.optim.Adam(policy.net.parameters(), lr=lr, eps=1e-5)
+        self.ways = Ways()  # the ways the search found (T-828): in memory only, as well
+        self._follows = torch.optim.Adam(policy.net.parameters(), lr=FOLLOW_LR, eps=1e-5)
+        self._draws = np.random.default_rng(seed)
         self._shuffles = np.random.default_rng(seed)
         self._running = np.zeros(0)  # each copy's discounted return so far
         self._spread = [0.0, 1.0, 1e-4]  # the returns' mean, variance and count
@@ -271,6 +282,7 @@ class Learner:
         self._imitate()
         self.updates += 1
         moved = self._size_steps(rollout)
+        self.follow()
         whole, chosen_well, foreseen, open_minded = (float(total) / count for total in sums)
         return LearnStats(whole, chosen_well, foreseen, open_minded, moved)
 
@@ -296,6 +308,21 @@ class Learner:
             nn.utils.clip_grad_norm_(net.parameters(), GRADIENT_MOST)
             self._optimiser.step()
             self.memory.reprioritise(kept, gap.detach().cpu().numpy().astype(np.float32))
+
+    def follow(self) -> None:
+        """Move the policy towards the moves of the ways the search found, if there are any."""
+        if not len(self.ways):
+            return
+        device, net = self.policy.device, self.policy.net
+        for _ in range(FOLLOW_STEPS):
+            pictures, moves = self.ways.sample(self._draws, FOLLOW_BATCH)
+            scores, _ = net(torch.from_numpy(pictures).to(device))
+            made = torch.from_numpy(moves).to(device).unsqueeze(-1)
+            loss: Any = -torch.log_softmax(scores, dim=-1).gather(1, made).mean()
+            self._follows.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(net.parameters(), GRADIENT_MOST)
+            self._follows.step()
 
     def save(self, path: Path, extra: dict[str, object] | None = None) -> None:
         """Keep the policy and everything the learner needs to carry on, in one file (which

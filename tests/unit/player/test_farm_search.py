@@ -352,3 +352,18 @@ def test_the_best_run_is_followed_again_after_the_app_is_started_again(
     assert [way.search for way in ways] == [0]
     assert tuple(ways[0].moves) == run.moves
     assert ways[0].worth == pytest.approx(248 / 8 + HEALTH_WORTH)
+
+
+def test_a_search_that_has_got_nowhere_leaves_no_way(store: LearningStore) -> None:
+    class Stuck(Spikes):
+        def _do_advance_frames(self, count: int) -> None:
+            self.frame += count
+
+    farm = farm_of(store, Copies(Stuck), search_seconds=0.1)
+    farm.start()
+    wait_for(lambda: farm.updates >= 3)
+    farm.stop()
+    assert farm._learner is not None
+    assert len(farm._learner.ways) == 0
+    best = store.best()
+    assert best is None or best.lost_life is False

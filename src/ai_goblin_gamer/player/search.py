@@ -13,6 +13,7 @@ pays for, and the health left where the value map says where that is.
 
 from __future__ import annotations
 
+import itertools
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import Executor
@@ -28,7 +29,7 @@ __all__ = [
     "GIVE_UP",
     "KEPT",
     "ROUND_MOVES",
-    "TRIES_EACH",
+    "TRIES",
     "WORTH_GOING_ON",
     "Reached",
     "Search",
@@ -40,12 +41,16 @@ ROUND_MOVES = 24  # how far a round plays on: 1.6 seconds of play
 AHEAD_MOST = 384  # and how far at most, when nothing nearer pays
 KEPT = 8  # moments gone on from
 STAYING = 2  # of those gone on from, how many stay in the running with what a round finds
-TRIES_EACH = 6  # tries a round for each copy
+TRIES = 72  # a round, however many copies play them
 WORTH_GOING_ON = 1.5  # pay: a round that gains less has gained nothing (12 pixels of ground)
 PLACE_WORTH = 1000.0  # one place further is worth more than all that can be got in one
-HEALTH_WORTH = 300.0  # all of the health, in pay: as much as 2,400 pixels of ground
-GIVE_UP = 12  # times in a row of going back with nothing new to show for it
+# All of the health, in pay: as much as 1,200 pixels of ground. (With 300 the search kept to its
+# healthiest moments and hardly got on in 10 minutes; with 150 it got to the same place with 42
+# of 48 health in under 3, and past it.)
+HEALTH_WORTH = 150.0
+GIVE_UP = 8  # times in a row of going back with nothing new to show for it
 BACK_MOST = 20  # rounds
+ROUNDS_KEPT = 60  # to go back to, and where it began: up to 150 MB
 # How a try strays from the policy: how hot its moves are drawn, and the chance at each move of
 # holding one at random for up to STRAY_MOST moves.
 HEATS = (1.0, 1.5, 2.0, 3.0)
@@ -58,11 +63,12 @@ Choose = Callable[[Picture, float], int]
 @dataclass(frozen=True, eq=False)
 class Reached:
     """A moment the search got to: what was paid on the way there since the search began, and
-    the moment it was gone on from."""
+    the number of the moment it was gone on from (None for one the search began at)."""
 
     moment: Moment
     paid: float
-    parent: Reached | None = None
+    number: int = 0
+    parent: int | None = None
 
 
 def worth(reached: Reached) -> float:
@@ -85,7 +91,7 @@ def best_of(found: Sequence[Reached], keep: int = KEPT) -> list[Reached]:
         for reached in order:
             if len(kept) >= until:
                 return
-            siblings = sum(other.parent is reached.parent for other in kept)
+            siblings = sum(other.parent == reached.parent for other in kept)
             if siblings < most and not any(_same(reached, other) for other in kept):
                 kept.append(reached)
 
@@ -111,7 +117,8 @@ class Search:
         if not begin or not all(isinstance(moment, Moment) for moment in begin):
             raise InvalidValueError("a search begins from at least one Moment")
         self._rng = np.random.default_rng(seed)
-        self._rounds = [[Reached(moment, 0.0) for moment in begin[:KEPT]]]
+        self._rounds = [[Reached(m, 0.0, n) for n, m in enumerate(begin[:KEPT])]]
+        self._numbers = itertools.count(KEPT)
         self.ahead = ROUND_MOVES  # how far the next round plays on
         self.stuck = 0  # times in a row it has gone back with nothing new to show for it
         self.best = max(self._rounds[0], key=worth)  # the best moment of the search so far
@@ -137,7 +144,7 @@ class Search:
         """Play on once from the moments held; which of ``envs`` failed (what the others found
         counts). ``stop`` is asked at every move: told so, the round is as if it had not been.
         ``moved`` is told which of ``envs`` has made a move."""
-        jobs = iter(self._jobs(TRIES_EACH * len(envs)))
+        jobs = iter(self._jobs(TRIES))
         handing = threading.Lock()
         found: list[Reached] = []
         failed: list[int] = []
@@ -202,7 +209,7 @@ class Search:
             moved()
             if over:
                 return None, played + 1
-        return Reached(env.moment(), paid, job.reached), self.ahead
+        return Reached(env.moment(), paid, next(self._numbers), job.reached.number), self.ahead
 
     def _judge(self, found: list[Reached]) -> None:
         """Go on from the best of what a round found, look further ahead, or go back."""
@@ -214,6 +221,8 @@ class Search:
         if max(gains) >= WORTH_GOING_ON:
             self.ahead = ROUND_MOVES
             self._rounds.append(kept)
+            if len(self._rounds) > ROUNDS_KEPT:
+                del self._rounds[1]
             best = max(self._rounds[-1], key=worth)
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
                 self.best, self.stuck = best, 0

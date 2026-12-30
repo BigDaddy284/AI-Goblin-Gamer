@@ -44,7 +44,7 @@ class Way:
         """What the learner sees before the moves ``at``."""
         back = np.arange(self.stack - 1, -1, -1)
         stacks = self.pictures[np.maximum(at[:, None] - back, 0)]
-        seen: Pictures = stacks.reshape(len(at), -1, *self.pictures.shape[2:])
+        seen: Pictures = stacks.reshape(len(at), 3 * self.stack, *self.pictures.shape[2:])
         return seen
 
 

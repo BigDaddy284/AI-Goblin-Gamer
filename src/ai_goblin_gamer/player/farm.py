@@ -554,8 +554,8 @@ class Farm:
         assert self._learner is not None
         moment, good = search.best.moment, worth(search.best)
         run = self._run_of(moment.attempt)
-        if run is None or not self._copies:
-            return
+        if run is None or search.best.parent is None or not self._copies:
+            return  # there is none, or it has got nowhere yet
         better = self._store.is_better(run)
         if not better and not self._learner.ways.wants(good, self._searches):
             return

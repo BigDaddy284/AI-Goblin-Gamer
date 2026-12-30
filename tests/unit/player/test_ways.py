@@ -63,6 +63,15 @@ def test_moves_are_drawn_from_every_way_with_what_was_seen_before_them() -> None
     assert pairs == {(0, 5), (10, 6), (100, 7), (110, 8), (120, 9)}
 
 
+def test_a_draw_may_miss_a_short_way() -> None:
+    ways = Ways()
+    ways.add(way([5] * 25, 2.0))
+    ways.add(way([7], 1.0, search=1))
+    for seed in range(20):
+        seen, moves = ways.sample(np.random.default_rng(seed), 2)
+        assert (seen.shape, moves.shape) == ((2, 12, SIDE, SIDE), (2,))
+
+
 def test_what_is_no_way_is_refused() -> None:
     with pytest.raises(InvalidValueError):
         Way(np.zeros((2, 3, SIDE, SIDE), np.uint8), np.zeros(3, np.int64), 1.0)

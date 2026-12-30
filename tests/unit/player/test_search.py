@@ -16,7 +16,7 @@ from ai_goblin_gamer.player.search import (
     AHEAD_MOST,
     KEPT,
     ROUND_MOVES,
-    TRIES_EACH,
+    TRIES,
     Reached,
     Search,
     best_of,
@@ -49,9 +49,9 @@ def move(env: PracticeEnv, *names: str) -> int:
     return next(i for i, m in enumerate(env.moves) if {b.name for b in m} == wanted)
 
 
-def at(moment: Moment, paid: float = 0.0, parent: Reached | None = None, **now: object) -> Reached:
+def at(moment: Moment, paid: float = 0.0, parent: int | None = None, **now: object) -> Reached:
     changed = replace(moment, **now)  # type: ignore[arg-type]
-    return Reached(changed, paid, parent)
+    return Reached(changed, paid, 99, parent)
 
 
 def test_it_finds_a_way_past_the_spikes_that_the_policy_walks_into(
@@ -94,11 +94,10 @@ def test_worth_is_places_then_pay_with_the_health_left() -> None:
 
 def test_the_best_are_kept_with_none_twice_and_no_parent_taking_over() -> None:
     here = copy_of().moment()
-    parents = [at(here) for _ in range(4)]
-    favoured = [at(here, 100.0 + n, parents[0], memory=bytes([n]), health=1.0) for n in range(20)]
-    others = [at(here, 10.0 * k, parents[k], memory=bytes([50 + k]), health=1.0) for k in (1, 2, 3)]
-    reckless = at(here, 300.0, parents[1], memory=b"far", health=0.0)
-    twin = at(here, favoured[-1].paid, parents[2], memory=favoured[-1].moment.memory, health=1.0)
+    favoured = [at(here, 100.0 + n, 0, memory=bytes([n]), health=1.0) for n in range(20)]
+    others = [at(here, 10.0 * k, k, memory=bytes([50 + k]), health=1.0) for k in (1, 2, 3)]
+    reckless = at(here, 240.0, 1, memory=b"far", health=0.1)
+    twin = at(here, favoured[-1].paid, 2, memory=favoured[-1].moment.memory, health=1.0)
     kept = best_of([*favoured, *others, reckless, twin])
     assert len(kept) == KEPT
     assert kept[0] is favoured[-1]
@@ -106,8 +105,16 @@ def test_the_best_are_kept_with_none_twice_and_no_parent_taking_over() -> None:
     assert all(other in kept for other in others)
     assert reckless in kept  # further on than any, whatever it cost
     first = kept[: KEPT * 3 // 4]
-    assert sum(r.parent is parents[0] for r in first) == KEPT // 3
+    assert sum(r.parent == 0 for r in first) == KEPT // 3
     assert best_of([others[0]]) == [others[0]]
+
+
+def test_one_with_no_health_left_is_gone_on_from_only_if_there_is_no_better() -> None:
+    here = copy_of().moment()
+    dying = at(here, 60.0, 1, memory=b"dying", health=0.0)
+    alive = [at(here, float(n), n, memory=bytes([n]), health=0.5) for n in range(KEPT)]
+    assert dying not in best_of([dying, *alive], KEPT)
+    assert dying in best_of([dying, *alive[:3]])
 
 
 def test_it_looks_further_ahead_when_nothing_pays_then_goes_back_and_gives_up(
@@ -125,7 +132,7 @@ def test_it_looks_further_ahead_when_nothing_pays_then_goes_back_and_gives_up(
     once = [24, 48, 96, 192, 384]
     assert (once[0], once[-1]) == (ROUND_MOVES, AHEAD_MOST)
     assert looked == once * 2
-    assert search.moves == sum(looked) * TRIES_EACH
+    assert search.moves == sum(looked) * TRIES
     assert len(search.now) == 1  # it never goes back beyond where it began
 
 
@@ -139,6 +146,20 @@ def test_a_round_with_bad_luck_loses_nothing_that_is_held(pool: ThreadPoolExecut
     search.round(envs, lambda seen, heat: into_them, pool)  # further, but not without a hit
     assert max(r.moment.progress for r in search.now) > healthiest.moment.progress
     assert healthiest in search.now
+
+
+def test_only_so_many_rounds_are_kept_and_where_it_began(
+    pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(search_module, "ROUNDS_KEPT", 3)
+    envs = [copy_of()]
+    over_them = move(envs[0], "A", "Right")
+    begin = envs[0].moment()
+    search = Search([begin])
+    for _ in range(6):
+        search.round(envs, lambda seen, heat: over_them, pool)
+    assert len(search._rounds) <= 3
+    assert search._rounds[0][0].moment is begin
 
 
 def test_when_every_try_dies_it_goes_back(pool: ThreadPoolExecutor) -> None:
@@ -206,7 +227,7 @@ def test_some_tries_are_the_policys_own_and_the_rest_stray(pool: ThreadPoolExecu
     search = Search([envs[0].moment()])
     search.round(envs, choose, pool)
     assert heats[:ROUND_MOVES] == [1.0] * ROUND_MOVES  # the first as the policy would
-    assert len(heats) < TRIES_EACH * ROUND_MOVES  # some moves were not asked of it
+    assert len(heats) < TRIES * ROUND_MOVES  # some moves were not asked of it
 
 
 @pytest.mark.parametrize("begin", [[], ["a moment"]])

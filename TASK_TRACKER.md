@@ -4977,7 +4977,7 @@ Second fix of the user's five hours on our side (see T-802).
 - **Test plan:** `tests/unit/player/test_search_for_days.py` (25 tests), `test_farm_engine.py` with the search on too, `tests/helpers/spike_farm.py` shared by both farm files.
 - **Changed tests:** `test_farm_search.py`: the copies keep no state at the end, was: none at all; now: no more than a try put by keeps. `test_search.py`: a place further is one surely got to.
 - **Not done:** a find of the last minutes before the app is closed is not kept (the replay would hold up closing).
-- **Completion report:** 23 of the 25 tests failed on the code before; all pass. **Reading on the real game, from the real start, with the night's brain:** the second boss reached with 34 of 48 health, the third floor at 369 seconds on full health, 3,836 far with 41 of 48 at 744 seconds. The night's brain has never been on the third floor.
+- **Completion report:** 23 of the 25 tests failed on the code before; all pass. **Reading on the real game, from the real start, with the night's brain:** the third floor at 369 seconds, 3,836 far at 744 seconds. The night's brain has never been on the third floor. **It is not yet a run without hits:** played again it loses 7 of 48 health on the first floor, 43 on the second (two hits of 18; 5 left at its boss) and 7 on the third so far. Health is full again at every floor, so once a floor is passed nothing tells the search how it was passed. A search that began at the second floor (morning, `line41`) got to its end with 42. Next: once a floor is passed, search it again for a way with fewer hits, and count the hits of the whole way.
 
 ## T-829: version 0.2.0rc22
 

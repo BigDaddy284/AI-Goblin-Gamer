@@ -22,7 +22,13 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
-from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
+from ai_goblin_gamer.adapters import (
+    EmulatorAdapter,
+    PassedState,
+    ScreenImage,
+    SharesStates,
+    StateHandle,
+)
 from ai_goblin_gamer.adapters.base import PLAY_STEP_MOST
 from ai_goblin_gamer.adapters.small import SIDE, make_small
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
@@ -51,6 +57,7 @@ __all__ = [
     "STACK",
     "START_SHARE",
     "Attempt",
+    "Moment",
     "Picture",
     "PracticeEnv",
     "gained",
@@ -234,6 +241,35 @@ class _Ground:
         else:
             self.steady += 1
         return self.steady >= SETTLED
+
+
+@dataclass(frozen=True, eq=False)
+class Moment:
+    """A moment of a try, for any copy of the game to go on from (T-825): the emulator's state
+    of it, and all that practice knew there. ``moves`` are those made since the starting
+    point. Nothing in it is changed by going on from it."""
+
+    state: PassedState = field(repr=False)
+    frames: tuple[Picture, ...] = field(repr=False)
+    values: dict[str, int]
+    memory: bytes = field(repr=False)
+    rules: dict[str, DoneRule]
+    moves: tuple[int, ...] = field(repr=False)
+    progress: float
+    score: float
+    levels: int
+    health: float | None
+    here: _Ground = field(repr=False)
+
+    @property
+    def passed(self) -> int:
+        """How many new places had been come to since the starting point."""
+        return self.here.passed
+
+    @property
+    def seen(self) -> Picture:
+        """The pictures the learner sees there."""
+        return np.concatenate(self.frames)
 
 
 def _whole(value: object, name: str, least: int, most: int | None = None) -> int:
@@ -478,15 +514,18 @@ class PracticeEnv:
         """Ground gained so far in this attempt."""
         return self._progress
 
-    def reset(self) -> Picture:
+    def reset(self, *, at_start: bool = False, idle: int | None = None) -> Picture:
         """Begin an attempt, at the starting point, at a trouble spot or where a new place
-        began; its first picture, (STACK * 3, SIDE, SIDE): each frame's red, green and blue in
-        turn."""
+        began (``at_start``: the starting point and no other); its first picture,
+        (STACK * 3, SIDE, SIDE): each frame's red, green and blue in turn. From the starting
+        point it begins with ``idle`` steps of nothing, or with a few if that is not said."""
         apart = bool(self._spots or self._begins)
         if not apart:
             self._played = {True: 0, False: 0}
         from_start, others = self._played[True], self._played[False]
-        self._from_start = not apart or from_start * (1 - START_SHARE) <= others * START_SHARE
+        self._from_start = (
+            at_start or not apart or from_start * (1 - START_SHARE) <= others * START_SHARE
+        )
         self._spot = None
         self.heat = 1.0
         if not self._from_start:
@@ -498,7 +537,8 @@ class PracticeEnv:
         # A few idle steps, a different number each time, so that attempts don't all run alike.
         # Not from a kept moment (T-788): it may be in mid-air, where letting go of the buttons is
         # fatal, and the spots are already a different beginning each.
-        self.idle_begun = int(self._rng.integers(1, 9)) if self._from_start else 0
+        some = int(self._rng.integers(1, 9)) if idle is None else _whole(idle, "idle", 0)
+        self.idle_begun = some if self._from_start else 0
         screen = self._adapter.screen()
         for _ in range(self.idle_begun):
             screen = self._adapter.play_step(frozenset(), self._hold)
@@ -525,6 +565,38 @@ class PracticeEnv:
     def step(self, move: int) -> tuple[Picture, float, bool, Attempt | None]:
         """Hold ``move`` (an index into ``moves``) for the hold: the picture after it, the
         reward, whether the attempt ended, and the attempt if it did."""
+        reward, lost, ended = self._go(move)
+        if lost or ended or self._idle >= self._idle_steps or self._steps >= self._max_steps:
+            attempt = Attempt(
+                self._progress,
+                self._score,
+                self._steps,
+                self._levels,
+                lost,
+                self._from_start,
+                tuple(self._made) if self._from_start else (),
+                ground=tuple(
+                    count.address
+                    for count, placed in zip(self._counts, self._here.placed, strict=True)
+                    if count is not None and placed
+                ),
+            )
+            if self._spotting:
+                self._end_try(lost)
+            return self.reset(), reward, True, attempt
+        if self._spotting and self._arrived:
+            self._drop_fresh()
+            self._fresh = self._adapter.save_state(), self._here.copy()
+        elif self._fresh is not None and reward > 0:
+            (handle, here), self._fresh = self._fresh, None
+            self._keep_begin(handle, here)
+        if self._spotting and self._steps % SPOT_EVERY == 0:
+            self._keep_moment()
+        return np.concatenate(self._frames), reward, False, None
+
+    def _go(self, move: int) -> tuple[float, bool, bool]:
+        """Play one move: its pay, whether the go was lost by it, and whether the map's own
+        rule ended it."""
         if not self._frames:
             raise InvalidValueError("reset the practice before its first step")
         if isinstance(move, bool) or not isinstance(move, int | np.integer):
@@ -552,34 +624,87 @@ class PracticeEnv:
         self._idle = 0 if reward > 0 else self._idle + 1
         if reward > 0:
             self._gained_at = self._steps  # the step ground (or score) was last gained at
-        if lost or ended or self._idle >= self._idle_steps or self._steps >= self._max_steps:
-            attempt = Attempt(
-                self._progress,
-                self._score,
-                self._steps,
-                self._levels,
-                lost,
-                self._from_start,
-                tuple(self._made) if self._from_start else (),
-                ground=tuple(
-                    count.address
-                    for count, placed in zip(self._counts, self._here.placed, strict=True)
-                    if count is not None and placed
-                ),
-            )
-            if self._spotting:
-                self._end_try(lost)
-            return self.reset(), reward, True, attempt
-        if self._spotting and self._arrived:
-            self._drop_fresh()
-            self._fresh = self._adapter.save_state(), self._here.copy()
-        elif self._fresh is not None and reward > 0:
-            (handle, here), self._fresh = self._fresh, None
-            self._keep_begin(handle, here)
-        if self._spotting and self._steps % SPOT_EVERY == 0:
-            self._keep_moment()
         self._frames = [*self._frames[1:], picture]
-        return np.concatenate(self._frames), reward, False, None
+        return reward, lost, bool(ended)
+
+    # --- going on from any moment, in any copy (T-825) ------------------------------------------
+
+    @property
+    def searchable(self) -> bool:
+        """Whether this copy's moments can go to other copies, and theirs come to it."""
+        supported = self._adapter.capabilities.supported
+        return isinstance(self._adapter, SharesStates) and Capability.SAVE_STATES in supported
+
+    def _sharing(self) -> SharesStates:
+        if not isinstance(self._adapter, SharesStates) or not self.searchable:
+            raise InvalidValueError("this emulator's save states can't go to another copy")
+        return self._adapter
+
+    def moment(self) -> Moment:
+        """Where this try is now, for any copy to go on from."""
+        adapter = self._sharing()
+        if not self._frames:
+            raise InvalidValueError("reset the practice before a moment of it is kept")
+        handle = adapter.save_state()
+        try:
+            state = adapter.give_state(handle)
+        finally:
+            self._release(handle)
+        return Moment(
+            state=state,
+            frames=tuple(self._frames),
+            values=dict(self._values),
+            memory=self._ram,
+            rules=dict(self._rules),
+            moves=tuple(self._made),
+            progress=self._progress,
+            score=self._score,
+            levels=self._levels,
+            health=self.health,
+            here=self._here.copy(),
+        )
+
+    def go_to(self, moment: Moment) -> Picture:
+        """Bring the game to ``moment``, a copy's of the same game; the pictures there."""
+        adapter = self._sharing()
+        if not isinstance(moment, Moment):
+            raise InvalidValueError("a moment to go to is a Moment")
+        self._leave_try()
+        handle = adapter.take_state(moment.state)
+        try:
+            adapter.load_state(handle)
+        finally:
+            self._release(handle)
+        self._frames = list(moment.frames)
+        self._values, self._ram, self._rules = moment.values, moment.memory, moment.rules
+        self._made = list(moment.moves)
+        self._progress, self._score, self._levels = moment.progress, moment.score, moment.levels
+        self._health = 1.0 if moment.health is None else moment.health
+        self._here = moment.here.copy()
+        self._steps = self._idle = self._gained_at = 0
+        self._from_start, self._spot, self.heat = False, None, 1.0
+        # What the ground is counted by may have been found since the moment was kept.
+        if self.finder is not None and self._path is not None:
+            self._counts = self.finder.counters()
+            for axis, count in enumerate(self._counts):
+                self._here.placed[axis] &= count is not None
+            self._path.begin()
+        self.screen = self._was = adapter.screen()
+        return np.concatenate(self._frames)
+
+    def explore(self, move: int) -> tuple[Picture, float, bool]:
+        """Play one move of a search: the pictures after it, its pay, and whether the go is
+        over (lost, or ended by the map's own rule). Another try is not begun, and neither
+        idling nor a try's length ends it: that is for the search to judge."""
+        reward, lost, ended = self._go(move)
+        return np.concatenate(self._frames), reward, lost or ended
+
+    def _leave_try(self) -> None:
+        """Let go of what this try kept: it does not go on."""
+        self._drop_fresh()
+        moments, self._moments = self._moments, []
+        for _, handle, _ in moments:
+            self._release(handle)
 
     def _see_health(self) -> None:
         """A reading above full tells nothing: a byte that went below zero for a moment reads

@@ -115,7 +115,8 @@ class _Job:
 
 class Search:
     """``foe``: the byte that is a foe's health, if the lab has found it; if not the search
-    looks for it once it has got through a floor, and then goes by it."""
+    looks for it once it has got through a floor, and then goes by it. A floor got through with
+    some of it left shows that it was something else, and it is looked for again."""
 
     def __init__(
         self, begin: Sequence[Moment], *, seed: int = 0, foe: FoeHealth | None = None
@@ -310,6 +311,8 @@ class Search:
             self._arrived(end)
             return
         most = max(BACK_LEAST, self.moves - self._since)
+        if end.moment.spared:
+            self.foe = None  # it bars no way, so it was not that: look again
         known = end.moment.health is not None  # the player's own, else it could be that
         if self.foe is None and known and self._hunted != begin.moment.passed:
             self._hunted, self._then = begin.moment.passed, (begin, end, most)

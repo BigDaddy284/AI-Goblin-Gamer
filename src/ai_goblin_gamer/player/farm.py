@@ -543,20 +543,27 @@ class Farm:
         self._spent[0] += chose
         self._spent[1] += time.monotonic() - began - waited - chose
         self._spent[3] += frames
-        if search.foe is not None and search.foe != self._foe:
+        if search.foe != self._foe:
             self._foe_found(search.foe)
         self._remake([order[n] for n in failed])
         return frames, waited
 
-    def _foe_found(self, foe: FoeHealth) -> None:
-        """Every copy goes by it from now on, and the next run of the app from the start."""
+    def _foe_found(self, foe: FoeHealth | None) -> None:
+        """Every copy goes by it from now on, and the next run of the app from the start. None:
+        the one before is let go."""
         self._foe = foe
         for copy in self._copies.values():
             copy.env.foe = foe
-        _LOG.info(
-            "Found by the lab, the health of who bars the way: %s. The search goes by it.",
-            foe.evidence,
-        )
+        if foe is None:
+            _LOG.info(
+                "What the lab found was not the health of who bars the way after all: a place was "
+                "got through with some of it left. The search looks for it again."
+            )
+        else:
+            _LOG.info(
+                "Found by the lab, the health of who bars the way: %s. The search goes by it.",
+                foe.evidence,
+            )
         try:
             keep_foe(self._store, foe)
         except GoblinError as exc:

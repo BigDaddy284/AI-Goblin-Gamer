@@ -9,8 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
-from foe_game import FOE, FOE_FULL, Guards
-from spike_game import DOOR_EVERY, HEALTH, MAP
+from foe_game import FOE, FOE_FULL, SHOWN, Guards
+from spike_game import DOOR_EVERY, FULL, HEALTH, LEVEL, MAP
 
 import ai_goblin_gamer.player.foe_hunt as hunt_module
 import ai_goblin_gamer.understanding.foe as foe_module
@@ -292,6 +292,34 @@ def test_without_the_players_health_there_is_no_hunt(pool: ThreadPoolExecutor) -
         if search.best.moment.passed:
             break
     assert search.best.moment.passed
+
+
+def test_a_find_that_a_floor_is_got_through_without_is_let_go(pool: ThreadPoolExecutor) -> None:
+    """It is hunted for again there. (SHOWN is the player's own health, as it is drawn.)"""
+    envs = [copy_of() for _ in range(4)]
+    wrong = FoeHealth(SHOWN, FULL * 2, 10, 3, 3)
+    search = Search([envs[0].moment()], seed=3, foe=wrong)
+    choose = plays(envs[0], "B", "Up", "Down")
+    for _ in range(60):
+        search.round(envs, choose, pool)
+        if search.foe != wrong:
+            break
+    assert search.foe is None
+    assert search.hunting
+
+
+def test_one_that_was_beaten_or_not_touched_is_kept() -> None:
+    game = Guards()
+    env = copy_of(game)
+    env.foe = KNOWN
+    for healths, spared in (((40, 24, 0), False), ((40,), False), ((40, 24), True)):
+        env.reset(at_start=True, idle=0)
+        shown(game, env, *healths)
+        game.ram[LEVEL] += 1
+        while not env.passed:
+            env.explore(move(env, "Down"))
+            game.ram[FOE] = healths[-1]
+        assert env.moment().spared is spared
 
 
 def test_a_floor_is_hunted_on_once(

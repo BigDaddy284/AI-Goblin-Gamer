@@ -267,6 +267,7 @@ class _Foe:
     at: float = -math.inf  # the ground where that one was down to nothing
     value: int = 0  # the number shown now
     held: int = 0  # and for how many moves it has been
+    spared: bool = False  # the place before was got through with some of theirs left, not all
 
     def seen(self, foe: FoeHealth, memory: bytes, ground: float, place: int) -> _Foe:
         """After one more move. What was taken off is counted once: one that heals and is hit
@@ -274,7 +275,9 @@ class _Foe:
         health, which then has to stand still for a while: a bar that fills up, or a number the
         game counts something else by, is no health yet. A new place is begun anew: that the
         last one was got through pays for all that was done there."""
-        now, value = self if place == self.place else _Foe(place), foe.left(memory)
+        now, value = self, foe.left(memory)
+        if place != self.place:
+            now = _Foe(place, spared=0 < self.left < self.whole)
         now = replace(now, value=value, held=self.held + 1 if value == self.value else 1)
         whole = value == foe.full or (now.held >= HELD and value * LITTLE >= foe.full)
         untouched = now.left in (0, now.whole)
@@ -318,6 +321,12 @@ class Moment:
     def taken(self) -> float:
         """What was taken off whoever bars the way in this place, in full healths (T-833)."""
         return 0.0 if self.foe is None else self.foe.taken
+
+    @property
+    def spared(self) -> bool:
+        """Whether the place before was got through with a foe's health taken off but not gone:
+        then it is not what barred the way."""
+        return self.foe is not None and self.foe.spared
 
     @property
     def attempt(self) -> Attempt:

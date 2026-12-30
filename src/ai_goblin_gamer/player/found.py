@@ -37,9 +37,9 @@ def kept_ground(
     return (_count(records[0]), _count(records[1]))
 
 
-def keep_foe(store: LearningStore, foe: FoeHealth) -> None:
-    """Keep what is found now of a foe's health, in place of what was kept."""
-    store.save_foe(asdict(foe))
+def keep_foe(store: LearningStore, foe: FoeHealth | None) -> None:
+    """Keep what is found now of a foe's health, in place of what was kept; None: nothing."""
+    store.save_foe(None if foe is None else asdict(foe))
 
 
 def kept_foe(store: LearningStore, *, wait: bool = False) -> FoeHealth | None:

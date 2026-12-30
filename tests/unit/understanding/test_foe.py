@@ -180,6 +180,8 @@ def made(
         ground[downs[2] + (50 if kind == "waits" else 5) :] = where + beyond
     if not wins:
         column, ground = column[:cut], ground[:cut]
+    elif through:  # its record ends with the place
+        column, ground = column[: downs[2] + 5], ground[: downs[2] + 5]
     own = np.ones(len(column))
     return Record(column[:, None], ground, wins and through, lost and not wins, own)
 

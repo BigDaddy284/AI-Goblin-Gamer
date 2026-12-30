@@ -360,8 +360,9 @@ class LearningStore:
         """Keep these records of a game's ground in place of those kept before."""
         self._keep(self.found_path, records)
 
-    def save_foe(self, record: dict[str, int]) -> None:
-        """Keep this record of a foe's health (T-833) in place of the one kept before."""
+    def save_foe(self, record: dict[str, int] | None) -> None:
+        """Keep this record of a foe's health (T-833), or that there is none, in place of the
+        one kept before."""
         self._keep(self.foe_path, record)
 
     @staticmethod

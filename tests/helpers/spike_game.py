@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ai_goblin_gamer.adapters import ScreenImage, SharesStates, StateHandle
 from ai_goblin_gamer.core import Button, Capabilities, Capability, Frame, GameId, MemoryRegion
+from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.value_maps import ValueMap, ValueSpec
 
 X, LIVES, LEVEL, HEALTH = 0x10, 0x20, 0x21, 0x30
@@ -22,6 +23,9 @@ MAP = ValueMap(
     reward={"xscroll": 1.0},
     done={},
 )
+
+# Nobody's: a search that knows of a foe's health does not stop to look for it (T-833).
+NOBODY = FoeHealth(0x3F, 40, 10, 3, 3)
 
 
 class Spikes(SharesStates):
@@ -129,4 +133,4 @@ class Spikes(SharesStates):
         return self._keep((contents, frame.number))
 
 
-__all__ = ["DOOR_EVERY", "FULL", "MAP", "SPIKE_COSTS", "Spikes"]
+__all__ = ["DOOR_EVERY", "FULL", "MAP", "NOBODY", "SPIKE_COSTS", "Spikes"]

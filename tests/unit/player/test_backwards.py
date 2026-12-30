@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
-from spike_game import DOOR_EVERY, HEALTH, MAP, Spikes
+from spike_game import DOOR_EVERY, HEALTH, MAP, NOBODY, Spikes
 
 import ai_goblin_gamer.player.backwards as backwards_module
 import ai_goblin_gamer.player.search as search_module
@@ -245,7 +245,8 @@ def test_a_floor_got_through_with_hits_is_worked_over_and_gone_on_from(
 ) -> None:
     envs = [copy_of(seed) for seed in range(4)]
     walks, knows = move(envs[0], *WALK), plays(envs[0])
-    search = Search([env.moment() for env in envs], seed=3)
+    # was: no foe known; now it would look for one before it works back (T-833)
+    search = Search([env.moment() for env in envs], seed=3, foe=NOBODY)
     worked = 0
     for _ in range(400):
         before = search.moves
@@ -350,7 +351,7 @@ def at(moment: Moment, paid: float, **now: object) -> Reached:
 @pytest.mark.parametrize("worked_over", [False, True])
 def test_a_beginning_that_is_already_lost_is_gone_back_from(worked_over: bool) -> None:
     begin = copy_of().moment()
-    search = Search([begin])
+    search = Search([begin], foe=NOBODY)  # was: none known (T-833, as above)
     before = [at(begin, 20.0 + 2 * n, memory=bytes([n])) for n in range(3)]
     search._judge(before)
     lost = arrived(begin, 0.2 if worked_over else 0.0)

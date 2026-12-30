@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
-from spike_game import DOOR_EVERY, MAP, Spikes
+from spike_game import DOOR_EVERY, MAP, NOBODY, Spikes
 
 import ai_goblin_gamer.player.search as search_module
 from ai_goblin_gamer.core import InvalidValueError
@@ -169,7 +169,7 @@ def test_when_every_try_dies_it_goes_back(pool: ThreadPoolExecutor) -> None:
     envs = [copy_of(seed) for seed in range(2)]
     right = move(envs[0], "A", "Right")
     begin = envs[0].moment()
-    search = Search([begin])
+    search = Search([begin], foe=NOBODY)  # was: none known; now it would look for one (T-833)
     for _ in range(3):
         search.round(envs, lambda seen, heat: right, pool)
     ahead_of = search.now[0].moment.progress

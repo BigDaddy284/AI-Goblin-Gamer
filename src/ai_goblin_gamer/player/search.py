@@ -24,8 +24,10 @@ import numpy as np
 
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.backwards import Backwards
+from ai_goblin_gamer.player.foe_hunt import FoeHunt
 from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
 from ai_goblin_gamer.player.rounds import HEATS, STRAYS, TRIES, Choose, Reached, Strays, share_out
+from ai_goblin_gamer.understanding.foe import FoeHealth
 
 __all__ = [
     "AHEAD_MOST",
@@ -52,6 +54,9 @@ PLACE_WORTH = 1000.0  # one place further is worth more than all that can be got
 # healthiest moments and hardly got on in 10 minutes; with 150 it got to the same place with 42
 # of 48 health in under 3, and past it.)
 HEALTH_WORTH = 150.0
+# All of the health of a foe that bars the way (T-833): twice the player's own, so that a fight
+# is gone into, and won with half the health left rather than not at all.
+FOE_WORTH = 300.0
 LONGEST = 24_000  # moves: a search whose way is this long is over (27 minutes of play)
 GIVE_UP = 8  # times in a row of going back with nothing new to show for it
 BACK_MOST = 20  # rounds
@@ -67,9 +72,11 @@ BACK_LEAST = 50_000
 
 def worth(reached: Reached) -> float:
     """Places first, then pay, less all the health lost on the way (T-831; it was the health
-    left, which says nothing of a floor once it is full again on the next)."""
+    left, which says nothing of a floor once it is full again on the next), and what was taken
+    off whoever bars the way, where the lab knows how to see that (T-833)."""
     moment = reached.moment
-    return PLACE_WORTH * moment.passed + reached.paid - HEALTH_WORTH * moment.hurt
+    fights = FOE_WORTH * moment.taken - HEALTH_WORTH * moment.hurt
+    return PLACE_WORTH * moment.passed + reached.paid + fights
 
 
 def _same(one: Reached, other: Reached) -> bool:
@@ -107,7 +114,12 @@ class _Job:
 
 
 class Search:
-    def __init__(self, begin: Sequence[Moment], *, seed: int = 0) -> None:
+    """``foe``: the byte that is a foe's health, if the lab has found it; if not the search
+    looks for it once it has got through a floor, and then goes by it."""
+
+    def __init__(
+        self, begin: Sequence[Moment], *, seed: int = 0, foe: FoeHealth | None = None
+    ) -> None:
         if not begin or not all(isinstance(moment, Moment) for moment in begin):
             raise InvalidValueError("a search begins from at least one Moment")
         self._rng = np.random.default_rng(seed)
@@ -118,6 +130,10 @@ class Search:
         self.best = max(self._rounds[0], key=worth)  # the best moment of the search so far
         self.moves = 0  # played, by all the copies together
         self._seeds = itertools.count(seed)
+        self.foe = foe
+        self._hunt: FoeHunt | None = None  # under way, for a foe's health on the floor got through
+        self._hunted = -1  # the last floor that was hunted on
+        self._then: tuple[Reached, Reached, float] | None = None  # to work over after it
         self._back: Backwards | None = None  # the floor being worked over
         self._arrivals: list[Reached] = []  # the ways through this floor found so far
         self._floor = list(self._rounds[0])  # the moments this floor began at
@@ -141,6 +157,11 @@ class Search:
         """Whether a floor that was got through is being worked over."""
         return self._back is not None
 
+    @property
+    def hunting(self) -> bool:
+        """Whether it is looking for the byte that is a foe's health."""
+        return self._hunt is not None
+
     def round(
         self,
         envs: Sequence[PracticeEnv],
@@ -155,6 +176,17 @@ class Search:
         ``enough`` is asked before every try: told so, the round is left as it is, and the next
         call goes on with it, with whichever copies there are then (T-830). ``moved`` is told
         which of ``envs`` has made a move."""
+        for env in envs:
+            env.foe = self.foe
+        if self._hunt is not None:
+            hunt, before = self._hunt, self._hunt.moves
+            failed = hunt.round(envs, choose, pool, stop, moved, enough)
+            self.moves += hunt.moves - before
+            if hunt.over:
+                self._hunt, self.foe = None, hunt.found
+                assert self._then is not None
+                self._work_over(*self._then)
+            return failed
         if self._back is not None:
             back, before = self._back, self._back.moves
             failed = back.round(envs, choose, pool, stop, moved, enough)
@@ -270,15 +302,26 @@ class Search:
         return max(before, key=lambda begin: len(begin.moment.moves), default=None)
 
     def _through(self, end: Reached) -> None:
-        """The floor was got through: work it over if that took any hits."""
+        """The floor was got through: work it over, and see first whether it shows how to tell
+        a fight that goes well."""
         begin = self._begun(end)
-        if begin is not None:
-            most = max(BACK_LEAST, self.moves - self._since)
-            back = Backwards(begin, end, seed=next(self._seeds), most=most)
-            if not back.over:
-                self._back = back
-                return
-        self._arrived(end)
+        if begin is None:
+            self._arrived(end)
+            return
+        most = max(BACK_LEAST, self.moves - self._since)
+        if self.foe is None and self._hunted != begin.moment.passed:
+            self._hunted, self._then = begin.moment.passed, (begin, end, most)
+            self._hunt = FoeHunt(begin, end, seed=next(self._seeds))
+            return
+        self._work_over(begin, end, most)
+
+    def _work_over(self, begin: Reached, end: Reached, most: float) -> None:
+        """Back from its end, if it took any hits."""
+        back = Backwards(begin, end, seed=next(self._seeds), most=most)
+        if back.over:
+            self._arrived(end)
+        else:
+            self._back = back
 
     def _arrived(self, end: Reached) -> None:
         """A way through the floor, as good as it gets: go on from it, or search again."""

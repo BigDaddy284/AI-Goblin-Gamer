@@ -15,9 +15,10 @@ import pytest
 from room_game import ROOM_MAP, VIEW_Y, Rooms
 
 from ai_goblin_gamer.player import live_play
-from ai_goblin_gamer.player.found import keep_ground
+from ai_goblin_gamer.player.found import keep_foe, keep_ground
 from ai_goblin_gamer.storage.learning import CurvePoint, Run
 from ai_goblin_gamer.ui.learn_session import SOURCE_LAB, SOURCE_MAP, LearnSession
+from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.ground import GroundCount, GroundFinder
 
 BODY = b"a made-up game with rooms" * 20
@@ -169,6 +170,23 @@ def test_what_was_found_before_is_listed_before_learn_is_pressed(
     fact = session.view().facts[-1]
     assert (fact.title, fact.source) == ("How far it has got, up and down", SOURCE_LAB)
     assert fact.detail.startswith(f"memory 0x{VIEW_Y:04X} kept step with the picture on 299 of 300")
+
+
+def test_a_bosss_health_found_by_the_lab_is_listed_with_its_evidence(
+    session: LearnSession, tmp_path: Path
+) -> None:
+    game_file = tmp_path / "game.bin"
+    game_file.write_bytes(BODY)
+    session.choose_game(game_file)
+    wait_for(lambda: not session.view().busy)
+    assert session._store is not None
+    before = session.view().facts
+    foe = FoeHealth(0x31, 40, 12, 5, 4)
+    keep_foe(session._store, foe)
+    new = [fact for fact in session.view().facts if fact not in before]
+    assert [(fact.title, fact.detail, fact.source) for fact in new] == [
+        ("A boss's health", foe.evidence, SOURCE_LAB)
+    ]
 
 
 def test_while_practising_the_window_lists_what_practice_says(

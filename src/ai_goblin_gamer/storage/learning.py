@@ -148,6 +148,7 @@ class LearningStore:
         self.curve_path = self.root / "curve.jsonl"
         self.best_path = self.root / "best.json"
         self.found_path = self.root / "found.json"
+        self.foe_path = self.root / "foe.json"
         self.times_put_aside = 0  # by this store
         self._best_lock = threading.Lock()  # practice and play may both have a best run
         self._best: Run | None = None
@@ -356,20 +357,35 @@ class LearningStore:
     # --- what the lab found (T-811) -----------------------------------------------------------
 
     def save_found(self, records: list[dict[str, int] | None]) -> None:
-        """Keep these records in place of those kept before."""
-        temp = self.found_path.with_suffix(".tmp")
+        """Keep these records of a game's ground in place of those kept before."""
+        self._keep(self.found_path, records)
+
+    def save_foe(self, record: dict[str, int]) -> None:
+        """Keep this record of a foe's health (T-833) in place of the one kept before."""
+        self._keep(self.foe_path, record)
+
+    @staticmethod
+    def _keep(path: Path, records: object) -> None:
+        temp = path.with_suffix(".tmp")
         try:
             temp.write_text(json.dumps(records), encoding="utf-8")
-            patiently(lambda: temp.replace(self.found_path))
+            patiently(lambda: temp.replace(path))
         except OSError as exc:
             raise StorageError(f"what the lab found can't be saved: {exc}") from exc
 
     def found(self, *, wait: bool = False) -> object:
-        """What was kept, as it was read and not checked; None if there is nothing to read.
-        ``wait``: for a file that is busy, and an error if it stays so."""
+        """What was kept of the ground, as it was read and not checked; None if there is nothing
+        to read. ``wait``: for a file that is busy, and an error if it stays so."""
+        return self._kept(self.found_path, wait)
 
+    def foe(self, *, wait: bool = False) -> object:
+        """What was kept of a foe's health, as ``found``."""
+        return self._kept(self.foe_path, wait)
+
+    @staticmethod
+    def _kept(path: Path, wait: bool) -> object:
         def read() -> object:
-            return json.loads(self.found_path.read_text(encoding="utf-8"))
+            return json.loads(path.read_text(encoding="utf-8"))
 
         try:
             return patiently(read) if wait else read()

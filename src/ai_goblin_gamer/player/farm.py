@@ -38,7 +38,7 @@ from ai_goblin_gamer.core import (
     InvalidValueError,
     StorageError,
 )
-from ai_goblin_gamer.player.found import keep_ground, kept_ground
+from ai_goblin_gamer.player.found import keep_foe, keep_ground, kept_foe, kept_ground
 from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
@@ -47,6 +47,7 @@ from ai_goblin_gamer.player.search import Reached, Search, worth
 from ai_goblin_gamer.player.ways import Way, Ways
 from ai_goblin_gamer.storage.busy import is_there, patiently
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
+from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.ground import WAYS, GroundCount, GroundFinder
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
@@ -294,6 +295,8 @@ class Farm:
         # What the copies find of the game's ground, together (T-802): the first copy's finder
         # is every later copy's, and it is kept while practice is stopped.
         self._ground: GroundFinder | None = None
+        self._foe: FoeHealth | None = None  # which byte is a foe's health, once found (T-833)
+        self._foe_recalled = False
         self._picture_wanted = threading.Event()
         self._pictured: ScreenImage | None = None  # the last picture shown of a copy
         self._found: list[GroundCount | None] = [None, None]  # as written in the log
@@ -383,6 +386,11 @@ class Farm:
         """The finder the copies add to, for Play to go by (T-805). None before a copy has
         been opened, and for a game whose value map has its own ground."""
         return self._ground
+
+    @property
+    def foe(self) -> FoeHealth | None:
+        """The byte the lab found to be a foe's health (T-833), or None."""
+        return self._foe
 
     def picture(self) -> ScreenImage | None:
         """The last picture of the copy that had got furthest in its attempt, and an ask for
@@ -535,8 +543,24 @@ class Farm:
         self._spent[0] += chose
         self._spent[1] += time.monotonic() - began - waited - chose
         self._spent[3] += frames
+        if search.foe is not None and search.foe != self._foe:
+            self._foe_found(search.foe)
         self._remake([order[n] for n in failed])
         return frames, waited
+
+    def _foe_found(self, foe: FoeHealth) -> None:
+        """Every copy goes by it from now on, and the next run of the app from the start."""
+        self._foe = foe
+        for copy in self._copies.values():
+            copy.env.foe = foe
+        _LOG.info(
+            "Found by the lab, the health of who bars the way: %s. The search goes by it.",
+            foe.evidence,
+        )
+        try:
+            keep_foe(self._store, foe)
+        except GoblinError as exc:
+            _LOG.warning("It could not be kept for the next time (%s).", exc)
 
     def _wait_out_pause(self) -> float:
         """The seconds waited here because practice is paused."""
@@ -572,7 +596,7 @@ class Farm:
         if not moments:
             return None
         self._searches += 1
-        self._search = Search(moments, seed=self._seed + self._searches)
+        self._search = Search(moments, seed=self._seed + self._searches, foe=self._foe)
         self._search_known = known
         return self._search
 
@@ -735,6 +759,9 @@ class Farm:
                 self._recall(env.finder)
             self._ground = env.finder
             self._ensure_learner(len(env.moves))
+            if not self._foe_recalled:
+                self._recall_foe()
+            env.foe = self._foe
             env.along = self._ways.moments
             self._copies[index] = _Copy(adapter, env, env.reset())
         except GoblinError as exc:
@@ -757,6 +784,17 @@ class Farm:
                     count.address,
                     WAYS[axis],
                 )
+
+    def _recall_foe(self) -> None:
+        """What was found in an earlier run of the app, as the ground is recalled."""
+        self._foe = kept_foe(self._store, wait=True)
+        self._foe_recalled = True
+        if self._foe is not None:
+            _LOG.info(
+                "Known from before, found by the lab, the health of who bars the way: "
+                "memory 0x%04X. The search goes by it.",
+                self._foe.address,
+            )
 
     def _close(self, index: int) -> None:
         copy = self._copies.pop(index)
@@ -997,6 +1035,8 @@ class Farm:
             health = f", {left}% of its health left and {lost}% of a full bar lost on the way"
         if self._search.working_back:
             health += " (working back from the end of a floor, for fewer hits)"
+        if self._search.hunting:
+            health += " (looking for how to tell a fight that goes well)"
         _LOG.info(
             "Search %d: its best moment is %d far, %d new places on%s; %d moves tried, "
             "gone back %d times since it last got further.",

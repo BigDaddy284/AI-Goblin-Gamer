@@ -1,0 +1,256 @@
+"""T-833: the tries that show which byte is the health of who bars the way, and a search that
+goes by it. The game is made up (``foe_game``)."""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+import pytest
+from foe_game import FOE, FOE_FULL, Guards
+from spike_game import DOOR_EVERY, HEALTH, MAP
+
+import ai_goblin_gamer.player.foe_hunt as hunt_module
+import ai_goblin_gamer.understanding.foe as foe_module
+from ai_goblin_gamer.player.foe_hunt import FoeHunt
+from ai_goblin_gamer.player.practice_env import NEXT_FOE, PracticeEnv
+from ai_goblin_gamer.player.rounds import Choose, Reached
+from ai_goblin_gamer.player.search import FOE_WORTH, Search, worth
+from ai_goblin_gamer.understanding.foe import FoeHealth
+
+KNOWN = FoeHealth(FOE, FOE_FULL, 10, 3, 3)
+STEPS = DOOR_EVERY // 8  # moves to the first door
+
+
+@pytest.fixture(autouse=True)
+def _a_short_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The way to the first door is 32 moves, a fight there some ten."""
+    monkeypatch.setattr(foe_module, "HOLD", 20)
+    monkeypatch.setattr(foe_module, "STAND", 5)
+    monkeypatch.setattr(foe_module, "NEAR", 8.0)
+    monkeypatch.setattr(foe_module, "AFTER", 2)
+    monkeypatch.setattr(hunt_module, "EVERY", 2)
+    monkeypatch.setattr(hunt_module, "BEFORE", (1, 8))
+    monkeypatch.setattr(hunt_module, "LONG", 40)
+
+
+@pytest.fixture
+def pool() -> Iterator[ThreadPoolExecutor]:
+    with ThreadPoolExecutor(4) as pool:
+        yield pool
+
+
+def copy_of(game: Guards | None = None) -> PracticeEnv:
+    game = Guards() if game is None else game
+    game.connect()
+    game.take_over()
+    env = PracticeEnv(game, MAP, game.save_state())
+    env.reset(at_start=True, idle=0)
+    return env
+
+
+def move(env: PracticeEnv, *names: str) -> int:
+    wanted = frozenset(f"P1 {name}" for name in names)
+    return next(i for i, m in enumerate(env.moves) if {b.name for b in m} == wanted)
+
+
+def plays(env: PracticeEnv, *at_door: str) -> Choose:
+    """A policy that knows the spikes, and at a door does the same thing all the time."""
+    jump, there = move(env, "A", "Right"), itertools.cycle([move(env, name) for name in at_door])
+    return lambda seen, heat: next(there) if int(seen[-3].max()) == DOOR_EVERY - 2 else jump
+
+
+def won(env: PracticeEnv, begin: Reached) -> Reached:
+    """A way through the first door: it knows when to hit."""
+    env.go_to(begin.moment)
+    for _ in range(STEPS):
+        env.explore(move(env, "A", "Right"))
+    for n in range(STEPS, STEPS + 14):
+        env.explore(move(env, "B") if n % 8 in (2, 3, 5) else move(env, "Down"))
+    env.explore(move(env, "Up"))
+    for _ in range(9):
+        env.explore(move(env, "A", "Right"))
+    assert env.passed == 1
+    return Reached(env.moment(), 0.0, 1, 0)
+
+
+def test_the_health_of_who_bars_the_way_is_found_from_one_way_through(
+    pool: ThreadPoolExecutor,
+) -> None:
+    envs = [copy_of() for _ in range(4)]
+    begin = Reached(envs[0].moment(), 0.0)
+    hunt = FoeHunt(begin, won(envs[0], begin), seed=1)
+    choose = plays(envs[0], "B", "Up", "Down")
+    while not hunt.over:
+        assert hunt.round(envs, choose, pool) == []
+    assert hunt.found is not None
+    assert (hunt.found.address, hunt.found.full) == (FOE, FOE_FULL)
+    assert hunt.moves > 1000
+
+
+def test_a_hunt_is_cut_short_and_goes_on_and_outlives_a_broken_copy(
+    pool: ThreadPoolExecutor,
+) -> None:
+    games = [Guards() for _ in range(3)]
+    envs = [copy_of(game) for game in games]
+    begin = Reached(envs[0].moment(), 0.0)
+    hunt = FoeHunt(begin, won(envs[0], begin), seed=1)
+    choose, calls = plays(envs[0], "B", "Up", "Down"), 0
+    games[1].broken = True
+    asked = itertools.count()
+    while not hunt.over and calls < 3000:
+        # cut short after every few tries
+        failed = hunt.round(envs, choose, pool, enough=lambda: next(asked) % 7 == 6)
+        assert failed in ([], [1])
+        calls += 1
+    assert calls > 10
+    assert hunt.found is not None
+    assert hunt.found.address == FOE
+    told = FoeHunt(begin, won(envs[0], begin))
+    told.round(envs, choose, pool, stop=lambda: True)
+    assert (told.moves, told.over) == (0, False)
+
+
+def test_where_nothing_came_down_there_is_no_hunt(pool: ThreadPoolExecutor) -> None:
+    env = copy_of()
+    begin = Reached(env.moment(), 0.0)
+    env.explore(move(env, "Right"))
+    hunt = FoeHunt(begin, Reached(env.moment(), 0.0))
+    hunt.round([env], plays(env, "Up"), pool)
+    assert (hunt.over, hunt.found) == (True, None)
+
+
+def test_a_way_that_does_not_play_again_the_same_shows_nothing(pool: ThreadPoolExecutor) -> None:
+    env = copy_of()
+    begin = Reached(env.moment(), 0.0)
+    end = won(env, begin)
+    other = replace(end, moment=replace(end.moment, memory=bytes(64)))
+    hunt = FoeHunt(begin, other)
+    hunt.round([env], plays(env, "Up"), pool)
+    assert (hunt.over, hunt.found) == (True, None)
+
+
+# --- what was taken off them ------------------------------------------------------------------
+
+
+def test_what_is_taken_off_a_foe_is_counted_once() -> None:
+    game = Guards()
+    env = copy_of(game)
+    env.foe = KNOWN
+    still = move(env, "Down")
+
+    def left(health: int) -> float:
+        game.ram[FOE] = health
+        env.explore(still)
+        return round(env.taken * FOE_FULL)
+
+    assert [left(n) for n in (40, 32, 36, 32, 24)] == [0, 8, 8, 8, 16]  # one that heals
+    held = env.moment()
+    assert held.taken == pytest.approx(16 / 40)
+    assert [left(n) for n in (0, 0, 40, 30)] == [40, 40, 40, 40]  # not twice in one place
+    env.go_to(held)
+    assert env.taken == pytest.approx(16 / 40)
+    assert [left(n) for n in (20, 254)] == [20, 40]
+    for _ in range(int(NEXT_FOE) // 8 + 1):
+        env.explore(move(env, "A", "Right"))
+    assert [left(n) for n in (40, 30)] == [40, 50]  # another, further on
+    env.reset(at_start=True, idle=0)
+    assert env.taken == 0
+
+
+def test_a_moment_from_before_it_was_known_counts_from_what_was_left_then() -> None:
+    game = Guards()
+    env = copy_of(game)
+    game.ram[FOE] = 24
+    env.explore(move(env, "Down"))
+    held = env.moment()
+    assert (held.foe, held.taken) == (None, 0.0)
+    env.foe = KNOWN
+    env.go_to(held)
+    game.ram[FOE] = 16
+    env.explore(move(env, "Down"))
+    assert env.taken == pytest.approx(8 / 40)
+
+
+def test_a_fight_that_goes_well_is_worth_twice_the_players_own_health() -> None:
+    game = Guards()
+    env = copy_of(game)
+    env.foe = KNOWN
+    env.explore(move(env, "Down"))
+    before = worth(Reached(env.moment(), 0.0))
+    game.ram[FOE], game.ram[HEALTH] = 20, 12  # half of theirs for half of one's own
+    env.explore(move(env, "Down"))
+    after = env.moment()
+    assert worth(Reached(after, 0.0)) - before == pytest.approx(FOE_WORTH / 2 - FOE_WORTH / 4)
+
+
+# --- a search that goes by it -----------------------------------------------------------------
+
+
+def test_a_foe_whose_health_is_seen_is_beaten(pool: ThreadPoolExecutor) -> None:
+    envs = [copy_of(Guards(open_on=(3, 4))) for _ in range(4)]  # two beats in eight
+    search = Search([envs[0].moment()], seed=5, foe=KNOWN)
+    choose = plays(envs[0], "Up", "Down")
+    for _ in range(12):
+        search.round(envs, choose, pool)
+        if search.best.moment.passed:
+            break
+    assert search.best.moment.passed == 1
+    assert search.best.moment.taken == 1.0
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_only_a_search_that_sees_its_health_goes_on_from_a_hit(
+    pool: ThreadPoolExecutor, known: bool
+) -> None:
+    envs = [copy_of(Guards(open_on=(3,))) for _ in range(4)]  # one beat in eight
+    search = Search([envs[0].moment()], seed=2, foe=KNOWN if known else None)
+    choose = plays(envs[0], "Up", "Down")
+    for _ in range(4):
+        search.round(envs, choose, pool)
+    assert (search.best.moment.memory[FOE] < FOE_FULL) is known
+
+
+def test_a_search_finds_it_on_the_first_floor_and_goes_by_it(pool: ThreadPoolExecutor) -> None:
+    envs = [copy_of() for _ in range(4)]
+    search = Search([envs[0].moment()], seed=3)
+    choose = plays(envs[0], "B", "Up", "Down")
+    hunted = 0
+    for _ in range(200):
+        search.round(envs, choose, pool)
+        hunted += search.hunting
+        if search.foe is not None and not search.working_back:
+            break
+    assert hunted
+    assert search.foe is not None
+    assert search.foe.address == FOE
+    assert not search.hunting
+    search.round(envs, choose, pool)
+    assert all(env.foe == search.foe for env in envs)
+    assert search.moves > 1000
+
+
+def test_a_floor_is_hunted_on_once(
+    pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(foe_module, "PAST", 10_000)  # nothing is ever sure
+    begun = []
+
+    class Counted(FoeHunt):
+        def __init__(self, begin: Reached, end: Reached, *, seed: int = 0) -> None:
+            begun.append(begin.moment.passed)
+            super().__init__(begin, end, seed=seed)
+
+    monkeypatch.setattr("ai_goblin_gamer.player.search.FoeHunt", Counted)
+    envs = [copy_of() for _ in range(4)]
+    search = Search([envs[0].moment()], seed=3)
+    choose = plays(envs[0], "B", "Up", "Down")
+    for _ in range(120):
+        search.round(envs, choose, pool)
+        if search.best.moment.passed >= 2:
+            break
+    assert search.foe is None
+    assert begun
+    assert len(begun) == len(set(begun))

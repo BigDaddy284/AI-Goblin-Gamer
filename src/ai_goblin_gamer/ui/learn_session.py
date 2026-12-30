@@ -23,9 +23,10 @@ from typing import TYPE_CHECKING, Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.core import GameId, GoblinError, InvalidValueError
-from ai_goblin_gamer.player.found import kept_ground
+from ai_goblin_gamer.player.found import kept_foe, kept_ground
 from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
+from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.ground import WAYS, GroundCount
 from ai_goblin_gamer.understanding.value_maps import ValueMap, file_keys, find
 
@@ -162,9 +163,11 @@ def _facts(a_map: ValueMap) -> tuple[Fact, ...]:
     )
 
 
-def _found(ground: Sequence[GroundCount | None]) -> tuple[Fact, ...]:
-    """The ground the lab found by itself (T-802), each way with what was seen."""
-    return tuple(
+def _found(ground: Sequence[GroundCount | None], foe: FoeHealth | None = None) -> tuple[Fact, ...]:
+    """The ground the lab found by itself (T-802), each way with what was seen, and the health
+    of a foe that bars the way (T-833)."""
+    foes = () if foe is None else (Fact("A boss's health", foe.evidence, SOURCE_LAB),)
+    return foes + tuple(
         Fact(f"How far it has got, {way}", count.evidence, SOURCE_LAB)
         for way, count in zip(WAYS, ground, strict=True)
         if count is not None
@@ -488,6 +491,12 @@ class LearnSession:
             return (None, None)
         return kept_ground(self._store)
 
+    def _foe(self) -> FoeHealth | None:
+        """As ``_ground``, for a foe's health."""
+        if self._farm is not None and self._farm.foe is not None:
+            return self._farm.foe
+        return None if self._store is None else kept_foe(self._store)
+
     def view(self) -> SessionView:
         store, farm, game = self._store, self._farm, self._game
         ready = store is not None and not self._busy()
@@ -521,7 +530,7 @@ class LearnSession:
             # points and ground are never one line (T-810)
             curve=tuple(point for point in curve if last and point.found == last.found),
             facts=(
-                _facts(self._map) + _found(self._ground())
+                _facts(self._map) + _found(self._ground(), self._foe())
                 if self._map is not None and ready
                 else ()
             ),

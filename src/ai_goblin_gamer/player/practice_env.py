@@ -32,6 +32,7 @@ from ai_goblin_gamer.adapters import (
 from ai_goblin_gamer.adapters.base import PLAY_STEP_MOST
 from ai_goblin_gamer.adapters.small import SIDE, make_small
 from ai_goblin_gamer.core import Button, Capability, GoblinError, InvalidValueError
+from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.ground import (
     LAG,
     GroundCount,
@@ -125,6 +126,7 @@ PLACE_SURE = 60
 # for: where enemies keep coming back it would stand and gather points for ever.
 POINTS_MOST = 5.0
 STRETCH = 8.0
+NEXT_FOE = 64.0  # of ground: a foe's health full again counts as another's this much further on
 LIFE_REWARD = -3.0
 MAIN_MEMORY = "RAM"
 _DIRECTIONS = ("Up", "Down", "Left", "Right")
@@ -251,6 +253,29 @@ class _Ground:
         return self.steady >= SETTLED
 
 
+@dataclass(frozen=True)
+class _Foe:
+    """How a try has fared with whoever barred the way so far, where the lab knows which byte
+    their health is (T-833)."""
+
+    taken: float  # the shares of their health taken off them, all together
+    left: float = 0.0  # the least that was seen left of the latest one
+    at: float = -math.inf  # the ground where that one was down to nothing
+    place: int = 0  # and the new places got to by then
+
+    def seen(self, left: float, ground: float, place: int) -> _Foe:
+        """With this share left now. What was taken off is counted once: one that heals and is
+        hit again pays nothing. Another, on full health, counts once the way has gone on."""
+        now = self
+        further = ground >= self.at + NEXT_FOE or place > self.place
+        if left == 1.0 and (self.left == 0.0 or place > self.place) and further:
+            now = replace(self, left=1.0, place=place)
+        if left >= now.left:
+            return now
+        at = ground if left == 0.0 else now.at
+        return _Foe(now.taken + now.left - left, left, at, place)
+
+
 @dataclass(frozen=True, eq=False)
 class Moment:
     """A moment of a try, for any copy of the game to go on from (T-825): the emulator's state
@@ -272,11 +297,17 @@ class Moment:
     full: int = 0  # the health that ``health`` is the share of
     hurt: float = 0.0  # the shares of it lost on the way here, those healed since too (T-831)
     stretch: tuple[float, float] = (0.0, 0.0)  # what points and ground paid the search lately
+    foe: _Foe | None = None  # how it went with what bars the way; None: its health not known
 
     @property
     def passed(self) -> int:
         """How many new places had surely been got to since the starting point."""
         return self.here.sure
+
+    @property
+    def taken(self) -> float:
+        """The shares of health taken off whoever barred the way so far (T-833)."""
+        return 0.0 if self.foe is None else self.foe.taken
 
     @property
     def attempt(self) -> Attempt:
@@ -373,6 +404,8 @@ class PracticeEnv:
         self._full = 0  # the health a try from the starting point begins with (T-823)
         self._health = 1.0  # the share of it left, as last read
         self.hurt = 0.0  # the shares of it lost so far in this try
+        self.foe: FoeHealth | None = None  # which byte is a foe's, once the lab has found it
+        self._foe = _Foe(0.0)  # how this try fares with them
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._made: list[int] = []  # this try's moves so far
@@ -571,6 +604,7 @@ class PracticeEnv:
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._stretch, self.hurt = (0.0, 0.0), 0.0
+        self._foe = _Foe(0.0)
         self._made = [0] * self.idle_begun
         picture = shrink(screen)
         self._begin_ground(screen, picture)
@@ -638,6 +672,9 @@ class PracticeEnv:
             if not lost:  # a view the game puts back as the go is lost is no ground (T-807)
                 reward += found
         self._here.last()
+        if self.foe is not None and not lost:
+            left = self.foe.left(self._ram)
+            self._foe = self._foe.seen(left, self._progress, self._here.sure)
         self._made.append(int(move))
         self._steps += 1
         self._idle = 0 if reward > 0 else self._idle + 1
@@ -647,6 +684,11 @@ class PracticeEnv:
         return reward, lost, bool(ended)
 
     # --- going on from any moment, in any copy (T-825) ------------------------------------------
+
+    @property
+    def taken(self) -> float:
+        """The shares of health taken off whoever barred the way in this try (T-833)."""
+        return self._foe.taken
 
     @property
     def searchable(self) -> bool:
@@ -685,6 +727,7 @@ class PracticeEnv:
             full=self._full,
             hurt=self.hurt,
             stretch=self._stretch,
+            foe=None if self.foe is None else self._foe,
         )
 
     def go_to(self, moment: Moment) -> Picture:
@@ -704,6 +747,7 @@ class PracticeEnv:
         self._progress, self._score, self._levels = moment.progress, moment.score, moment.levels
         self._full, self._stretch, self.hurt = moment.full, moment.stretch, moment.hurt
         self._health = 1.0 if moment.health is None else moment.health
+        self._foe = self._foe_at(moment)
         self._here = moment.here.copy()
         self._steps = self._idle = self._gained_at = 0
         self._from_start, self._spot, self.heat = False, None, 1.0
@@ -715,6 +759,13 @@ class PracticeEnv:
             self._path.begin()
         self.screen = self._was = adapter.screen()
         return np.concatenate(self._frames)
+
+    def _foe_at(self, moment: Moment) -> _Foe:
+        """How it went with foes until then. In one kept before their health was known, whoever
+        is there now counts from what is left of them."""
+        if moment.foe is not None or self.foe is None:
+            return moment.foe or _Foe(0.0)
+        return _Foe(0.0, self.foe.left(moment.memory), place=moment.passed)
 
     def _begin_along(self, moment: Moment) -> Picture:
         """A try begins at ``moment``: what it gains is counted from there."""

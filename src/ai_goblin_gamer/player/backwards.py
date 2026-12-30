@@ -11,6 +11,7 @@ map counts.
 
 from __future__ import annotations
 
+import math
 import threading
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -26,6 +27,7 @@ __all__ = ["BACK_STEP", "SPARE", "Backwards"]
 
 BACK_STEP = 24  # moves further back each time: 1.6 seconds of play
 SPARE = 120  # moves that a try may take longer than the way it is to better
+MOMENTS = 200  # along a way at most; on a very long one the steps back are longer
 LESS = 1e-6  # health
 
 
@@ -41,11 +43,16 @@ class _Job:
 
 class Backwards:
     """``begin`` is where the floor began and ``end`` the moment, further on, that the way from
-    there led to. ``best`` is the end of the best way so far."""
+    there led to. ``best`` is the end of the best way so far. It is over when it is back at the
+    beginning, or after a round that brings the moves played to ``most``."""
 
-    def __init__(self, begin: Reached, end: Reached, *, seed: int = 0) -> None:
+    def __init__(
+        self, begin: Reached, end: Reached, *, seed: int = 0, most: float = math.inf
+    ) -> None:
         self._rng = np.random.default_rng(seed)
         self.best = end
+        self._most = most
+        self._misses = 0  # rounds in a row that found nothing better
         self._begun = len(begin.moment.moves)
         # moments along the best way, BACK_STEP moves apart; and whether there is more of it
         self._along, self._to_play = [begin], True
@@ -67,7 +74,11 @@ class Backwards:
         from the furthest of them that is still to be bettered."""
         if self._to_play:
             return share_out(
-                deque([None]), envs, lambda n, _: self._play(envs[n], n, stop, moved), pool, stop
+                deque([None]),
+                envs,
+                lambda n, _: self._play(envs[n], n, stop, moved, enough),
+                pool,
+                stop,
             )
         if not self._jobs:
             self._jobs.extend(self._plan())
@@ -92,23 +103,26 @@ class Backwards:
         n: int,
         stop: Callable[[], bool],
         moved: Callable[[int], object],
+        enough: Callable[[], bool],
     ) -> None:
-        """Play the best way on from the last moment kept along it, and keep more of them."""
+        """Play the best way on from the last moment kept along it, and keep more of them. Cut
+        short, or if the copy fails, it goes on from the last the next time."""
         last, moves = self._along[-1], self.best.moment.moves
         env.go_to(last.moment)
-        paid, along = last.paid, []
+        paid, step = last.paid, max(BACK_STEP, (len(moves) - self._begun) // MOMENTS)
         for at in range(len(last.moment.moves), len(moves)):
             if stop():
                 return
-            if at > len(last.moment.moves) and (at - self._begun) % BACK_STEP == 0:
-                along.append(replace(last, moment=env.moment(), paid=paid))
+            if at > len(last.moment.moves) and (at - self._begun) % step == 0:
+                self._along.append(replace(last, moment=env.moment(), paid=paid))
+                if enough():
+                    return
             paid += env.explore(moves[at])[1]
             self.moves += 1
             moved(n)
         if env.memory != self.best.moment.memory:
             self.over = True  # it does not play again the same: there is nothing to go by
             return
-        self._along += along
         self._to_play = False
         self._go_back()
 
@@ -154,14 +168,16 @@ class Backwards:
             moved()
             if over or env.hurt > end.hurt - LESS:
                 return None, played + 1
-            if env.passed >= end.passed:
+            if env.passed >= end.passed and env.health != 0:
                 return replace(self.best, moment=env.moment(), paid=paid), played + 1
         return None, len(rest) + SPARE
 
     def _judge(self, found: list[Reached]) -> None:
-        if not found:
-            self._along.pop()
+        if found:
+            self.best = min(found, key=lambda r: (r.moment.hurt, len(r.moment.moves)))
+            self._to_play, self._misses = True, 0
+        else:  # ever longer steps back: a floor can be long, and each try is the whole rest
+            del self._along[-(1 + self._misses // 2) :]
+            self._misses += 1
             self._go_back()
-            return
-        self.best = min(found, key=lambda r: (r.moment.hurt, len(r.moment.moves)))
-        self._to_play = True
+        self.over |= self.moves >= self._most

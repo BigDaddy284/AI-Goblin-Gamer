@@ -7,7 +7,6 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
-import numpy as np
 import pytest
 from spike_game import DOOR_EVERY, HEALTH, MAP, Spikes
 
@@ -48,11 +47,11 @@ def move(env: PracticeEnv, *names: str) -> int:
     return next(i for i, m in enumerate(env.moves) if {b.name for b in m} == wanted)
 
 
-def plays(env: PracticeEnv, seed: int = 0) -> Choose:
-    """A policy that gets through now and then: it walks, jumps, or opens a door."""
-    rng = np.random.default_rng(seed)
-    some = [move(env, *WALK), move(env, *OVER), move(env, *UP)]
-    return lambda seen, heat: some[int(rng.integers(3))]
+def plays(env: PracticeEnv) -> Choose:
+    """A policy that knows the spikes and the doors. It goes by the picture alone, so what comes
+    of a round does not hang on which copy asks first."""
+    jump, open_it = move(env, *OVER), move(env, *UP)
+    return lambda seen, heat: open_it if int(seen[-3].max()) == DOOR_EVERY - 2 else jump
 
 
 def way(env: PracticeEnv, begin: Reached, *names: tuple[str, ...]) -> Reached:
@@ -160,7 +159,7 @@ def test_it_can_be_cut_and_goes_on_and_a_failed_copy_is_named(pool: ThreadPoolEx
     assert back.best.moment.hurt == 0
     back = Backwards(begin, way(envs[0], begin, *BLIND), seed=2)
     envs[0]._adapter.broken = envs[1]._adapter.broken = True  # type: ignore[attr-defined]
-    assert back.round(envs, choose, pool) == [0]  # the way is played by one
+    assert len(back.round(envs, choose, pool)) == 1  # the way is played by one
     assert not back.over
     moves = back.moves
     assert back.round([copy_of()], choose, pool, lambda: True) == []
@@ -180,24 +179,94 @@ def arrived(moment: Moment, lost: float, moves: int = 3) -> Reached:
     )
 
 
+def test_told_to_stop_or_cut_while_the_way_is_played(pool: ThreadPoolExecutor) -> None:
+    envs = [copy_of()]
+    begin = Reached(envs[0].moment(), 0.0, 1)
+    back = Backwards(begin, way(envs[0], begin, *BLIND))
+    asked: list[int] = []
+
+    def stop() -> bool:
+        asked.append(1)
+        return len(asked) > 10
+
+    back.round(envs, plays(envs[0]), pool, stop)
+    assert 0 < back.moves < 10
+    calls = 0
+    while back._to_play:  # cut at every moment kept, it goes on from there
+        back.round(envs, plays(envs[0]), pool, enough=lambda: True)
+        calls += 1
+        assert calls < 20
+    assert calls > 3
+    assert back.moves < 10 + len(BLIND) + 1
+    # the moments with nothing left to better are let go: from 96 on both hits have been taken
+    assert [len(kept.moment.moves) for kept in back._along] == [0, 4, 8]
+
+
+def test_of_the_ways_that_are_better_the_one_that_lost_least_is_taken() -> None:
+    here = copy_of().moment()
+    end = arrived(here, 0.9)
+    back = Backwards(Reached(here, 0.0, 1), end)
+    middle, least = arrived(here, 0.5), arrived(here, 0.2)
+    back._judge([middle, least, arrived(here, 0.7)])
+    assert back.best is least
+    assert not back.over
+
+
+def test_it_goes_back_in_longer_steps_when_nothing_is_better_and_not_for_ever() -> None:
+    here = copy_of().moment()
+    back = Backwards(Reached(here, 0.0, 1), arrived(here, 0.9))
+    back._along = [Reached(here, 0.0, 1)] * 200
+    left = []
+    while not back.over:
+        back._judge([])
+        left.append(len(back._along))
+    assert left[:4] == [199, 198, 196, 194]
+    assert len(left) < 30
+    back = Backwards(Reached(here, 0.0, 1), arrived(here, 0.9), most=1000)
+    back.moves = 1000
+    back._judge([arrived(here, 0.4)])
+    assert back.over  # it has had its time; what it found stands
+    assert back.best.moment.hurt == pytest.approx(0.4)
+
+
+def test_a_try_with_no_health_left_has_not_got_there(pool: ThreadPoolExecutor) -> None:
+    envs = [copy_of()]
+    begin = Reached(envs[0].moment(), 0.0, 1)
+    back = Backwards(begin, way(envs[0], begin, *BLIND))
+    back.round(envs, plays(envs[0]), pool)
+    envs[0]._see_health = lambda: setattr(envs[0], "_health", 0.0)  # type: ignore[method-assign]
+    back.best = replace(back.best, moment=replace(back.best.moment, hurt=9.0))
+    job = replace(back._plan()[0], stray=0.0, as_before=False)
+    assert back._try(envs[0], job, plays(envs[0]), lambda: False, lambda: None)[0] is None
+
+
 def test_a_floor_got_through_with_hits_is_worked_over_and_gone_on_from(
     pool: ThreadPoolExecutor,
 ) -> None:
     envs = [copy_of(seed) for seed in range(4)]
-    walks = move(envs[0], *WALK)
+    walks, knows = move(envs[0], *WALK), plays(envs[0])
     search = Search([env.moment() for env in envs], seed=3)
     worked = 0
     for _ in range(400):
-        search.round(envs, lambda seen, heat: walks, pool)
+        before = search.moves
+        # it finds its way by luck, walking into spikes; working back it plays well
+        choose = knows if search.working_back else lambda seen, heat: walks
+        search.round(envs, choose, pool)
+        assert search.moves > before
         worked += search.working_back
         if search.best.moment.passed >= 3 and not search.working_back:
             break
+    assert worked
     assert search.best.moment.passed >= 3
-    assert search.now[0].moment.hurt <= search_module.CLEAN * 3
+    assert search.best.moment.hurt == 0
     again = copy_of()
+    paid = 0.0
     for chosen in search.best.moment.moves:
-        assert again.explore(chosen)[2] is False
+        _, pay, over = again.explore(chosen)
+        paid += pay
+        assert not over
     assert again.moment().memory == search.best.moment.memory
+    assert paid == pytest.approx(search.best.paid)
 
 
 def test_a_floor_still_full_of_hits_is_searched_again_and_the_best_way_is_taken(
@@ -209,28 +278,101 @@ def test_a_floor_still_full_of_hits_is_searched_again_and_the_best_way_is_taken(
     search.stuck = 4
     bad, better, worst = arrived(begin, 0.8), arrived(begin, 0.5), arrived(begin, 0.9)
     search._arrived(bad)
+    assert search.best is bad  # to be seen at once, whatever is found later
     assert [r.moment for r in search.now] == [begin]  # from the floor's beginning again
     assert search.stuck == 0
     search._arrived(better)
+    assert search.best is better
     search._arrived(worst)
-    assert search.now == (better,)
+    assert search.now == (better, bad, worst)
     assert search.best is better
     clean = arrived(better.moment, 0.1)
     search._arrived(clean)  # good enough at once
-    assert search.now == (clean,)
+    assert search.now[0] is clean
+
+
+def test_of_two_ways_the_one_that_got_a_place_further_is_taken() -> None:
+    begin = copy_of().moment()
+    search = Search([begin])
+    near = arrived(begin, 0.3)
+    far = arrived(arrived(begin, 0.4).moment, 0.4)
+    search._arrived(near)
+    search._arrived(far)
+    search._arrived(near)
+    assert search.best is far
+    assert search.now[0] is far
 
 
 def test_a_floor_that_is_not_got_through_again_is_gone_on_from_as_it_was(
-    pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(search_module, "GIVE_UP", 1)
     monkeypatch.setattr(search_module, "AHEAD_MOST", 24)
-    envs = [copy_of()]
-    search = Search([envs[0].moment()])
-    bad = way(envs[0], search.now[0], *BLIND)
+    env = copy_of()
+    search = Search([env.moment()])
+    bad = way(env, search.now[0], *BLIND)
     search._arrived(bad)
-    assert not search.over
-    search.round(envs, lambda seen, heat: 0, pool)
+    times = 0
     while search.now != (bad,):
         search._judge([])
+        times += 1
+        assert times <= search_module.GIVE_UP
     assert not search.over
+
+
+def test_going_back_is_counted_by_the_floor_that_is_searched(pool: ThreadPoolExecutor) -> None:
+    env = copy_of()
+    search = Search([env.moment()])
+    search._arrived(way(env, search.now[0], *BLIND))  # to be searched again
+    search.stuck = 5
+    jump = move(env, *OVER)
+    search.round([env], lambda seen, heat: jump, pool)
+    assert search.best.moment.passed == 1
+    assert search.stuck == 0  # it is further on this floor than it was, if not than the best
+
+
+def test_a_way_that_is_as_long_as_can_be_ends_the_searching_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    here = copy_of().moment()
+    monkeypatch.setattr(search_module, "LONGEST", 1000)
+    search = Search([here])
+    bad = arrived(here, 0.8)
+    search._arrived(bad)
+    search._judge([at(here, 50.0, moves=(0,) * 1000)])
+    assert search.now == (bad,)
+    assert not search.over
+
+
+def at(moment: Moment, paid: float, **now: object) -> Reached:
+    return Reached(replace(moment, **now), paid, 99, 0)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("worked_over", [False, True])
+def test_a_beginning_that_is_already_lost_is_gone_back_from(worked_over: bool) -> None:
+    begin = copy_of().moment()
+    search = Search([begin])
+    before = [at(begin, 20.0 + 2 * n, memory=bytes([n])) for n in range(3)]
+    search._judge(before)
+    lost = arrived(begin, 0.2 if worked_over else 0.0)
+    others = [at(begin, 30.0, memory=b"beside")]
+    search._judge([lost, *others])
+    if worked_over:
+        assert search.working_back
+        assert search._back is not None
+        search._arrived(replace(lost, moment=replace(lost.moment, hurt=0.1)))
+    assert not search.working_back
+    assert search.now[0].moment.passed == 1
+    for _ in range(search_module.GIVE_UP - 1):  # every try from there dies
+        search._judge([])
+    assert not search.over
+    assert all(reached.moment.passed == 0 for reached in search.now)  # on the floor before
+
+
+def test_a_floor_come_to_another_way_than_from_its_beginning_is_taken_as_it_is() -> None:
+    begin = copy_of().moment()
+    search = Search([begin])
+    search._arrived(arrived(begin, 0.1))
+    other = arrived(replace(arrived(begin, 0.2).moment, moves=(3, 3, 3)), 0.2)
+    search._through(other)
+    assert not search.working_back
+    assert search.now[0] is other

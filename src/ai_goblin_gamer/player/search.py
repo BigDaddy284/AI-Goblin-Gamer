@@ -61,6 +61,8 @@ ROUNDS_KEPT = 60  # to go back to, and where it began: up to 150 MB
 # to FLOOR_TRIES times in all, and the way that lost least is gone on from.
 CLEAN = 0.25
 FLOOR_TRIES = 3
+# A floor is worked over for no more moves than it took to find the way through, or this many.
+BACK_LEAST = 50_000
 
 
 def worth(reached: Reached) -> float:
@@ -118,12 +120,16 @@ class Search:
         self._seeds = itertools.count(seed)
         self._back: Backwards | None = None  # the floor being worked over
         self._arrivals: list[Reached] = []  # the ways through this floor found so far
+        self._floor = list(self._rounds[0])  # the moments this floor began at
+        self._before: list[list[Reached]] = []  # the rounds that led to the first way through
+        self._far = self.best  # the best of this floor since it was last begun
+        self._since = 0  # the moves when it was
         self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
         self._found: list[Reached] = []  # what it has found so far
 
     @property
     def over(self) -> bool:
-        return self.stuck >= GIVE_UP or len(self.best.moment.moves) >= LONGEST
+        return self.stuck >= GIVE_UP or len(self._far.moment.moves) >= LONGEST
 
     @property
     def now(self) -> tuple[Reached, ...]:
@@ -153,6 +159,7 @@ class Search:
             back, before = self._back, self._back.moves
             failed = back.round(envs, choose, pool, stop, moved, enough)
             self.moves += back.moves - before
+            self._better(back.best)
             if back.over:
                 self._arrived(back.best)
             return failed
@@ -228,12 +235,16 @@ class Search:
             # all the same (a game may count off what is left as a level ends), but it is no
             # find to keep (T-830).
             alive = [reached for reached in kept if reached.moment.health != 0]
-            best = max(alive, key=worth, default=self.best)
+            best = max(alive, key=worth, default=self._far)
+            if worth(best) >= worth(self._far) + WORTH_GOING_ON:
+                self._far, self.stuck = best, 0
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
-                self.best, self.stuck = best, 0
-            through = [reached for reached in alive if reached.moment.passed > self._passed]
+                self.best = best
+            through = [r for r in alive if r.moment.passed > self._floor[0].moment.passed]
             if through:
                 self._through(max(through, key=worth))
+            elif self.over and self._arrivals:
+                self._go_on()
         elif found and self.ahead < AHEAD_MOST:
             self.ahead *= 2
         else:
@@ -247,43 +258,57 @@ class Search:
 
     # --- floor by floor (T-831) ---------------------------------------------------------------
 
-    @property
-    def _passed(self) -> int:
-        """The places passed where the floor under way began."""
-        return self._rounds[0][0].moment.passed
+    def _better(self, found: Reached) -> None:
+        if worth(found) > worth(self.best):
+            self.best = found
 
-    def _begun(self, end: Reached) -> Reached:
-        """Of the moments the floor began at, the one that ``end`` was come to from."""
+    def _begun(self, end: Reached) -> Reached | None:
+        """Of the moments the floor began at, the one that ``end`` was come to from; None if it
+        was come to another way (from a round before them)."""
         moves = end.moment.moves
-        before = [
-            begin
-            for begin in self._rounds[0]
-            if begin.moment.moves == moves[: len(begin.moment.moves)]
-        ]
-        return max(before, key=lambda begin: len(begin.moment.moves))
+        before = [r for r in self._floor if r.moment.moves == moves[: len(r.moment.moves)]]
+        return max(before, key=lambda begin: len(begin.moment.moves), default=None)
 
     def _through(self, end: Reached) -> None:
         """The floor was got through: work it over if that took any hits."""
-        back = Backwards(self._begun(end), end, seed=next(self._seeds))
-        if back.over:
-            self._arrived(end)
-        else:
-            self._back = back
+        begin = self._begun(end)
+        if begin is not None:
+            most = max(BACK_LEAST, self.moves - self._since)
+            back = Backwards(begin, end, seed=next(self._seeds), most=most)
+            if not back.over:
+                self._back = back
+                return
+        self._arrived(end)
 
     def _arrived(self, end: Reached) -> None:
         """A way through the floor, as good as it gets: go on from it, or search again."""
         self._back = None
+        self._better(end)
         self._arrivals.append(end)
-        lost = end.moment.hurt - self._begun(end).moment.hurt
+        self._before = self._before or self._rounds
+        begin = self._begun(end)
+        lost = 0.0 if begin is None else end.moment.hurt - begin.moment.hurt
         if lost > CLEAN and len(self._arrivals) < FLOOR_TRIES:
-            del self._rounds[1:]
-            self.ahead, self.stuck = ROUND_MOVES, 0
+            self._rounds = [list(self._floor)]
+            self._begin_floor(max(self._floor, key=worth))
         else:
             self._go_on()
 
     def _go_on(self) -> None:
-        """The next floor, from the way through this one that lost least."""
-        best = min(self._arrivals, key=lambda end: (end.moment.hurt, len(end.moment.moves)))
-        self._rounds, self._arrivals = [[best]], []
-        self.ahead, self.stuck = ROUND_MOVES, 0
-        self.best = best
+        """The next floor, from the ways through this one. The best is the first of them. The
+        rounds before stay: a moment that is come to may be lost already, though nothing shows
+        it yet, and then the search goes back past it."""
+
+        def good(end: Reached) -> tuple[int, float, int]:
+            return (-end.moment.passed, end.moment.hurt, len(end.moment.moves))
+
+        ways = sorted(self._arrivals, key=good)
+        self._rounds = [*self._before[:1], *self._before[1:][-ROUNDS_KEPT + 2 :], ways]
+        beside = [r for r in self._before[-1] if r.moment.passed == ways[0].moment.passed]
+        self._floor = [*ways, *beside]
+        self._arrivals, self._before = [], []
+        self.best = ways[0]
+        self._begin_floor(ways[0])
+
+    def _begin_floor(self, far: Reached) -> None:
+        self.ahead, self.stuck, self._far, self._since = ROUND_MOVES, 0, far, self.moves

@@ -66,6 +66,7 @@ WORTH_AHEAD = 192
 # Where there is a way on that only a hit bars, it does not look that far yet. It goes back a few
 # rounds and comes at the place another way, so many times: who stands where is then different.
 OTHER_WAYS = 3
+FURTHER_ON = 20.0  # pay: only so much further is it another place, with other ways to it
 # All of the health of a foe that bars the way (T-833): as much as the player's own, so that blow
 # for blow gains nothing. (With twice as much a trial's search swapped 47 of 48 for a win.)
 FOE_WORTH = 150.0
@@ -169,7 +170,8 @@ class Search:
         self._before: list[list[Reached]] = []  # the rounds that led to the first way through
         self._far = self.best  # the best of this floor since it was last begun
         self._since = 0  # the moves when it was
-        self._other_ways = 0  # times it went back to come at the furthest place another way
+        self._place = worth(self.best)  # where the way was barred, or could be from here on
+        self._other_ways = 0  # times it went back to come at that place another way
         self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
         self._found: list[Reached] = []  # what it has found so far
 
@@ -276,6 +278,8 @@ class Search:
         pays: what comes after that is for the next rounds to play well (T-835)."""
         care = self.care
         pays = max(worth(held, care) for held in self._rounds[-1]) + WORTH_GOING_ON
+        # As in ``_judge``: without care to get on at all pays, whatever it cost.
+        on = max(held.paid for held in self._rounds[-1]) + WORTH_GOING_ON
         seen, paid = env.go_to(job.reached.moment), job.reached.paid
         strays = Strays(job.rng, job.stray)
         for played in range(self.ahead):
@@ -289,12 +293,12 @@ class Search:
             if over:
                 return None, played + 1
             looked = (played + 1) % ROUND_MOVES == 0 and env.health != 0
-            if looked and _worth(env, paid, care) >= pays:
+            if looked and (_worth(env, paid, care) >= pays or (care == 1 and paid >= on)):
                 break
         return Reached(env.moment(), paid, next(self._numbers), job.reached.number), played + 1
 
     def _judge(self, found: list[Reached]) -> None:
-        """Go on from the best of what a round found, look further ahead, or go back."""
+        """Go on from the best of what a round found, or see what bars the way."""
         held, care = self._rounds[-1], self.care
 
         def by(reached: Reached) -> float:
@@ -303,9 +307,14 @@ class Search:
         # The best gone on from stay in the running: a round's luck may be worse than theirs.
         kept = best_of([*found, *sorted(held, key=by, reverse=True)[:STAYING]], care=care)
         gain = max(map(by, kept)) - max(map(by, held))
-        if care == 1:  # there may be no way on without a hit: then to get on at all pays
-            further = max(reached.paid for reached in kept) - max(r.paid for r in held)
-            gain = max(gain, further)
+        if care == 1:
+            # There may be no way on without a hit: then to get on at all pays. It goes on from
+            # those that did, and from none before the hit: with care again they would be liked
+            # better, and what was gained lost at once.
+            well, far = max(map(by, held)), max(reached.paid for reached in held)
+            on = [r for r in found if max(by(r) - well, r.paid - far) >= WORTH_GOING_ON]
+            if on:
+                kept, gain = best_of(on), WORTH_GOING_ON
         if gain >= WORTH_GOING_ON:
             self.ahead = ROUND_MOVES
             self._rounds.append(kept)
@@ -317,7 +326,9 @@ class Search:
             alive = [reached for reached in kept if reached.moment.health != 0]
             best = max(alive, key=worth, default=self._far)
             if worth(best) >= worth(self._far) + WORTH_GOING_ON:
-                self._far, self.stuck, self._other_ways = best, 0, 0
+                self._far, self.stuck = best, 0
+            if worth(best) >= self._place + FURTHER_ON:
+                self._place, self._other_ways = worth(best), 0
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
                 self.best = best
             through = [r for r in alive if r.moment.passed > self._floor[0].moment.passed]
@@ -326,10 +337,16 @@ class Search:
             elif self.over and self._arrivals:
                 self._go_on()
             return
+        self._barred(found)
+
+    def _barred(self, found: list[Reached]) -> None:
+        """Nothing of what a round found pays: come at the place another way, look further
+        ahead, or go back."""
+        held = self._rounds[-1]
         got = max(map(_got, found), default=-math.inf)
-        barred = got >= max(map(_got, held)) + WORTH_GOING_ON  # by nothing but the hits it cost
+        hits = got >= max(map(_got, held)) + WORTH_GOING_ON  # are all that bars the way
         longer = 2 * self.ahead
-        if longer >= WORTH_AHEAD and barred and self._other_ways < OTHER_WAYS:
+        if longer >= WORTH_AHEAD and hits and self._other_ways < OTHER_WAYS:
             self._other_ways += 1
             self.ahead = ROUND_MOVES
             self._back_up(2 * self._other_ways)
@@ -418,4 +435,4 @@ class Search:
 
     def _begin_floor(self, far: Reached) -> None:
         self.ahead, self.stuck, self._far, self._since = ROUND_MOVES, 0, far, self.moves
-        self._other_ways = 0
+        self._place, self._other_ways = worth(far), 0

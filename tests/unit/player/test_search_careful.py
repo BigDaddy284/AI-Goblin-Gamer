@@ -14,6 +14,7 @@ import ai_goblin_gamer.player.search as search_module
 from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
 from ai_goblin_gamer.player.search import (
     AHEAD_MOST,
+    FURTHER_ON,
     HEALTH_WORTH,
     OTHER_WAYS,
     ROUND_MOVES,
@@ -136,6 +137,43 @@ def test_it_comes_at_a_place_another_way_before_it_takes_a_hit() -> None:
     assert search.ahead == ROUND_MOVES  # patient again
 
 
+def test_a_step_further_on_is_the_same_place_still() -> None:
+    begin = copy_of().moment()
+    search, paid = Search([begin], foe=NOBODY), 0.0
+
+    def careful() -> bool:
+        """Whether it goes another way before it takes the hit that bars the way."""
+        for _ in range(3):
+            search._judge([at(begin, paid + 50, 0.9, number=50)])
+        return search.ahead == ROUND_MOVES
+
+    for _ in range(OTHER_WAYS):
+        assert careful()
+    while paid + 2 < FURTHER_ON:  # it creeps on, and has been careful enough here
+        paid += 2
+        search._judge([at(begin, paid, number=int(paid))])
+        assert search.ahead == ROUND_MOVES
+        assert not careful()
+        assert search.stuck == 0
+    search._judge([at(begin, FURTHER_ON, number=99)])
+    paid = FURTHER_ON
+    assert careful()
+
+
+def test_once_a_hit_is_taken_it_goes_on_from_there() -> None:
+    """What it cost weighs many times more as soon as it is careful again. Then the moments
+    before the hit would be liked better, and what was gained by it lost at once."""
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    search.ahead = WORTH_AHEAD
+    before, past = at(begin, 1.0, number=2), at(begin, 40.0, 0.2, number=3)
+    search._judge([before, past])
+    assert search.now == (past,)
+    on = at(begin, 42.0, 0.2, number=4)
+    search._judge([on, at(begin, 50.0, 0.3, number=5)])
+    assert search.now[0] is on  # and it is careful from there
+
+
 def test_where_no_hit_bars_the_way_it_looks_further_at_once() -> None:
     """At a level's end all there is to do may be to wait: longer than a careful look is."""
     begin = copy_of().moment()
@@ -180,6 +218,27 @@ def test_a_long_look_stops_where_it_first_pays(pool: ThreadPoolExecutor) -> None
     assert played == 4 * ROUND_MOVES
 
 
+def test_without_care_a_look_stops_as_soon_as_it_is_further(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit is put up with to get past, and then it is careful again: not one more is taken."""
+    monkeypatch.setattr(search_module, "HEALTH_WORTH", 1000.0)
+    env = copy_of()
+    into, over = move(env, "Right"), move(env, "A", "Right")
+    search = Search([env.moment()], foe=NOBODY)
+    job = replace(search._plan(1)[0], heat=1.0, stray=0.0)
+    search.ahead = AHEAD_MOST
+    # Into the first spike, and into all of them later on, which would be its end.
+    chosen = iter([into] * 10 + [over] * 14)
+    reached, played = search._try(
+        env, job, lambda seen, heat: next(chosen, into), lambda: False, lambda: None
+    )
+    assert reached is not None
+    assert played == ROUND_MOVES
+    search._judge([reached])
+    assert reached in search.now
+
+
 def test_with_care_a_look_goes_on_past_what_cost_a_hit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(search_module, "HEALTH_WORTH", 75.0)
     env = copy_of()
@@ -187,8 +246,9 @@ def test_with_care_a_look_goes_on_past_what_cost_a_hit(monkeypatch: pytest.Monke
     search = Search([env.moment()], foe=NOBODY)
     job = replace(search._plan(1)[0], heat=1.0, stray=0.0)
     # The first spike is walked into: a third of the health, which weighs 25 of pay, or twice
-    # that. The way on pays 24 in the first moves, and 31 in all: there the door is.
-    for ahead, stops in ((4 * ROUND_MOVES, 4 * ROUND_MOVES), (AHEAD_MOST, 2 * ROUND_MOVES)):
+    # that. The way on pays 24 in the first moves, and 31 in all: there the door is. Without
+    # care the look is over at once: it is further.
+    for ahead, stops in ((4 * ROUND_MOVES, 4 * ROUND_MOVES), (AHEAD_MOST, ROUND_MOVES)):
         search.ahead, chosen = ahead, iter([into] * 10)
         reached, played = search._try(
             env,

@@ -3,8 +3,8 @@
 (AC 9), by T-751c (AC 8), by T-751d (AC 12), by T-751e (AC 6), by T-752b (AC 13), by
 T-753e (AC 7), by T-755b, by T-756b (AC 10), by T-756c (AC 7), by T-768, by T-770, by
 T-783, by T-784, by T-786, by T-788, by T-790, by T-791, by T-793, by T-796, by T-798, by
-T-801, by T-808, by T-817, by T-820, by T-822 and by T-829: the version is 0.2.0rc22, and the Windows
-build's zip is named for it (G1)."""
+T-801, by T-808, by T-817, by T-820, by T-822 and by T-829: the version is 0.2.0rc22, and
+the Windows build's zip is named for it (G1)."""
 
 from __future__ import annotations
 

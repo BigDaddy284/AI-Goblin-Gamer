@@ -168,7 +168,9 @@ class Backwards:
             moved()
             if over or env.surely_hurt > end.hurt - LESS:
                 return None, played + 1
-            if env.passed >= end.passed and env.health != 0:
+            # (Till it is clear whether the last hit was one it plays on: T-835.)
+            bettered = env.hurt < end.hurt - LESS
+            if env.passed >= end.passed and env.health != 0 and bettered:
                 return replace(self.best, moment=env.moment(), paid=paid), played + 1
         return None, len(rest) + SPARE
 

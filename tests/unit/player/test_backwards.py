@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
-from spike_game import DOOR_EVERY, HEALTH, MAP, NOBODY, Spikes
+from spike_game import DOOR_EVERY, FULL, HEALTH, LEVEL, MAP, NOBODY, Spikes
 
 import ai_goblin_gamer.player.backwards as backwards_module
 import ai_goblin_gamer.player.search as search_module
@@ -108,12 +108,62 @@ def test_health_that_is_counted_off_for_points_is_no_hit() -> None:
     # What it is shows after a few moves; what was held against the way till then is taken back.
     assert lost(game, env, *[(2, 5)] * 7) == [2, 4, 6, 0, 0, 0, 0]
     held = env.moment()
+    game.ram[HEALTH] = 0  # all of it: so it was counted off
+    assert lost(game, env, (0, 5), (0, 0), (0, 0)) == [0, 0, 0]
     game, env = scored()
     # also where the points come a move after
     assert lost(game, env, (2, 0), (2, 5), (2, 5), (2, 5), (2, 5), (2, 5))[-1] == 0
     env.go_to(held)
-    game.ram[HEALTH] = 10
-    assert lost(game, env, (2, 5), (0, 0), (0, 0), (4, 0)) == [0, 0, 0, 4]  # and then a hit
+    assert lost(game, env, (2, 5), (2, 5), (6, 5)) == [0, 0, 0]
+    game.ram[HEALTH] = 24  # full again, in the next place
+    assert lost(game, env, (0, 0), (0, 0), (0, 0), (0, 0), (4, 0))[-1] == 4  # and then a hit
+
+
+def test_what_stops_before_all_is_gone_was_no_count_off() -> None:
+    """Whoever is held, or burns, and gets points all the while is being hit."""
+    game, env = scored()
+    assert lost(game, env, *[(2, 5)] * 5) == [2, 4, 6, 0, 0]
+    assert lost(game, env, (0, 5), (0, 5), (0, 5)) == [0, 10, 10]
+    assert lost(game, env, (2, 5)) == [12]
+
+
+def test_points_got_before_do_not_let_off_the_hits_that_follow() -> None:
+    game, env = scored()
+    assert lost(game, env, *[(1, 5)] * 12)[-1] == 0
+    assert lost(game, env, *[(2, 0)] * 4) == [0, 2, 4, 6]
+
+
+class HitsBack(Spikes):
+    """Whoever opens the door without having been hit is hit in that move, which gives points."""
+
+    def _do_advance_frames(self, count: int) -> None:
+        level, whole = self.ram[LEVEL], self.ram[HEALTH] == FULL
+        super()._do_advance_frames(count)
+        if self.ram[LEVEL] > level and whole:
+            self.ram[HEALTH] -= 16
+            self.ram[SCORE] += 5
+
+
+def test_a_way_is_never_changed_for_a_worse_one(pool: ThreadPoolExecutor) -> None:
+    """The hit that comes with points in the last move is one too, though it is not sure yet."""
+    envs = [copy_of(seed, HitsBack()) for seed in range(4)]
+    for env in envs:
+        env._map = replace(
+            MAP,
+            values={**MAP.values, "score": ValueSpec(SCORE, "|u1")},
+            reward={**MAP.reward, "score": 1.0},
+        )
+        env.reset(at_start=True, idle=0)
+    begin = Reached(envs[0].moment(), 0.0, 1)
+    end = way(envs[0], begin, *[WALK] * 5, *[OVER] * (STEPS - 5), UP)
+    assert end.moment.passed == 1
+    assert end.moment.hurt == pytest.approx(8 / 24)
+    back, choose, rounds = Backwards(begin, end, seed=1), plays(envs[0]), 0
+    while not back.over:
+        back.round(envs, choose, pool)
+        assert back.best.moment.hurt <= end.moment.hurt
+        rounds += 1
+        assert rounds < 40
 
 
 def test_a_try_is_not_given_up_for_health_that_may_be_counted_off() -> None:

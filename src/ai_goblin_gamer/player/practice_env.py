@@ -260,22 +260,34 @@ class _Ground:
 class _CountOff:
     """Health that goes down move after move with points for it is counted off, as games do at a
     level's end, and is no hit. One time with points may be a hit in the move that someone was
+    level's end, and is no hit. One time with points may be a hit in the move that someone was
     beaten in, and the search would look for such moves if they cost nothing (T-835). So every
-    loss counts as a hit until there were COUNTED of them in a row, most with points."""
+    loss counts as a hit until the last COUNTED of them in a row went mostly with points; and
+    they are hits after all if it stops with some health left (whoever is held, or burns, may
+    get points all the while). It ends as it should where there is none left, or it is filled
+    up again."""
 
-    times: int = 0
-    paid: int = 0  # of those, how many with points
-    lost: float = 0.0  # what they took and is held against the way
+    last: tuple[bool, ...] = ()  # the last COUNTED losses: did they go with points?
+    lost: float = 0.0  # what is held against the way, and may yet be let off
+    let: float = 0.0  # what was let off, and may yet be held against it
     paused: bool = False  # the last move took nothing; one may, between two that do
 
-    def seen(self, lost: float, points: bool) -> tuple[_CountOff, float]:
-        """After one more move, and by how much that changes the health lost to hits."""
+    @property
+    def for_points(self) -> bool:
+        return sum(self.last) >= MOSTLY * len(self.last)
+
+    def seen(self, before: float, now: float, points: bool) -> tuple[_CountOff, float]:
+        """After one more move, with the health before and after it: and by how much that
+        changes the health lost to hits."""
+        lost = before - now
         if lost <= 0:
-            return (_CountOff() if self.paused else replace(self, paused=True)), 0.0
-        now = _CountOff(self.times + 1, self.paid + points, self.lost + lost)
-        if now.times >= COUNTED and now.paid >= MOSTLY * now.times:
-            return replace(now, lost=0.0), -self.lost
-        return now, lost
+            if lost < 0 or before <= 0:
+                return _CountOff(), 0.0
+            return (_CountOff(), self.let) if self.paused else (replace(self, paused=True), 0.0)
+        after = _CountOff((*self.last, points)[-COUNTED:], self.lost + lost, self.let)
+        if len(after.last) == COUNTED and after.for_points:
+            return replace(after, lost=0.0, let=self.let + after.lost), -self.lost
+        return after, lost
 
 
 @dataclass(frozen=True)
@@ -705,7 +717,7 @@ class PracticeEnv:
         self._values, well = now, self._health
         self._see_health()
         reward, lost = self._reward(before, now)
-        self._off, hurt = self._off.seen(well - self._health, self._points > 0)
+        self._off, hurt = self._off.seen(well, self._health, self._points > 0)
         self.hurt = max(0.0, self.hurt + hurt)
         ended = [name for name, rule in self._rules.items() if _true(rule, now[name])]
         if not lost and any(name in self._losing for name in ended):
@@ -736,8 +748,7 @@ class PracticeEnv:
     @property
     def surely_hurt(self) -> float:
         """The health lost without what may still turn out to be counted off for points."""
-        off = self._off
-        return self.hurt - (off.lost if off.paid >= MOSTLY * off.times else 0.0)
+        return self.hurt - (self._off.lost if self._off.for_points else 0.0)
 
     @property
     def searchable(self) -> bool:

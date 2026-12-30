@@ -14,6 +14,7 @@ pays for, and the health left where the value map says where that is.
 from __future__ import annotations
 
 import itertools
+import math
 import threading
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -59,11 +60,11 @@ PLACE_WORTH = 1000.0  # one place further is worth more than all that can be got
 HEALTH_WORTH = 150.0
 # T-835: that is what a hit weighs in a round that looks this many moves ahead, or more. One that
 # looks half as far weighs it twice, and so on: first a way without a hit is looked for, and one
-# is taken only where a longer look has found no other. (In a trial a floor with a foe at its end
-# cost 0 and 8 of 48 health so, and 25 to 47 with every hit weighed the same.)
+# is taken only where a longer look has found no other. (In trials a floor with a foe at its end
+# cost 8 and 17 of 48 health with this and OTHER_WAYS, 28 and 35 with this alone.)
 WORTH_AHEAD = 192
-# Before it looks that far it goes back a few rounds and comes at the place another way, so many
-# times: who stands where is then different.
+# Where there is a way on that only a hit bars, it does not look that far yet. It goes back a few
+# rounds and comes at the place another way, so many times: who stands where is then different.
 OTHER_WAYS = 3
 # All of the health of a foe that bars the way (T-833): as much as the player's own, so that blow
 # for blow gains nothing. (With twice as much a trial's search swapped 47 of 48 for a win.)
@@ -85,13 +86,18 @@ def worth(reached: Reached, care: float = 1.0) -> float:
     """Places first, then pay, less all the health lost on the way (T-831; it was the health
     left, which says nothing of a floor once it is full again on the next), and what was taken
     off whoever bars the way, where the lab knows how to see that (T-833). With ``care`` the
-    health lost weighs so many times more (T-835)."""
+    health lost weighs so many times more, and so does a place (T-835)."""
     return _worth(reached.moment, reached.paid, care)
 
 
 def _worth(at: Moment | PracticeEnv, paid: float, care: float) -> float:
-    fights = FOE_WORTH * at.taken - HEALTH_WORTH * care * at.hurt
-    return PLACE_WORTH * at.passed + paid + fights
+    lost = HEALTH_WORTH * care * at.hurt
+    return PLACE_WORTH * care * at.passed + paid + FOE_WORTH * at.taken - lost
+
+
+def _got(reached: Reached) -> float:
+    """What it is worth, whatever it cost."""
+    return worth(reached) + HEALTH_WORTH * reached.moment.hurt
 
 
 def _same(one: Reached, other: Reached) -> bool:
@@ -112,11 +118,16 @@ def best_of(found: Sequence[Reached], keep: int = KEPT, care: float = 1.0) -> li
             if siblings < most and not any(_same(reached, other) for other in kept):
                 kept.append(reached)
 
-    by_worth = sorted(found, key=lambda reached: worth(reached, care), reverse=True)
-    take(by_worth, keep if care > 1 else max(1, keep * 3 // 4), max(2, keep // 3))
+    def by_worth(some: Sequence[Reached]) -> list[Reached]:
+        return sorted(some, key=lambda reached: worth(reached, care), reverse=True)
+
+    def by_pay(some: Sequence[Reached]) -> list[Reached]:
+        return sorted(some, key=lambda reached: reached.paid, reverse=True)
+
+    take(by_worth(found), keep if care > 1 else max(1, keep * 3 // 4), max(2, keep // 3))
     alive = [reached for reached in found if reached.moment.health != 0]
     for rest in (alive, found):  # one with no health left goes on for a moment, and is lost
-        take(sorted(rest, key=lambda reached: reached.paid, reverse=True), keep, keep)
+        take(by_worth(rest) if care > 1 else by_pay(rest), keep, keep)
     return kept
 
 
@@ -284,7 +295,7 @@ class Search:
 
     def _judge(self, found: list[Reached]) -> None:
         """Go on from the best of what a round found, look further ahead, or go back."""
-        held, care, patient = self._rounds[-1], self.care, self._other_ways < OTHER_WAYS
+        held, care = self._rounds[-1], self.care
 
         def by(reached: Reached) -> float:
             return worth(reached, care)
@@ -314,12 +325,16 @@ class Search:
                 self._through(max(through, key=worth))
             elif self.over and self._arrivals:
                 self._go_on()
-        elif found and self.ahead * 2 < (WORTH_AHEAD if patient else AHEAD_MOST + 1):
-            self.ahead *= 2
-        elif patient:
+            return
+        got = max(map(_got, found), default=-math.inf)
+        barred = got >= max(map(_got, held)) + WORTH_GOING_ON  # by nothing but the hits it cost
+        longer = 2 * self.ahead
+        if longer >= WORTH_AHEAD and barred and self._other_ways < OTHER_WAYS:
             self._other_ways += 1
             self.ahead = ROUND_MOVES
             self._back_up(2 * self._other_ways)
+        elif found and longer <= AHEAD_MOST:
+            self.ahead = longer
         else:
             self.ahead = ROUND_MOVES
             self.stuck += 1

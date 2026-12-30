@@ -65,6 +65,36 @@ def test_with_care_nobody_is_kept_for_being_furthest_alone() -> None:
     assert set(rough[1:]) <= set(best_of([*clean, *rough], 8))
 
 
+def test_with_care_nobody_hit_is_kept_while_there_are_others_from_one_moment() -> None:
+    here = copy_of().moment()
+
+    def tries(hurt: float, numbers: range) -> list[Reached]:
+        return [replace(at(here, 10.0 + n, hurt, n), parent=0) for n in numbers]
+
+    clean, rough = tries(0.0, range(1, 41)), tries(0.7, range(41, 73))
+    assert best_of([*clean, *rough], 8, 8.0) == clean[:-9:-1]
+    assert sum(reached in rough for reached in best_of([*clean, *rough], 8)) == 6
+
+
+def test_a_way_through_is_worth_more_than_health_however_careful() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    here = begin.here
+    beyond = replace(begin, here=replace(here, passed=here.passed + 1, sure=here.sure + 1))
+    through = at(beyond, 10.0, 0.95)
+    search._judge([through, *(at(begin, 10.0 + n, number=1 + n) for n in range(1, 11))])
+    assert search.best is through
+
+
+def test_where_no_health_is_known_there_is_nothing_to_be_careful_of() -> None:
+    begin = replace(copy_of().moment(), health=None)
+    search, looked = Search([begin], foe=NOBODY), []
+    while not search.stuck:
+        looked.append(search.ahead)
+        search._judge([at(begin, 0.0)])
+    assert looked == [24, 48, 96, 192, 384]
+
+
 def test_a_hit_is_taken_only_after_a_longer_look_found_no_other_way() -> None:
     begin = copy_of().moment()
     search = Search([begin], foe=NOBODY)
@@ -87,22 +117,33 @@ def test_it_comes_at_a_place_another_way_before_it_takes_a_hit() -> None:
     search = Search([begin], seed=2, foe=NOBODY)
     for n in range(1, 11):
         search._judge([at(begin, 10.0 * n, number=n)])
+    past = at(begin, 110.0, 0.5, number=50)  # there is a way on, but one that costs a hit
     held, went = len(search._rounds), []
     for _ in range(OTHER_WAYS):
-        for _ in range(3):  # nothing pays, however far it looks with care
-            search._judge([at(begin, 0.0, number=50)])
+        for _ in range(3):
+            search._judge([past])
         went.append(held - len(search._rounds))
         held = len(search._rounds)
         assert (search.ahead, search.stuck) == (ROUND_MOVES, 0)
     assert min(went) >= 1
     assert held >= 1
     for _ in range(3):
-        search._judge([at(begin, 0.0, number=50)])
+        search._judge([past])
     assert search.ahead == WORTH_AHEAD  # now one with a hit will do
     search._judge([at(begin, 200.0, 0.1, number=60)])  # and it is further than ever:
     for _ in range(3):
-        search._judge([at(begin, 0.0, number=50)])
+        search._judge([at(begin, 210.0, 0.6, number=50)])
     assert search.ahead == ROUND_MOVES  # patient again
+
+
+def test_where_no_hit_bars_the_way_it_looks_further_at_once() -> None:
+    """At a level's end all there is to do may be to wait: longer than a careful look is."""
+    begin = copy_of().moment()
+    search, looked = Search([begin], foe=NOBODY), []
+    while not search.stuck:
+        looked.append(search.ahead)
+        search._judge([at(begin, 0.0), at(begin, 0.0, 0.4, number=2)])  # hit, but no further
+    assert looked == [24, 48, 96, 192, 384]
 
 
 def test_what_gets_on_without_a_hit_is_gone_on_from_at_once() -> None:

@@ -127,6 +127,8 @@ PLACE_SURE = 60
 POINTS_MOST = 5.0
 STRETCH = 8.0
 NEXT_FOE = 64.0  # of ground: a foe's health full again counts as another's this much further on
+HELD = 15  # moves for which one with another number stands at it: then that is all of theirs
+LITTLE = 4  # one with less than a quarter of the health it was found by does not bar the way
 LIFE_REWARD = -3.0
 MAIN_MEMORY = "RAM"
 _DIRECTIONS = ("Up", "Down", "Left", "Right")
@@ -255,25 +257,33 @@ class _Ground:
 
 @dataclass(frozen=True)
 class _Foe:
-    """How a try has fared with whoever barred the way so far, where the lab knows which byte
-    their health is (T-833)."""
+    """How a try has fared with whoever bars the way in the place it is in, where the lab knows
+    which byte their health is (T-833)."""
 
-    taken: float  # the shares of their health taken off them, all together
-    left: float = 0.0  # the least that was seen left of the latest one
+    place: int = 0  # the new places got to by then
+    taken: float = 0.0  # what was taken off them, in full healths of the one it was found by
+    whole: int = 0  # what the latest of them began with
+    left: int = 0  # the least that was seen left of that one
     at: float = -math.inf  # the ground where that one was down to nothing
-    place: int = 0  # and the new places got to by then
+    value: int = 0  # the number shown now
+    held: int = 0  # and for how many moves it has been
 
-    def seen(self, left: float, ground: float, place: int) -> _Foe:
-        """With this share left now. What was taken off is counted once: one that heals and is
-        hit again pays nothing. Another, on full health, counts once the way has gone on."""
-        now = self
-        further = ground >= self.at + NEXT_FOE or place > self.place
-        if left == 1.0 and (self.left == 0.0 or place > self.place) and further:
-            now = replace(self, left=1.0, place=place)
-        if left >= now.left:
+    def seen(self, foe: FoeHealth, memory: bytes, ground: float, place: int) -> _Foe:
+        """After one more move. What was taken off is counted once: one that heals and is hit
+        again pays nothing. Another counts once the way has gone on. It may have more or less
+        health, which then has to stand still for a while: a bar that fills up, or a number the
+        game counts something else by, is no health yet. A new place is begun anew: that the
+        last one was got through pays for all that was done there."""
+        now, value = self if place == self.place else _Foe(place), foe.left(memory)
+        now = replace(now, value=value, held=self.held + 1 if value == self.value else 1)
+        whole = value == foe.full or (now.held >= HELD and value * LITTLE >= foe.full)
+        untouched = now.left in (0, now.whole)
+        if value > now.left and whole and untouched and ground >= now.at + NEXT_FOE:
+            return replace(now, whole=value, left=value)
+        if value >= now.left:
             return now
-        at = ground if left == 0.0 else now.at
-        return _Foe(now.taken + now.left - left, left, at, place)
+        at, taken = ground if value == 0 else now.at, (now.left - value) / foe.full
+        return replace(now, taken=now.taken + taken, left=value, at=at)
 
 
 @dataclass(frozen=True, eq=False)
@@ -306,7 +316,7 @@ class Moment:
 
     @property
     def taken(self) -> float:
-        """The shares of health taken off whoever barred the way so far (T-833)."""
+        """What was taken off whoever bars the way in this place, in full healths (T-833)."""
         return 0.0 if self.foe is None else self.foe.taken
 
     @property
@@ -405,7 +415,7 @@ class PracticeEnv:
         self._health = 1.0  # the share of it left, as last read
         self.hurt = 0.0  # the shares of it lost so far in this try
         self.foe: FoeHealth | None = None  # which byte is a foe's, once the lab has found it
-        self._foe = _Foe(0.0)  # how this try fares with them
+        self._foe = _Foe()  # how this try fares with them
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._made: list[int] = []  # this try's moves so far
@@ -604,7 +614,7 @@ class PracticeEnv:
         self._steps = self._idle = self._levels = self._gained_at = 0
         self._progress = self._score = 0.0
         self._stretch, self.hurt = (0.0, 0.0), 0.0
-        self._foe = _Foe(0.0)
+        self._foe = _Foe()
         self._made = [0] * self.idle_begun
         picture = shrink(screen)
         self._begin_ground(screen, picture)
@@ -673,8 +683,7 @@ class PracticeEnv:
                 reward += found
         self._here.last()
         if self.foe is not None and not lost:
-            left = self.foe.left(self._ram)
-            self._foe = self._foe.seen(left, self._progress, self._here.sure)
+            self._foe = self._foe.seen(self.foe, self._ram, self._progress, self._here.sure)
         self._made.append(int(move))
         self._steps += 1
         self._idle = 0 if reward > 0 else self._idle + 1
@@ -687,7 +696,7 @@ class PracticeEnv:
 
     @property
     def taken(self) -> float:
-        """The shares of health taken off whoever barred the way in this try (T-833)."""
+        """What was taken off whoever bars the way in this place, in full healths (T-833)."""
         return self._foe.taken
 
     @property
@@ -764,8 +773,9 @@ class PracticeEnv:
         """How it went with foes until then. In one kept before their health was known, whoever
         is there now counts from what is left of them."""
         if moment.foe is not None or self.foe is None:
-            return moment.foe or _Foe(0.0)
-        return _Foe(0.0, self.foe.left(moment.memory), place=moment.passed)
+            return moment.foe or _Foe(moment.passed)
+        left = self.foe.left(moment.memory)
+        return _Foe(moment.passed, whole=left, left=left, value=left)
 
     def _begin_along(self, moment: Moment) -> Picture:
         """A try begins at ``moment``: what it gains is counted from there."""

@@ -183,9 +183,10 @@ class Search:
             failed = hunt.round(envs, choose, pool, stop, moved, enough)
             self.moves += hunt.moves - before
             if hunt.over:
-                self._hunt, self.foe = None, hunt.found
                 assert self._then is not None
-                self._work_over(*self._then)
+                then, self._then = self._then, None
+                self._hunt, self.foe = None, hunt.found
+                self._work_over(*then)
             return failed
         if self._back is not None:
             back, before = self._back, self._back.moves
@@ -309,7 +310,8 @@ class Search:
             self._arrived(end)
             return
         most = max(BACK_LEAST, self.moves - self._since)
-        if self.foe is None and self._hunted != begin.moment.passed:
+        known = end.moment.health is not None  # the player's own, else it could be that
+        if self.foe is None and known and self._hunted != begin.moment.passed:
             self._hunted, self._then = begin.moment.passed, (begin, end, most)
             self._hunt = FoeHunt(begin, end, seed=next(self._seeds))
             return

@@ -15,10 +15,11 @@ from spike_game import DOOR_EVERY, HEALTH, MAP
 import ai_goblin_gamer.player.foe_hunt as hunt_module
 import ai_goblin_gamer.understanding.foe as foe_module
 from ai_goblin_gamer.player.foe_hunt import FoeHunt
-from ai_goblin_gamer.player.practice_env import NEXT_FOE, PracticeEnv
+from ai_goblin_gamer.player.practice_env import HELD, NEXT_FOE, PracticeEnv
 from ai_goblin_gamer.player.rounds import Choose, Reached
-from ai_goblin_gamer.player.search import FOE_WORTH, Search, worth
+from ai_goblin_gamer.player.search import FOE_WORTH, Search, best_of, worth
 from ai_goblin_gamer.understanding.foe import FoeHealth
+from ai_goblin_gamer.understanding.value_maps import ValueMap
 
 KNOWN = FoeHealth(FOE, FOE_FULL, 10, 3, 3)
 STEPS = DOOR_EVERY // 8  # moves to the first door
@@ -42,11 +43,11 @@ def pool() -> Iterator[ThreadPoolExecutor]:
         yield pool
 
 
-def copy_of(game: Guards | None = None) -> PracticeEnv:
+def copy_of(game: Guards | None = None, game_map: ValueMap = MAP) -> PracticeEnv:
     game = Guards() if game is None else game
     game.connect()
     game.take_over()
-    env = PracticeEnv(game, MAP, game.save_state())
+    env = PracticeEnv(game, game_map, game.save_state())
     env.reset(at_start=True, idle=0)
     return env
 
@@ -160,6 +161,54 @@ def test_what_is_taken_off_a_foe_is_counted_once() -> None:
     assert env.taken == 0
 
 
+def shown(game: Guards, env: PracticeEnv, *healths: int) -> list[int]:
+    """What has been taken off, of 40, after each move with this much health to be seen."""
+    taken = []
+    for health in healths:
+        game.ram[FOE] = health
+        env.explore(move(env, "Down"))
+        taken.append(round(env.taken * FOE_FULL))
+    return taken
+
+
+def test_a_later_foe_may_have_more_or_less_health() -> None:
+    game = Guards()
+    env = copy_of(game)
+    env.foe = KNOWN
+    shown(game, env, 0)
+    fills = shown(game, env, *range(0, 57, 8), *[56] * HELD)  # past the 40 that is known
+    assert set(fills) == {0}
+    assert shown(game, env, 50, 42, 0) == [6, 14, 56]
+    env.reset(at_start=True, idle=0)
+    assert shown(game, env, 40, 24, *[40] * HELD, 24) == [0] + [16] * (HELD + 2)  # it healed
+    env.reset(at_start=True, idle=0)
+    assert shown(game, env, *[28] * HELD, 20) == [0] * HELD + [8]
+
+
+def test_a_number_that_is_no_health_pays_nothing() -> None:
+    game = Guards()
+    env = copy_of(game)
+    env.foe = KNOWN
+    shown(game, env, 0)
+    assert set(shown(game, env, *range(39, 0, -3))) == {0}  # it never stands still
+    env.reset(at_start=True, idle=0)
+    shown(game, env, 0)
+    assert set(shown(game, env, *[8] * (HELD + 5), 0)) == {0}  # too little to bar the way
+
+
+def test_at_a_new_place_it_is_counted_anew(pool: ThreadPoolExecutor) -> None:
+    """Else a way through a floor from before the byte was known is worth less than one after."""
+    env = copy_of()
+    begin = Reached(env.moment(), 0.0)
+    before = won(env, begin)
+    env.foe = KNOWN
+    after = won(env, begin)
+    assert before.moment.taken == after.moment.taken == 0
+    assert worth(before) == worth(after)
+    rough = replace(before, moment=replace(before.moment, hurt=0.95), paid=9.0)
+    assert best_of([rough, after], 1) == [after]
+
+
 def test_a_moment_from_before_it_was_known_counts_from_what_was_left_then() -> None:
     game = Guards()
     env = copy_of(game)
@@ -198,7 +247,6 @@ def test_a_foe_whose_health_is_seen_is_beaten(pool: ThreadPoolExecutor) -> None:
         if search.best.moment.passed:
             break
     assert search.best.moment.passed == 1
-    assert search.best.moment.taken == 1.0
 
 
 @pytest.mark.parametrize("known", [True, False])
@@ -230,6 +278,20 @@ def test_a_search_finds_it_on_the_first_floor_and_goes_by_it(pool: ThreadPoolExe
     search.round(envs, choose, pool)
     assert all(env.foe == search.foe for env in envs)
     assert search.moves > 1000
+
+
+def test_without_the_players_health_there_is_no_hunt(pool: ThreadPoolExecutor) -> None:
+    values = {name: value for name, value in MAP.values.items() if name != "health"}
+    envs = [copy_of(game_map=replace(MAP, values=values)) for _ in range(4)]
+    assert envs[0].health is None
+    search = Search([envs[0].moment()], seed=3)
+    choose = plays(envs[0], "B", "Up", "Down")
+    for _ in range(60):
+        search.round(envs, choose, pool)
+        assert not search.hunting
+        if search.best.moment.passed:
+            break
+    assert search.best.moment.passed
 
 
 def test_a_floor_is_hunted_on_once(

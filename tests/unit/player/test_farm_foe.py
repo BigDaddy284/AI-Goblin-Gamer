@@ -100,6 +100,15 @@ def test_a_new_farm_goes_by_what_was_kept_from_its_first_try(
     assert "Known from before, found by the lab, the health of who bars the way" in caplog.text
 
 
+def test_one_kept_that_lies_outside_the_games_memory_is_not_gone_by(store: LearningStore) -> None:
+    keep_foe(store, FoeHealth(5000, FOE_FULL, 12, 5, 4))
+    farm = farm_of(store, Copies(Guards))
+    farm.start()
+    wait_for(lambda: farm._search is not None)
+    assert farm.foe is None
+    farm.stop()
+
+
 def test_practice_goes_on_when_a_find_can_not_be_kept(
     store: LearningStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

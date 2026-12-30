@@ -4,7 +4,7 @@ down before a try gets any further.
 A value map says how the player fares and, for most games, nothing about whoever stands in the
 way. A fight then shows nothing until it is won. But the health of a foe that bars the way has a
 mark of its own, whatever the game: it holds one number, comes down from it in steps while the
-way stands still, and nobody gets past that place until it is down to nothing. ``find_foe``
+way stands still, and nobody gets past that place until it is down to nothing. ``judge``
 looks for the byte with that mark in what many tries showed (``Record``). What it finds is
 "found by the lab", with what was seen (``FoeHealth``). It says nothing rather than guess: where
 nothing bars the way, or where one try got past without it, there is no such byte.
@@ -21,7 +21,7 @@ import numpy.typing as npt
 
 from ai_goblin_gamer.core import InvalidValueError
 
-__all__ = ["FoeHealth", "Record", "falling", "find_foe", "possible"]
+__all__ = ["FoeHealth", "Record", "Verdict", "falling", "judge"]
 
 LEAST = 3  # a byte that holds less can't show a fight's going
 HOLD = 60  # moves a byte must have held its number for before it comes down
@@ -31,7 +31,10 @@ FURTHER = 48.0  # and this much further on is past it, not only past whoever sta
 STAND = 30  # moves there make a try one that was held up
 # What must have been seen before anything is said: tries that got past (each with the byte down
 # first), tries held up there with some of it left, tries that brought it down some of the way.
-PAST, STOOD, PARTLY = 10, 3, 3
+PAST, STOOD, PARTLY = 4, 3, 3
+# And had those got past at any time while they stood there, whatever was left of it, it would
+# have been down every time by chance no more often than this.
+CHANCE = 0.01
 STILL = 0.5  # the least share of its steps down that came while the way stood still
 SPREAD = 256.0  # of ground: it is brought down in one place, a screen wide, not all along the way
 AFTER = 15  # moves for which nothing is left of it once nothing is
@@ -47,13 +50,16 @@ SAME = 1  # move: steps down as far apart as this in every try come by the clock
 class Record:
     """What one try showed, move by move since the place it is in began: the memory (moves by
     bytes), and how far the way had got. ``through``: it got to the next place; ``lost``: the
-    go was lost. ``own``: the share of the player's own health left, where that is known."""
+    go was lost. ``own``: the share of the player's own health left, where that is known.
+    ``begun``: the move the try itself began at; what comes before is the way to there, which
+    many tries share, and says nothing more than it did once."""
 
     memory: npt.NDArray[np.uint8]
     ground: npt.NDArray[np.float64]
     through: bool = False
     lost: bool = False
     own: npt.NDArray[np.float64] | None = None
+    begun: int = 0
 
     def __post_init__(self) -> None:
         moves = self.memory.shape[:1]
@@ -82,10 +88,25 @@ class FoeHealth:
             "of it was left"
         )
 
-    def left(self, memory: bytes) -> float:
-        """The share of it left in this memory. More than full is one that went below zero."""
+    @property
+    def undecided(self) -> bool:
+        """Whether more tries may still show it is one: enough got past, and none was held up."""
+        return self.past < PAST or self.stood > 0 or self.partly > 0
+
+    def left(self, memory: bytes) -> int:
+        """What is left of it in this memory. Another foe may have more than ``full``; a number
+        too high for that is one that went below zero."""
         value = memory[self.address] if self.address < len(memory) else 0
-        return value / self.full if value <= self.full else 0.0
+        return value if value <= max(self.full, 255 - self.full) else 0
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What many tries showed: ``found``, or None where too little was seen to say so, and all
+    the bytes that nothing seen speaks against."""
+
+    found: FoeHealth | None
+    possible: tuple[FoeHealth, ...]
 
 
 @dataclass(frozen=True)
@@ -152,22 +173,16 @@ def _by_the_clock(falls: Sequence[_Fall]) -> bool:
     return True
 
 
-def possible(
-    records: Sequence[Record], among: Sequence[int] | None = None, *, held_up: bool = False
-) -> list[FoeHealth]:
-    """The bytes that may be the health of what bars the way, each with what was seen of it so
-    far: nothing that was seen speaks against them. The first record is of a way that got
+def judge(records: Sequence[Record], among: Sequence[int] | None = None) -> Verdict:
+    """Which byte is the health of what bars the way. The first record is of a way that got
     through. ``among``: the address of each of the records' bytes, where they hold only some of
-    the memory. ``held_up``: without those that enough tries got past and none was held up by."""
-    found = [foe for foe, _ in _look(records, among)]
-    return [f for f in found if not held_up or f.past < PAST or f.stood or f.partly]
-
-
-def find_foe(records: Sequence[Record], among: Sequence[int] | None = None) -> FoeHealth | None:
-    """The byte that is the health of what bars the way (as ``possible``), or None where too
-    little was seen to say so. Of several it is the one brought down some of the way most often."""
-    sure = [foe for foe, sure in _look(records, among) if sure]
-    return max(sure, key=lambda foe: (foe.partly, foe.stood, -foe.address), default=None)
+    the memory. Of several it is the one brought down some of the way most often. Where nothing
+    says what the player's own health is nothing is found: it could be that."""
+    seen = _look(records, among)
+    known = any(record.own is not None for record in records)
+    sure = [foe for foe, sure in seen if sure and known]
+    found = max(sure, key=lambda foe: (foe.partly, foe.stood, -foe.address), default=None)
+    return Verdict(found, tuple(foe for foe, _ in seen))
 
 
 def _look(records: Sequence[Record], among: Sequence[int] | None) -> list[tuple[FoeHealth, bool]]:
@@ -189,42 +204,53 @@ def _judged(records: Sequence[Record], byte: int, address: int) -> tuple[FoeHeal
     held = _full(records[0].memory[:, byte])
     assert held is not None
     full = held[0]
-    seen = []
+    seen, before = [], 0
     for record in records:
         column = record.memory[:, byte]
         begun = np.flatnonzero(column == full)
         fall = _fall(column, full, int(begun[0])) if len(begun) else None
-        if fall is not None:
+        if fall is not None and fall.down is not None and fall.down < record.begun:
+            before += 1  # it was down before the try began, which so shows nothing of it
+        elif fall is not None:
             seen.append((fall, record))
-    if len(seen) < (1 - ODD) * len(records) or _by_the_clock([fall for fall, _ in seen]):
+    if len(seen) < (1 - ODD) * (len(records) - before) or _by_the_clock([fall for fall, _ in seen]):
         return None
     where = [float(record.ground[fall.down]) for fall, record in seen if fall.down is not None]
+    if not where:
+        return None
     first, gate = min(where), max(where)
     if gate - first > SPREAD or not _struck_there(seen, first - SPREAD):
         return None
     if _is_own(seen) or not _stays_down([(fall, r.memory[:, byte]) for fall, r in seen], full):
         return None
-    further = through = stood = partly = lost = 0
+    further = through = stood = partly = lost = waited = waited_down = 0
     for fall, record in seen:
         beyond = record.ground > gate + FURTHER
         if beyond[: fall.down].any() or (fall.down is None and record.through):
             return None  # one got past it: it does not bar the way
+        there = (record.ground >= first - NEAR) & ~beyond
+        there[: record.begun] = False
+        waited += int(there.sum())
+        waited_down += int(there[fall.down :].sum()) if fall.down is not None else 0
         further += bool(beyond.any())
         through += record.through
         if fall.down is None:
-            stood += int((record.ground >= first - NEAR).sum()) >= STAND
-            partly += bool(fall.steps)
-            lost += bool(fall.steps) and record.lost
+            hit = any(at >= record.begun for at, _ in fall.steps)
+            stood += int(there.sum()) >= STAND
+            partly += hit
+            lost += hit and record.lost
     # Where a place ends right there, games count things off when it is won, which comes down
     # and nobody gets on before it has. But nobody loses a go to that either.
     past, enough = (further, partly) if further >= PAST else (max(further, through), lost)
     foe = FoeHealth(address, full, past, stood, partly)
-    return foe, past >= PAST and stood >= STOOD and enough >= PARTLY
+    by_chance = (waited_down / waited) ** past if waited else 1.0
+    sure = past >= PAST and stood >= STOOD and enough >= PARTLY and by_chance <= CHANCE
+    return foe, sure
 
 
 def _struck_there(seen: Sequence[tuple[_Fall, Record]], since: float) -> bool:
     """Whether it came down there, from this much ground on, and mostly while the way stood."""
-    steps = [(record.ground, at) for fall, record in seen for at, _ in fall.steps]
+    steps = [(r.ground, at) for fall, r in seen for at, _ in fall.steps if at >= r.begun]
     there = sum(bool(ground[at] >= since) for ground, at in steps)
     still = sum(bool(at == 0 or ground[at] <= ground[at - 1]) for ground, at in steps)
     return there >= THERE * len(steps) and still >= STILL * len(steps)
@@ -244,8 +270,8 @@ def _is_own(seen: Sequence[tuple[_Fall, Record]]) -> bool:
     for fall, record in seen:
         if record.own is None:
             continue
-        downs = [at for at, _ in fall.steps]
-        hurt = (np.flatnonzero(np.diff(record.own) < 0) + 1).tolist()
+        downs = [at for at, _ in fall.steps if at >= record.begun]
+        hurt = [at for at in np.flatnonzero(np.diff(record.own) < 0) + 1 if at >= record.begun]
         steps, hurts = steps + len(downs), hurts + len(hurt)
         with_own += sum(any(abs(at - own) <= WITH for own in hurt) for at in downs)
         with_it += sum(any(abs(at - own) <= WITH for at in downs) for own in hurt)

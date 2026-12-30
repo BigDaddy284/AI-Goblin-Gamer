@@ -27,7 +27,7 @@ from ai_goblin_gamer.player.rounds import (
     Strays,
     share_out,
 )
-from ai_goblin_gamer.understanding.foe import FoeHealth, Record, falling, find_foe, possible
+from ai_goblin_gamer.understanding.foe import FoeHealth, Record, falling, judge
 
 __all__ = ["FoeHunt"]
 
@@ -107,9 +107,10 @@ class FoeHunt:
         failed = share_out(self._jobs, envs, play, pool, lambda: stop() or enough())
         if not stop() and not self._jobs and len(failed) < len(envs):
             self._rounds += 1
+            verdict = judge(self._records, self._among)
             if self._rounds >= LEAST_ROUNDS:
-                self.found = find_foe(self._records, self._among)
-            left = {foe.address for foe in possible(self._records, self._among, held_up=True)}
+                self.found = verdict.found
+            left = {foe.address for foe in verdict.possible if foe.undecided}
             self._first = [n for a, n in self._came_down.items() if a in left]
             self.over = self.found is not None or not left or self._rounds >= ROUNDS
         return failed
@@ -131,7 +132,8 @@ class FoeHunt:
         for at in range(len(last.moves), len(self._end.moves)):
             if stop():
                 return
-            if at > len(last.moves) and (at - self._begun) % self._step == 0:
+            here = env.passed == self._along[0].passed  # not one past the floor's end
+            if here and at > len(last.moves) and (at - self._begun) % self._step == 0:
                 self._along.append(env.moment())
                 if enough():
                     return
@@ -200,4 +202,4 @@ class FoeHunt:
         assert way.own is not None
         mine = np.concatenate([way.own[:done], own])
         through = env.passed > begin.passed and not over
-        return Record(memory, ground, through=through, lost=over, own=mine), played
+        return Record(memory, ground, through, over, mine, begun=done), played

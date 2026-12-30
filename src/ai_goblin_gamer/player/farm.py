@@ -759,11 +759,12 @@ class Farm:
                 self._recall(env.finder)
             self._ground = env.finder
             self._ensure_learner(len(env.moves))
-            if not self._foe_recalled:
-                self._recall_foe()
-            env.foe = self._foe
             env.along = self._ways.moments
-            self._copies[index] = _Copy(adapter, env, env.reset())
+            seen = env.reset()
+            if not self._foe_recalled:
+                self._recall_foe(len(env.memory))
+            env.foe = self._foe
+            self._copies[index] = _Copy(adapter, env, seen)
         except GoblinError as exc:
             if adapter is not None:
                 with contextlib.suppress(GoblinError):
@@ -785,9 +786,11 @@ class Farm:
                     WAYS[axis],
                 )
 
-    def _recall_foe(self) -> None:
-        """What was found in an earlier run of the app, as the ground is recalled."""
-        self._foe = kept_foe(self._store, wait=True)
+    def _recall_foe(self, size: int) -> None:
+        """What was found in an earlier run of the app, as the ground is recalled, if it lies in
+        this game's memory of ``size`` bytes."""
+        foe = kept_foe(self._store, wait=True)
+        self._foe = foe if foe is not None and foe.address < size else None
         self._foe_recalled = True
         if self._foe is not None:
             _LOG.info(

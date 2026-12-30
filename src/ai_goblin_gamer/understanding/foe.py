@@ -122,10 +122,10 @@ def _full(column: npt.NDArray[np.uint8]) -> tuple[int, int] | None:
     """The number a byte held before it first came down, and since when; None if it never held
     one for HOLD moves."""
     turns = np.flatnonzero(column[1:] != column[:-1]) + 1
-    begins, ends = np.r_[0, turns], np.r_[turns, len(column)]
-    for begin, end in zip(begins, ends, strict=True):
+    changes: list[int] = turns.tolist()
+    for begin, end in zip([0, *changes], [*changes, len(column)], strict=True):
         if end - begin >= HOLD and column[begin] >= LEAST:
-            return int(column[begin]), int(begin)
+            return int(column[begin]), begin
     return None
 
 

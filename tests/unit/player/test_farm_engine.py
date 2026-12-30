@@ -43,7 +43,7 @@ def test_the_farm_practises_on_engine_copies_and_leaves_none_running(tmp_path: P
 
     farm = Farm(
         make, 3, store, A_MAP, rollout=32, checkpoint_seconds=0.0, max_steps=60,
-        free_memory=lambda: 64 << 30,
+        free_memory=lambda: 64 << 30, search_seconds=0.0,
     )  # fmt: skip
     farm.start()
     try:

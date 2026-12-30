@@ -43,7 +43,7 @@ from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Moment, Picture, PracticeEnv, gained
 from ai_goblin_gamer.player.search import Reached, Search, worth
-from ai_goblin_gamer.player.ways import Way
+from ai_goblin_gamer.player.ways import Way, Ways
 from ai_goblin_gamer.storage.busy import is_there, patiently
 from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.ground import WAYS, GroundCount, GroundFinder
@@ -277,6 +277,7 @@ class Farm:
         self._search: Search | None = None
         self._searches = 0  # begun so far
         self._search_known: tuple[int, ...] = ()  # what its ground is counted by
+        self._ways = Ways()  # the best found so far
         self._recalled = False  # whether the best run of an earlier run was looked at (T-828)
         self._seed = seed
         # What the copies find of the game's ground, together (T-802): the first copy's finder
@@ -548,59 +549,56 @@ class Farm:
 
     def _keep_found(self, search: Search) -> None:
         """Keep the way to the search's best moment: as the best run, if it got further than
-        the best so far, and for the learner to follow (T-828), if it is among the best found.
+        the best so far, and for practice to begin along (T-828), if it is among the best found.
         Its moves are played from the starting point in one go for that, with nothing loaded
         on the way, and must end in that same moment."""
-        assert self._learner is not None
         moment, good = search.best.moment, worth(search.best)
         run = self._run_of(moment.attempt)
         if run is None or search.best.parent is None or not self._copies:
             return  # there is none, or it has got nowhere yet
         better = self._store.is_better(run)
-        if not better and not self._learner.ways.wants(good, self._searches):
+        if not better and not self._ways.wants(good, self._searches):
             return
         way = self._played_again(moment.moves, self._searches, moment)
         if way is None:
             return
         if better:
             self._save_best(run)
-        self._follow(replace(way, worth=good))
+        self._practise_along(replace(way, worth=good))
 
-    def _follow(self, way: Way) -> None:
-        """Have the learner follow ``way``, and practice begin along it too."""
-        assert self._learner is not None
-        self._learner.ways.add(way)
+    def _practise_along(self, way: Way) -> None:
+        """Have some of the tries begin along ``way``, in every copy."""
+        self._ways.add(way)
         for copy in self._copies.values():
-            copy.env.along = self._learner.ways.moments
+            copy.env.along = self._ways.moments
 
     def _recall_way(self) -> None:
-        """What was found in an earlier run of the app is followed again: the best run kept,
-        unless it ended in a lost life."""
+        """What was found in an earlier run of the app is practised along again: the best run
+        kept, unless it ended in a lost life."""
         self._recalled = True
         best = self._store.best()
         if best is None or best.lost_life or best.hold != self._hold:
             return
         way = self._played_again(best.moves, 0)
         if way is not None:
-            self._follow(way)
+            self._practise_along(way)
 
     def _played_again(
         self, moves: tuple[int, ...], search: int, end: Moment | None = None
     ) -> Way | None:
-        """These moves played from the starting point, as a way to follow; None if that can't
-        be done, if they lose a life, or if they do not come to ``end``."""
+        """These moves played from the starting point, as a way to practise along; None if that
+        can't be done, if they lose a life, or if they do not come to ``end``."""
         index = min(self._copies)
         env = self._copies[index].env
-        pictures, along, over, paid = [], [], False, 0.0
+        along, over, paid = [], False, 0.0
         try:
-            seen = env.reset(at_start=True, idle=0)
+            env.reset(at_start=True, idle=0)
             for n, move in enumerate(moves):
                 if self._stopping.is_set():
                     return None
                 if n % WAY_EVERY == 0 and n:
                     along.append(env.moment())
-                pictures.append(seen[-3:])
-                seen, pay, over = env.explore(move)
+                _, pay, over = env.explore(move)
                 paid += pay
                 if over:
                     break
@@ -611,8 +609,7 @@ class Farm:
         if over or (end is not None and there.memory != end.memory):
             _LOG.warning("What the search found did not play again the same: it is not kept.")
             return None
-        good = worth(Reached(there, paid))
-        return Way(np.stack(pictures), np.array(moves, np.int64), good, search, tuple(along))
+        return Way(tuple(along), worth(Reached(there, paid)), search)
 
     def _fit_copies(self) -> None:
         wanted = self._wanted
@@ -678,8 +675,7 @@ class Farm:
                 self._recall(env.finder)
             self._ground = env.finder
             self._ensure_learner(len(env.moves))
-            assert self._learner is not None
-            env.along = self._learner.ways.moments
+            env.along = self._ways.moments
             self._copies[index] = _Copy(adapter, env, env.reset())
         except GoblinError as exc:
             if adapter is not None:

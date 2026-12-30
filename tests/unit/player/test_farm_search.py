@@ -3,13 +3,13 @@ the best run. The copies here are a made-up game (``spike_game``)."""
 
 from __future__ import annotations
 
+import itertools
 import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-import numpy as np
 import pytest
 from line_game import MAP as LINE_MAP
 from line_game import Line
@@ -294,33 +294,28 @@ def test_a_copy_that_can_not_be_brought_to_the_start_is_made_again(store: Learni
     assert [index for index, _ in copies.made] == [0, 1, 2, 0]
 
 
-# --- T-828: what is found is learnt from ----------------------------------------------------
+# --- T-828: practice begins along what is found ---------------------------------------------
 
 
-def test_the_learner_follows_what_was_found_and_practice_begins_along_it(
-    store: LearningStore,
-) -> None:
+def test_what_is_found_is_kept_as_a_way_to_practise_along(store: LearningStore) -> None:
     farm = farm_of(store, Copies())
     farm.start()
-    wait_for(lambda: farm._learner is not None and len(farm._learner.ways) and farm.updates > 2)
+    wait_for(lambda: farm._ways.moments and farm.updates > 2)
     farm.stop()
-    learner = farm._learner
-    assert learner is not None
-    way = learner.ways.best[0]
+    way = farm._ways.best[0]
     assert way.search >= 1
-    assert way.pictures.shape == (len(way.moves), 3, 84, 84)
-    assert len(way.moments) == (len(way.moves) - 1) // 40
-    for n, moment in enumerate(way.moments, 1):
-        assert moment.moves == tuple(way.moves[: 40 * n])
-        # what the learner is shown is what it sees there
-        assert (way.seen(np.array([40 * n]))[0] == moment.seen).all()
+    assert [len(moment.moves) for moment in way.moments] == [
+        40 * n for n in range(1, len(way.moments) + 1)
+    ]
+    for earlier, later in itertools.pairwise(way.moments):
+        assert later.moves[: len(earlier.moves)] == earlier.moves
 
 
 def test_every_copy_begins_along_the_ways_also_one_made_later(store: LearningStore) -> None:
     copies = Copies()
     farm = farm_of(store, copies, search_seconds=0.5, learn_seconds=0.5)
     farm.start()
-    wait_for(lambda: farm._learner is not None and farm._learner.ways.moments)
+    wait_for(lambda: farm._ways.moments)
     broken = copies.made[1][1]
     assert isinstance(broken, Spikes)
     broken.broken = True
@@ -328,8 +323,7 @@ def test_every_copy_begins_along_the_ways_also_one_made_later(store: LearningSto
     wait_for(lambda: farm.status().copies == 3)
     farm.pause()
     wait_for(lambda: farm.status().state == "paused")
-    assert farm._learner is not None
-    held = farm._learner.ways.moments
+    held = farm._ways.moments
     assert held
     assert all(copy.env.along == held for copy in farm._copies.values())
 
@@ -339,18 +333,17 @@ def test_the_best_run_is_followed_again_after_the_app_is_started_again(
     store: LearningStore, ended: str
 ) -> None:
     jump = 10  # A and Right, over the spikes
-    run = Run((jump,) * 31, HOLD, 248.0, 0, ended != "whole")
+    run = Run((jump,) * 31 + (0,) * 14, HOLD, 248.0, 0, ended != "whole")
     store.save_best(run)
     farm = farm_of(store, Copies(), search_seconds=1e9)
     farm.start()
     wait_for(lambda: farm._search is not None)
-    assert farm._learner is not None
-    ways = farm._learner.ways.best
+    ways = farm._ways.best
     if ended != "whole":
         assert ways == ()
         return
     assert [way.search for way in ways] == [0]
-    assert tuple(ways[0].moves) == run.moves
+    assert len(ways[0].moments) == 1
     assert ways[0].worth == pytest.approx(248 / 8 + HEALTH_WORTH)
 
 
@@ -363,7 +356,6 @@ def test_a_search_that_has_got_nowhere_leaves_no_way(store: LearningStore) -> No
     farm.start()
     wait_for(lambda: farm.updates >= 3)
     farm.stop()
-    assert farm._learner is not None
-    assert len(farm._learner.ways) == 0
+    assert len(farm._ways) == 0
     best = store.best()
     assert best is None or best.lost_life is False

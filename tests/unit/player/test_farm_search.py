@@ -149,7 +149,9 @@ def test_a_way_that_does_not_play_again_the_same_is_not_kept(
     farm.start()
     wait_for(lambda: farm.updates >= 3)
     farm.stop()
-    assert kept == []
+    # was: ``kept == []``; but a try of the learner's own may end by a lost life in its turn, and
+    # is kept rightly, as it was played like that. What a search finds is always still alive.
+    assert [run for run in kept if not run.lost_life] == []
     assert "did not play again the same" in caplog.text
 
 

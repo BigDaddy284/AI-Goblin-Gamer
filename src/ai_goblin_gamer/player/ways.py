@@ -24,6 +24,10 @@ class Way:
     moments: tuple[Moment, ...] = field(repr=False)
     worth: float
     search: int = 0
+    # T-840: where the last floor it came to began, for a search to begin at, and what was paid
+    # by then. None if it never left the first.
+    floor: Moment | None = field(default=None, repr=False)
+    floor_paid: float = 0.0
 
 
 class Ways:

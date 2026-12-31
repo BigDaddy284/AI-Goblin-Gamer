@@ -158,12 +158,17 @@ class Search:
     some of it left shows that it was something else, and it is looked for again."""
 
     def __init__(
-        self, begin: Sequence[Moment], *, seed: int = 0, foe: FoeHealth | None = None
+        self,
+        begin: Sequence[Moment],
+        *,
+        seed: int = 0,
+        foe: FoeHealth | None = None,
+        paid: float = 0.0,  # on the way to where it begins (T-840)
     ) -> None:
         if not begin or not all(isinstance(moment, Moment) for moment in begin):
             raise InvalidValueError("a search begins from at least one Moment")
         self._rng = np.random.default_rng(seed)
-        self._rounds = [[Reached(m, 0.0, n) for n, m in enumerate(begin[:KEPT])]]
+        self._rounds = [[Reached(m, paid, n) for n, m in enumerate(begin[:KEPT])]]
         self._numbers = itertools.count(KEPT)
         self.ahead = ROUND_MOVES  # how far the next round plays on
         self.stuck = 0  # times in a row it has gone back with nothing new to show for it

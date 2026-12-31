@@ -17,7 +17,9 @@ from spike_farm import HOLD, ROLLOUT, Copies, farm_of, stop_every_farm, store_of
 from spike_game import Spikes
 
 from ai_goblin_gamer.core import AdapterError
-from ai_goblin_gamer.player.practice_env import SPOT_KEEP, SPOTS_MOST, moves_for
+from ai_goblin_gamer.player.farm import Farm
+from ai_goblin_gamer.player.practice_env import SPOT_KEEP, SPOTS_MOST, Moment, moves_for
+from ai_goblin_gamer.player.search import Search
 from ai_goblin_gamer.player.self_imitation import Memory
 from ai_goblin_gamer.storage.learning import LearningStore, Run
 
@@ -122,7 +124,11 @@ def test_a_new_search_begins_when_one_is_over(store: LearningStore) -> None:
     wait_for(over)
     assert farm._searches == 2
     assert farm._search is not None
-    assert farm._search._rounds[0][0].moment.progress == 0  # from the starting point
+    # From the starting point, or where the last floor it had come to began (T-840, was: always
+    # the first).
+    begun = farm._search._rounds[0][0].moment
+    assert begun.passed == farm._begun_on
+    assert begun.progress == 0 or begun.passed > 0
 
 
 def test_a_way_that_does_not_play_again_the_same_is_not_kept(
@@ -297,6 +303,96 @@ def test_the_best_run_is_followed_again_after_the_app_is_started_again(
     assert [way.search for way in ways] == [0]
     assert len(ways[0].moments) == 1
     assert ways[0].worth == pytest.approx(248 / 8)  # T-831, was: and all the health left
+
+
+# T-840: a new search begins at the furthest floor a kept way has come to.
+
+JUMP, UP = 10, 1  # A and Right, over the spikes; Up, which opens a door
+FLOOR = (JUMP,) * 32 + (UP,)  # 256 of ground, and through the door
+
+
+def wait_for_another_search(farm: Farm) -> Search:
+    """The one under way is given up on; the next."""
+    wait_for(lambda: farm._search is not None and farm._search.moves > 0)
+    old = farm._search
+    assert old is not None
+
+    def over() -> bool:
+        old._again, old.stuck = 99, 99  # again, should a round just then have found something
+        return farm._search is not old and farm._search is not None
+
+    wait_for(over)
+    assert farm._search is not None
+    return farm._search
+
+
+def begun_at(search: Search) -> Moment:
+    return search._rounds[0][0].moment
+
+
+def test_a_search_begins_at_the_last_floor_of_the_best_run_kept(store: LearningStore) -> None:
+    moves = FLOOR * 2 + (JUMP,) * 10  # through two doors, and a bit
+    store.save_best(Run(moves, HOLD, 592.0, 2, False))
+    farm = farm_of(store, Copies(), search_seconds=1e9)
+    farm.start()
+    wait_for(lambda: farm._search is not None)
+    assert farm._search is not None
+    begun = begun_at(farm._search)
+    assert begun.passed == 2
+    assert begun.moves == moves[: len(begun.moves)]
+    assert len(FLOOR) * 2 <= len(begun.moves) < len(moves)
+    # what was paid on the way there counts, or what it finds would look worse than the way kept
+    way = farm._ways.best[0]
+    assert 0 < farm._search._rounds[0][0].paid < way.worth
+
+
+def test_the_next_search_is_from_the_starting_point_and_then_in_turns(
+    store: LearningStore,
+) -> None:
+    store.save_best(Run(FLOOR + (JUMP,) * 10, HOLD, 336.0, 1, False))
+    farm = farm_of(store, Copies(), search_seconds=1e9)
+    farm.start()
+    wait_for(lambda: farm._search is not None)
+    assert farm._search is not None
+    assert begun_at(farm._search).passed == 1
+    farm._ways.wants = lambda worth, search: False  # type: ignore[method-assign]  # no other way is found
+    farm._store.is_better = lambda run: False  # type: ignore[method-assign]
+    assert begun_at(wait_for_another_search(farm)).passed == 0
+    assert begun_at(wait_for_another_search(farm)).passed == 1
+
+
+def test_a_floor_no_search_began_at_yet_has_its_turn_at_once(store: LearningStore) -> None:
+    farm = farm_of(store, Copies(), search_seconds=1e9)
+    farm.start()
+    wait_for(lambda: farm._search is not None and farm._search.best.moment.passed >= 1)
+    first = farm._search
+    assert first is not None
+    assert begun_at(first).passed == 0
+    second = begun_at(wait_for_another_search(farm))
+    assert second.passed >= 1
+    assert second.moves[0] == first.best.moment.moves[0]
+
+
+def test_what_is_found_from_a_later_floor_is_a_whole_run(store: LearningStore) -> None:
+    store.save_best(Run(FLOOR + (JUMP,) * 10, HOLD, 336.0, 1, False))
+    farm = farm_of(store, Copies())
+    farm.start()
+
+    def further() -> bool:
+        best = store.best()
+        return best is not None and best.levels >= 2
+
+    wait_for(further)
+    farm.stop()
+    best = store.best()
+    assert best is not None
+    game = Spikes()
+    game.connect()
+    game.load_state_file(store.start_path)
+    moves = moves_for(game.capabilities.buttons)
+    for move in best.moves:
+        game.play_step(moves[move], best.hold)
+    assert (game.x, game.ram[0x21]) == (best.progress, best.levels)
 
 
 def test_a_search_that_has_got_nowhere_leaves_no_way(store: LearningStore) -> None:

@@ -285,6 +285,7 @@ class Farm:
         self._searching, self._turn_left = True, float(search_seconds)
         self._search: Search | None = None
         self._searches = 0  # begun so far
+        self._begun_on = 0  # the floor the last one began on, if not from the start (T-840)
         self._search_known: tuple[int, ...] = ()  # what its ground is counted by
         self._ways = Ways()  # the best found so far
         self._seen_to: Moment | None = None  # the last find played again, kept or not
@@ -591,6 +592,12 @@ class Farm:
             if not old.over:
                 return old
             self._keep_found(old, last=True)
+        way = next(iter(self._ways.best), None)
+        floor = None if way is None else way.floor
+        # In turns with one from the starting point, which may find a way with fewer hits; but a
+        # floor further than any search has begun at is begun at first (T-840).
+        if way is not None and floor is not None and not (0 < floor.passed <= self._begun_on):
+            return self._new_search([floor], known, floor.passed, way.floor_paid)
         moments = []
         for index in sorted(self._copies):
             env = self._copies[index].env
@@ -602,9 +609,14 @@ class Farm:
                 return None
         if not moments:
             return None
+        return self._new_search(moments, known)
+
+    def _new_search(
+        self, begin: list[Moment], known: tuple[int, ...], on: int = 0, paid: float = 0.0
+    ) -> Search:
         self._searches += 1
-        self._search = Search(moments, seed=self._seed + self._searches, foe=self._foe)
-        self._search_known = known
+        self._search_known, self._begun_on = known, on
+        self._search = Search(begin, seed=self._seed + self._searches, foe=self._foe, paid=paid)
         return self._search
 
     def _after_search(self) -> None:
@@ -675,6 +687,7 @@ class Farm:
         index = min(self._copies)
         env = self._copies[index].env
         along, over, paid = [], False, 0.0
+        floor, floor_paid = None, 0.0
         every = max(WAY_EVERY, math.ceil(len(moves) / WAY_MOMENTS))
         began, paused = time.monotonic(), 0.0
         try:
@@ -690,6 +703,8 @@ class Farm:
                 paid += pay
                 if over:
                     break
+                if env.passed > (0 if floor is None else floor.passed):
+                    floor, floor_paid = env.moment(), paid
             there = env.moment()
         except GoblinError:
             self._remake([index])
@@ -700,7 +715,7 @@ class Farm:
         if over or (end is not None and there.memory != end.memory):
             _LOG.warning("What the search found did not play again the same: it is not kept.")
             return None
-        return Way(tuple(along), worth(Reached(there, paid)), search)
+        return Way(tuple(along), worth(Reached(there, paid)), search, floor, floor_paid)
 
     def _fit_copies(self) -> None:
         wanted = self._wanted

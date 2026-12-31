@@ -5075,3 +5075,10 @@ Second fix of the user's five hours on our side (see T-802).
 - **Test plan:** `test_t729_version.py`.
 - **Review:** a fresh reviewer read T-837 and T-838 as first written. It found that a byte that changes within a place could count as floors (points gathered on each round through a door led a search round and round for ever), that a count of doors would too, and that a floor begun again could not be gone back from. All three are put right in a6b9725, each with a test that failed before. Those last changes were not themselves read by another reviewer.
 - **Completion report (31 December 2026):** done, with T-837 and T-838 in it. CI green on all four machines (run 52938663084, commit e7ba9bc); both Windows builds made (run 52938663040). After the review one more line was put right (e7ba9bc): the review's fix had by mistake also changed how a floor is searched again for fewer hits; it has a test now.
+
+## T-840: a new search begins at the furthest floor a kept way has come to (31 December 2026)
+
+- **Objective:** no floor is done again for nothing. Seen in the user's night with rc22: 19 searches, each from the starting point; one came well into the fourth floor and the 11 after it never got through the third. The best run is kept on disk and is played again from the starting point when the app starts, but only the learner began along it, never a search.
+- **Scope:** `player/ways.py` (`Way.floor`), `player/farm.py` (`_played_again`, `_the_search`).
+- **Acceptance criteria:** (1) a new search begins where the last floor of the best way kept began, in turns with one from the starting point, which may find a way with fewer hits; (2) also right after the app is started again, from the best run on disk; (3) a way that never left the first floor, or none: from the starting point, as before; (4) what such a search finds is a whole run from the starting point, played again in one go with nothing loaded, as any (CLAUDE.md §6); (5) a floor no search had begun at yet has its turn at once.
+- **Test plan:** `test_farm_search.py`, `test_ways.py`.

@@ -34,6 +34,7 @@ typedef struct { /* what practice knows of a way: _Ground, _CountOff, _Foe and t
     i32 foe_place, foe_whole, foe_left, foe_value, foe_held;
     float foe_taken, foe_at, progress, points_paid, ground_paid;
     i32 rules; /* bit for bit: the end rules that were not true as the try began */
+    i32 seen; /* the places to come were seen before, as far as is known: they count as none, and pay no more */
 } Way;
 
 typedef struct { u32 key[2]; float careful, plain; u32 niche; i32 alive; } Child; /* alive: 0, or 1 and the places got to */
@@ -153,8 +154,7 @@ FN i32 play(__global const RtRom *rom, __global const Ask *ask, RtState *s, Way 
         else if (w->between) {
             if (++w->steady > ask->settled) {
                 w->between = w->lasted = 0;
-                w->share = 1.0f;
-                w->passed++;
+                if (!w->seen) { w->share = 1.0f; w->passed++; }
                 for (u32 k = 0; k < 2u; k++) { w->place[k] = w->far[k] = w->front[k] = 0; w->placed[k] = ask->count_at[k] >= 0; }
             }
         } else {

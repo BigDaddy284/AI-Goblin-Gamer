@@ -86,7 +86,7 @@ way_type = np.dtype(
         *((n, _f4) for n in ("off_lost", "off_let")),
         *((n, _i4) for n in ("foe_place", "foe_whole", "foe_left", "foe_value", "foe_held")),
         *((n, _f4) for n in ("foe_taken", "foe_at", "progress", "points_paid", "ground_paid")),
-        ("rules", _i4),
+        *((n, _i4) for n in ("rules", "seen")),
     ]
 )
 child_type = np.dtype(

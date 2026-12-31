@@ -21,7 +21,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 import numpy as np
 
@@ -34,11 +34,19 @@ from ai_goblin_gamer.player.rounds import Reached
 from ai_goblin_gamer.player.steered import FRAMES, steered
 from ai_goblin_gamer.understanding.foe import FoeHealth
 
-__all__ = ["Pair", "Scout", "alike", "kept"]
+__all__ = ["Pair", "Scout", "Way", "alike", "kept"]
 
 _LOG = logging.getLogger(__name__)
 Pair = tuple[Reached, Reached]  # a moment, and one that a copy came to from it
-Way = tuple[Reached, tuple[int, ...]]  # from which moment, and by which moves
+
+
+class Way(NamedTuple):
+    """From which moment, by which moves, and whether it got to a new place, as the card has it."""
+
+    begin: Reached
+    moves: tuple[int, ...]
+    new: bool = False
+
 
 Said = TypeVar("Said")
 
@@ -150,6 +158,9 @@ class Scout:
         self._fails, self._again_at = 0, float("inf")  # when to try again after a failure
         self._useless = False  # it was asked often enough to know
         self._came_out: list[bool] = []
+        # Places after which another was got to, and those after which only the card says so.
+        self._led_on: set[int] = set()
+        self._seen: set[int] = set()
         self._looks = self._gave = self._played = self._well = 0  # since it last told
         self._pace = (0.0, 0.0)
         self._closed = self._paused = False
@@ -337,6 +348,7 @@ class Scout:
         ask = asked(env, full=full, care=care, worths=worths, foe=foe)
         moves = _held_for(env)
         ways = np.array([way_of(reached, env, foe) for reached in held])
+        ways["seen"] = [reached.moment.passed in self._seen - self._led_on for reached in held]
         begins, pads = [kept(reached.moment) for reached in held], pads_of(env)
         seconds, rest = self._seconds * (LONGER if hard else 1), self.rest
 
@@ -372,7 +384,10 @@ class Scout:
             with self._lock:
                 self._looks, self._gave = self._looks + 1, self._gave + len(found)
                 self._pace = pace
-            return [(held[way.begin], way.moves) for way in found]
+            return [
+                Way(held[way.begin], way.moves, way.sure > held[way.begin].moment.passed)
+                for way in found
+            ]
 
         with self._lock:
             if self._paused or self._closed:
@@ -429,6 +444,17 @@ class Scout:
         if few:
             wrong = AdapterError("its ways did not come out on the emulator's engine")
             self._gone(wrong, again=False)
+
+    def got_to(self, way: Way, end: Moment) -> None:
+        """Where a way led when a copy played it. The card has no picture: where that goes dark and
+        comes back it takes the place for a new one, looks no further, and gives the way as one
+        that got through. When practice has seen the place before, that is worth nothing, so from
+        then on the card is told so, and looks on through it (T-848)."""
+        passed = way.begin.moment.passed
+        if end.passed > passed:
+            self._led_on.add(passed)
+        elif way.new:
+            self._seen.add(passed)
 
     def tell(self) -> str:
         """How it did since it was last asked this, for the log; nothing if it did not look."""

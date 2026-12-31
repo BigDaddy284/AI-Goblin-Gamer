@@ -85,6 +85,22 @@ def test_ways_are_given_as_far_as_was_asked_and_go_well_beyond_it(swarm: Swarm) 
 
 
 @needs_opencl
+@pytest.mark.parametrize("seen", [0, 1])
+def test_a_place_that_was_seen_before_is_no_new_one_and_is_looked_on_through(
+    swarm: Swarm, seen: int
+) -> None:
+    # T-848: the picture was dark, and has come back; from here on it is another place
+    asked = ask(pads=1, count_at=(POSITION, -1), stretch=8, settled=1, place_ground=4)
+    begin = way(placed=(1, 0), between=1, share=0.5, seen=seen)
+    found = swarm.beam(asked, np.array([RIGHT]), waiting(at_16=100), begin, width=4, depth=9)
+    assert [f.sure for f in found] == [1 - seen]
+    # once it is a new place that is enough; else all of it is looked at, and pays by halves
+    assert [len(f.moves) for f in found] == [9 if seen else 3]
+    ground = 7 * 4 * 0.5 if seen else 4
+    assert found[0].careful == pytest.approx(ground / 8 + (0 if seen else asked["place_worth"]))
+
+
+@needs_opencl
 def test_a_way_that_ends_the_go_is_none(swarm: Swarm) -> None:
     # a life is lost where the count of A presses goes down; and here a byte that Left takes
     # one from counts the lives

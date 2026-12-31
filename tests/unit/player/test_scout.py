@@ -34,6 +34,7 @@ from ai_goblin_gamer.player.scout import (
     READY_MOST,
     SECONDS,
     Scout,
+    Way,
     alike,
     kept,
 )
@@ -308,6 +309,48 @@ def test_a_look_dropped_as_it_finds_the_place_is_never_begun() -> None:
     scout.look([on_the_way(env)], env, care=1.0, depth=4, worths=WORTHS, foe=None)
     scout._hand.submit(lambda: None).result(30)
     assert card.asked == ["show"]
+    scout.close()
+
+
+class Boasts(MadeCard):
+    """Says of each of its ways that it got to a new place."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[list[int]] = []
+
+    def beam(self, ask: Any, pads: Any, held: Any, ways: Any, **how: Any) -> list[Found]:
+        self.seen.append(ways["seen"].tolist())
+        found = super().beam(ask, pads, held, ways, **how)
+        return [replace(way, sure=int(ways["sure"][way.begin]) + 1) for way in found]
+
+
+def test_the_card_is_told_where_a_place_it_takes_for_new_is_none(pool: ThreadPoolExecutor) -> None:
+    # T-848: it sees no picture, and takes one that goes dark and comes back for a new place
+    card, envs = Boasts(), [copy_of()]
+    scout, _ = got_ready(card, Clock())
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    search.ahead = 7  # so that the ways are too short to get to the door
+    judged_after(search, envs, pool)
+    assert search.best.moment.passed == 0
+    judged_after(search, envs, pool)
+    assert set(card.seen[0]) == {0}
+    assert set(card.seen[1]) == {1}
+    scout.close()
+
+
+@pytest.mark.parametrize("last", [0, 1])
+def test_where_a_way_did_get_to_a_new_place_the_card_goes_on_saying_so(last: int) -> None:
+    card, env = Boasts(), copy_of()
+    scout, _ = got_ready(card, Clock())
+    here = env.moment()
+    there = replace(here, here=replace(here.here, sure=1))
+    way = Way(Reached(here, 0.0), (0,), new=True)
+    for end in [(there, here), (here, there)][last]:  # some of a look's ways get there
+        scout.got_to(way, end)
+    looked(scout, Reached(here, 0.0), env)
+    looked(scout, Reached(there, 0.0), env)
+    assert card.seen == [[0], [0]]
     scout.close()
 
 

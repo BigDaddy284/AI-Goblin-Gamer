@@ -28,7 +28,7 @@ from ai_goblin_gamer.player.backwards import Backwards
 from ai_goblin_gamer.player.foe_hunt import FoeHunt
 from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
 from ai_goblin_gamer.player.rounds import HEATS, STRAYS, TRIES, Choose, Reached, Strays, share_out
-from ai_goblin_gamer.player.scout import Pair, Scout
+from ai_goblin_gamer.player.scout import Pair, Scout, Way
 from ai_goblin_gamer.understanding.foe import FoeHealth
 
 __all__ = [
@@ -163,7 +163,7 @@ class _Job:
     rng: np.random.Generator
     heat: float = 1.0
     stray: float = 0.0
-    way: tuple[int, ...] = ()  # the scout's, to be played as it is (T-845)
+    way: Way | None = None  # the scout's, to be played as it is (T-845)
 
 
 class Search:
@@ -280,15 +280,15 @@ class Search:
         counting = threading.Lock()
 
         def play(n: int, job: _Job) -> None:
-            over = stop if job.way else lambda: stop() or self._answered
+            over = stop if job.way is not None else lambda: stop() or self._answered
             with counting:
-                self._made += not job.way
+                self._made += job.way is None
             reached, played = self._try(envs[n], job, choose, over, lambda: moved(n))
             with counting:
                 self.moves += played
-                if reached is None and not job.way and self._answered:
+                if reached is None and job.way is None and self._answered:
                     self._made -= 1  # let go of, as the card's ways are to be played
-                self._scouted_well |= bool(job.way) and reached is not None
+                self._scouted_well |= job.way is not None and reached is not None
                 if reached is not None:
                     self._found.append(reached)
 
@@ -371,9 +371,9 @@ class Search:
             return None
         if ways:
             self._jobs.clear()
-        for reached, way in ways:
+        for way in ways:
             rng = np.random.default_rng(0)  # not asked for anything
-            self._jobs.append(_Job(reached, rng, way=way))
+            self._jobs.append(_Job(way.begin, rng, way=way))
         return bool(ways)
 
     def _send_scout(self, envs: Sequence[PracticeEnv]) -> None:
@@ -440,8 +440,8 @@ class Search:
         """Play on from the job's moment: where it got to, or None if it died on the way (or
         was told to stop), and how many moves it played. A long look is over where it first
         pays: what comes after that is for the next rounds to play well (T-835)."""
-        if job.way:
-            return self._try_way(env, job, stop, moved)
+        if job.way is not None:
+            return self._try_way(env, job.way, stop, moved)
         care = self.care
         pays = max(worth(held, care) for held in self._rounds[-1]) + WORTH_GOING_ON
         # As in ``_judge``: without care to get on at all pays, whatever it cost.
@@ -468,15 +468,15 @@ class Search:
     def _try_way(
         self,
         env: PracticeEnv,
-        job: _Job,
+        way: Way,
         stop: Callable[[], bool],
         moved: Callable[[], object],
     ) -> tuple[Reached | None, int]:
         """Play a way of the scout's on the emulator's engine: that is what counts."""
         assert self._scout is not None
-        env.go_to(job.reached.moment)
-        paid = job.reached.paid
-        for played, move in enumerate(job.way):
+        env.go_to(way.begin.moment)
+        paid = way.begin.paid
+        for played, move in enumerate(way.moves):
             if stop():
                 return None, played
             _, pay, over = env.explore(move)
@@ -486,7 +486,9 @@ class Search:
                 self._scout.came_out(False)
                 return None, played + 1
         self._scout.came_out(True)
-        return Reached(env.moment(), paid, next(self._numbers), job.reached.number), len(job.way)
+        end = Reached(env.moment(), paid, next(self._numbers), way.begin.number)
+        self._scout.got_to(way, end.moment)
+        return end, len(way.moves)
 
     def _pays(self, found: list[Reached]) -> list[Reached] | None:
         """The best of what a round found, to go on from, or None if nothing of it pays."""

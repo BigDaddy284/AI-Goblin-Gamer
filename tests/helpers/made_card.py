@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import struct
 import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,7 @@ class MadeCard:
     def __init__(
         self, *, other: int | None = None, broken: str = "", useless: bool = False
     ) -> None:
+        self.closed, self.stopped, self.ended = False, False, 0
         self.other = other  # a byte that comes out another way here
         self.broken, self.useless = broken, useless  # which question it falls over at
         self.asked: list[str] = []
@@ -66,12 +68,17 @@ class MadeCard:
         self.shown: list[int] = []  # how many moments, each time it was shown some
         self.go_on = threading.Event()
         self.go_on.set()
-        self.closed = self.stopped = False
+        self.hangs = ""  # the question it never answers until it is ended
 
     def _is_asked(self, what: str) -> None:
         self.asked.append(what)
         if what == self.broken:
             raise AdapterError("the driver fell over")
+        if what == self.hangs:
+            ended = self.ended
+            while self.ended == ended:
+                time.sleep(0.005)
+            raise AdapterError("the card's program stopped")
 
     def open(self, game: Path) -> str:
         self._is_asked("open")
@@ -98,6 +105,11 @@ class MadeCard:
         self._is_asked("show")
         seen = np.stack([self._play(k, p) for k, p in zip(held, pads, strict=True)])
         return np.full(len(held), pads.shape[1]), seen
+
+    def ends(self, held: Sequence[Kept], pads: Any, frames: Any) -> tuple[Any, Any]:
+        self._is_asked("ends")
+        seen = np.stack([self._play(k, p) for k, p in zip(held, pads, strict=True)])
+        return np.full(len(held), pads.shape[1]), seen[np.arange(len(held)), frames - 1]
 
     def beam(  # noqa: PLR0913
         self, ask: Any, pads: Any, held: Sequence[Kept], ways: Any, *, seconds: float,
@@ -126,14 +138,18 @@ class MadeCard:
             found.append(Found(begin, tuple(moves), 0.0, 0.0, 0))
         return found[:most]
 
-    def pace(self) -> float:
-        return 1_234_000.0
+    def pace(self) -> tuple[float, float]:
+        return 1_234_000.0, 2_345_000.0
 
     def stop(self) -> None:
         self.stopped = True
 
+    def end(self) -> None:
+        self.ended += 1
+
     def close(self) -> None:
         self.closed = True
+        self.end()
 
 
 __all__ = ["SPIKE_EVERY", "EngineSpikes", "MadeCard"]

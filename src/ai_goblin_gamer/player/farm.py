@@ -302,6 +302,7 @@ class Farm:
         # What the copies find of the game's ground, together (T-802): the first copy's finder
         # is every later copy's, and it is kept while practice is stopped.
         self._ground: GroundFinder | None = None
+        self._no_foe: set[int] = set()  # floors a hunt for it found nothing on (T-846)
         self._foe: FoeHealth | None = None  # which byte is a foe's health, once found (T-833)
         self._foe_recalled = False
         self._picture_wanted = threading.Event()
@@ -346,9 +347,12 @@ class Farm:
         self._running.clear()
         scout = self._scout
         if scout is not None:  # the card is wanted for something else, most likely
-            scout.drop()
+            scout.pause()
 
     def resume(self) -> None:
+        scout = self._scout
+        if scout is not None:
+            scout.resume()
         self._running.set()
 
     def stop(self) -> None:
@@ -634,6 +638,8 @@ class Farm:
         paid: float = 0.0,
         came_by: Sequence[Moment] = (),
     ) -> Search:
+        if self._search is not None:
+            self._no_foe |= self._search.nothing_on
         self._searches += 1
         self._search_known, self._begun_on = known, on
         self._search = Search(
@@ -643,6 +649,7 @@ class Farm:
             paid=paid,
             scout=self._the_scout(begin[0]),
             came_by=came_by,
+            hunted=self._no_foe,
         )
         return self._search
 
@@ -656,6 +663,8 @@ class Farm:
                 return None
             self._scout = self._make_scout()
             self._scout.rest = self._rest
+            if not self._running.is_set():
+                self._scout.pause()
         if self._scout is not None:
             self._scout.drop()
         return self._scout

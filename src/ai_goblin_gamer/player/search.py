@@ -17,7 +17,7 @@ import itertools
 import math
 import threading
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass
 
@@ -87,6 +87,7 @@ GIVE_UP = 8  # times in a row of going back with nothing new to show for it
 AGAIN = 3
 BACK_MOST = 20  # rounds
 SCOUT_WAIT = 1.0  # seconds at a time, once the copies have tried enough
+SCOUT_MORE = 8  # rounds of tries that the copies make at most while it looks
 SCOUTED = 4  # times as far as a try of a round looks a graphics card (T-845)
 ROUNDS_KEPT = 60  # to go back to, and where it began: up to 150 MB
 # T-831: a floor (a new place) got through with hits is worked over (``Backwards``). When it has
@@ -179,10 +180,11 @@ class Search:
         paid: float = 0.0,  # on the way to where it begins (T-840)
         scout: Scout | None = None,  # a graphics card's ways, where it plays the game (T-845)
         came_by: Sequence[Moment] = (),
+        hunted: Collection[int] = (),
     ) -> None:
         """``came_by``: where the floors before the one it begins on began, first to last, on a
         way there: they show how to tell a fight that goes well before this one's has begun
-        (T-846)."""
+        (T-846). ``hunted``: the floors where that showed nothing before."""
         if not begin or not all(isinstance(moment, Moment) for moment in begin):
             raise InvalidValueError("a search begins from at least one Moment")
         self._rng = np.random.default_rng(seed)
@@ -215,7 +217,9 @@ class Search:
         self._scout = scout
         self.came_by = tuple(came_by)
         ends = [*self.came_by[1:], begin[0]]
-        self._to_hunt = list(zip(self.came_by, ends, strict=False))[-FLOORS_BEFORE:]
+        before = list(zip(self.came_by, ends, strict=False))[-FLOORS_BEFORE:]
+        self._to_hunt = [pair for pair in before if pair[0].passed not in hunted]
+        self.nothing_on: set[int] = set()  # the floors that a hunt found nothing on
         self._more = 0  # tries made while the scout was looking, in rounds' worth
 
     @property
@@ -267,6 +271,8 @@ class Search:
             if hunt.over:
                 then, self._then = self._then, None
                 self._hunt, self.foe = None, hunt.found
+                if hunt.found is None:
+                    self.nothing_on.add(self._hunted)
                 if then is not None:  # else it was on a floor before this search's first
                     self._work_over(*then)
             return failed
@@ -340,9 +346,9 @@ class Search:
         they are there, more tries."""
         if self._scout is None or not self._scout.looking:
             return False
-        ways = self._scout.found(0.0 if self._more < MANY else SCOUT_WAIT)
+        ways = self._scout.found(0.0 if self._more < SCOUT_MORE else SCOUT_WAIT)
         if ways is None:
-            if self._more < MANY:
+            if self._more < SCOUT_MORE:
                 self._more += 1
                 self._jobs.extend(self._plan(TRIES))
             return True
@@ -356,8 +362,8 @@ class Search:
         scout = self._scout
         if scout is None:
             return
-        if scout.wants or scout.wants_of(max(r.moment.passed for r in found) if found else 0):
-            held = {reached.number: reached for reached in self._rounds[-1]}
+        held = {reached.number: reached for reached in self._rounds[-1]}
+        if scout.wants or scout.wants_of(max(r.moment.passed for r in held.values())):
             pairs: list[Pair] = [(held[r.parent], r) for r in found if r.parent in held]
             scout.get_ready(pairs, envs[0])
 

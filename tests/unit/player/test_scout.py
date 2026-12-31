@@ -17,8 +17,29 @@ from spike_game import LEVEL, MAP, NOBODY, Spikes, X
 
 from ai_goblin_gamer.core import AdapterError
 from ai_goblin_gamer.player.practice_env import Picture, PracticeEnv
-from ai_goblin_gamer.player.scout import KEPT_OF, Scout, alike, kept
-from ai_goblin_gamer.player.search import MANY, ROUND_MOVES, SCOUTED, TRIES, Reached, Search
+from ai_goblin_gamer.player.scout import (
+    AGAIN,
+    AGAIN_AFTER,
+    EARLIER,
+    KEPT_OF,
+    LATE,
+    LATE_BY,
+    LONGER,
+    PLACES,
+    READY_MOST,
+    SECONDS,
+    Scout,
+    alike,
+    kept,
+)
+from ai_goblin_gamer.player.search import (
+    ROUND_MOVES,
+    SCOUT_MORE,
+    SCOUTED,
+    TRIES,
+    Reached,
+    Search,
+)
 
 GAME = Path("a game")
 
@@ -57,7 +78,7 @@ def searched(card: MadeCard, pool: ThreadPoolExecutor, rounds: int, **more: obje
 def test_the_scouts_ways_are_gone_on_from(pool: ThreadPoolExecutor) -> None:
     card = MadeCard()
     search = searched(card, pool, 24)
-    assert card.asked[:3] == ["open", "convert", "show"]
+    assert card.asked[:3] == ["open", "convert", "ends"]
     assert card.asked.count("beam") >= 2
     best = search.best.moment
     # Nobody who holds buttons at random gets over the spikes and through the doors so soon.
@@ -71,7 +92,8 @@ def test_it_looks_further_than_the_tries_do_and_longer_where_it_is_hard(
     card = MadeCard()
     searched(card, pool, 12)
     assert card.depths[0] == SCOUTED * ROUND_MOVES
-    assert min(card.seconds) * 4 == max([*card.seconds, min(card.seconds) * 4])
+    assert max(card.seconds) in {SECONDS, SECONDS * LONGER}
+    assert min(card.seconds) == SECONDS
 
 
 def test_a_card_that_plays_the_game_another_way_is_not_asked(
@@ -93,7 +115,7 @@ def test_a_byte_that_nothing_is_judged_by_may_come_out_another_way(
     assert "beam" in card.asked
 
 
-@pytest.mark.parametrize("at", ["open", "convert", "show", "beam"])
+@pytest.mark.parametrize("at", ["open", "convert", "ends", "show", "beam"])
 def test_a_card_that_fails_is_let_go_of_and_the_search_goes_on(
     pool: ThreadPoolExecutor, caplog: pytest.LogCaptureFixture, at: str
 ) -> None:
@@ -101,8 +123,8 @@ def test_a_card_that_fails_is_let_go_of_and_the_search_goes_on(
     card = MadeCard(broken=at)
     search = searched(card, pool, 12)
     assert card.asked.count(at) == 1
-    assert card.closed
-    assert "goes on without the graphics card: the driver fell over" in caplog.text
+    assert card.ended
+    assert "goes on without the graphics card, for now: the driver fell over" in caplog.text
     assert search.moves >= 9 * TRIES
 
 
@@ -126,9 +148,9 @@ def test_the_copies_go_on_trying_while_it_looks(pool: ThreadPoolExecutor) -> Non
         scout._readied.result(30)
     card.go_on.clear()
     rounds, before = len(search._rounds), search.moves
-    for _ in range(MANY + 3):
+    for _ in range(SCOUT_MORE + 3):
         search.round(envs, nothing, pool)
-    assert search.moves - before >= MANY * TRIES * 10
+    assert search.moves - before >= SCOUT_MORE * TRIES * 10
     assert len(search._rounds) == rounds  # nothing is judged before its ways are there
     card.go_on.set()
     while scout.looking or search._jobs:
@@ -197,12 +219,12 @@ def test_a_look_dropped_before_it_began_is_never_begun() -> None:
     card, env = MadeCard(), copy_of()
     scout = Scout(card, GAME)
     held = threading.Event()
-    scout._pool.submit(held.wait, 30)  # the card is still busy with something else
+    scout._hand.submit(lambda: held.wait(30))  # the card is still busy with something else
     begin = Reached(env.moment(), 0.0)
     scout.look([begin], env, care=1.0, depth=4, worths=(1.0, 1.0, 1.0), foe=None)
     scout.drop()
     held.set()
-    scout._pool.shutdown(wait=True)
+    scout._hand.submit(lambda: None).result(30)
     assert card.asked == []
 
 
@@ -217,8 +239,150 @@ def test_it_tells_how_it_did_since_it_last_told(pool: ThreadPoolExecutor) -> Non
     scout.came_out(True)
     scout.came_out(False)
     assert scout.tell() == (
-        "The graphics card looked 2 times, at 1,234,000 frames a second, and gave 2 ways; "
-        "1 of the 2 played did not end the go."
+        "The graphics card looked 2 times, at 1,234,000 frames a second (2,345,000 without "
+        "the picking), and gave 2 ways; 1 of the 2 played did not end the go."
     )
     assert scout.tell() == ""
+    scout.close()
+
+
+# --- a card that hangs, and one that is wanted for something else ---------------------------------
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+WORTHS = (1.0, 1.0, 1.0)
+
+
+def tries_of(env: PracticeEnv, place: int = 0) -> list[tuple[Reached, Reached]]:
+    """One try, as the copies make them; ``place``: said to be of that place."""
+    env.reset(at_start=True, idle=0)
+    begin = env.moment()
+    for _ in range(3):
+        env.explore(0)
+    there = [
+        Reached(replace(moment, here=replace(moment.here, sure=place)), 0.0)
+        for moment in (begin, env.moment())
+    ]
+    return [(there[0], there[1])]
+
+
+def got_ready(card: MadeCard, clock: Clock) -> tuple[Scout, PracticeEnv]:
+    env = copy_of()
+    scout = Scout(card, GAME, clock=clock)
+    scout.get_ready(tries_of(env), env)
+    assert scout._readied is not None
+    scout._readied.result(30)
+    assert scout.ready
+    return scout, env
+
+
+def test_a_look_that_is_never_answered_is_given_up_on(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    card, clock = MadeCard(), Clock()
+    scout, env = got_ready(card, clock)
+    card.hangs = "beam"
+    scout.look([Reached(env.moment(), 0.0)], env, care=1.0, depth=4, worths=WORTHS, foe=None)
+    clock.now = LATE * SECONDS + LATE_BY - 1
+    assert scout.found() is None
+    clock.now += 2
+    assert scout.found() == []
+    assert not scout.ready
+    assert not scout.looking
+    assert card.ended == 1
+    assert "without the graphics card, for now: it did not answer" in caplog.text
+    # and it is tried again some time later
+    assert not scout.wants
+    card.hangs = ""
+    clock.now += AGAIN_AFTER
+    assert scout.wants
+    scout.get_ready(tries_of(env), env)
+    assert scout._readied is not None
+    scout._readied.result(30)
+    assert scout.ready
+    assert card.asked.count("open") == 2
+    scout.close()
+
+
+def test_getting_ready_that_never_ends_is_given_up_on() -> None:
+    card, clock, env = MadeCard(), Clock(), copy_of()
+    card.hangs = "convert"
+    scout = Scout(card, GAME, clock=clock)
+    scout.get_ready(tries_of(env), env)
+    clock.now = READY_MOST - 1
+    assert not scout.wants
+    assert not scout.ready
+    assert card.ended == 0
+    clock.now += 2
+    assert not scout.wants
+    assert card.ended == 1
+    assert not scout.ready
+    clock.now += AGAIN_AFTER
+    assert scout.wants
+    scout.close()
+
+
+def test_a_card_that_keeps_failing_is_left_alone() -> None:
+    card, clock, env = MadeCard(broken="convert"), Clock(), copy_of()
+    scout = Scout(card, GAME, clock=clock)
+    times = 0
+    while scout.wants:
+        scout.get_ready(tries_of(env), env)
+        assert scout._readied is not None
+        scout._readied.result(30)
+        times += 1
+        clock.now += AGAIN_AFTER
+    assert times == 1 + AGAIN
+    scout.close()
+
+
+def test_one_whose_ways_do_not_come_out_is_not_tried_again() -> None:
+    card, clock = MadeCard(), Clock()
+    scout, env = got_ready(card, clock)
+    scout.look([Reached(env.moment(), 0.0)], env, care=1.0, depth=4, worths=WORTHS, foe=None)
+    for _ in range(KEPT_OF):
+        scout.came_out(False)
+    card.broken = "beam"
+    scout.found(30)
+    clock.now += 10 * AGAIN_AFTER
+    assert not scout.wants
+    assert not scout.ready
+    scout.close()
+
+
+def test_nothing_is_asked_while_it_is_paused() -> None:
+    card, clock = MadeCard(), Clock()
+    scout, env = got_ready(card, clock)
+    asked = len(card.asked)
+    scout.pause()
+    assert not scout.ready
+    assert not scout.wants
+    scout.look([Reached(env.moment(), 0.0)], env, care=1.0, depth=4, worths=WORTHS, foe=None)
+    assert not scout.looking
+    scout.get_ready(tries_of(env, 1), env)
+    scout._hand.submit(lambda: None).result(30)
+    assert len(card.asked) == asked
+    scout.resume()
+    assert scout.ready
+    assert scout.wants_of(1)
+    scout.close()
+
+
+def test_what_it_was_made_ready_for_before_is_part_of_it_again() -> None:
+    card, clock = MadeCard(), Clock()
+    scout, env = got_ready(card, clock)
+    for place in range(1, PLACES + 3):
+        scout.get_ready(tries_of(env, place) * 40, env)
+        assert scout._readied is not None
+        scout._readied.result(30)
+        assert not scout.wants_of(place)
+    assert card.shown[:3] == [1, 40 + 1, 40 + 1 + EARLIER]
+    assert card.shown[-1] <= 40 + PLACES * EARLIER
+    assert scout.wants_of(0)  # and what is too long ago is forgotten
     scout.close()

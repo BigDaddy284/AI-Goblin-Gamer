@@ -146,6 +146,7 @@ FN i32 play(__global const RtRom *rom, __global const Ask *ask, RtState *s, Way 
         if ((w->rules >> i & 1) && rule_true(v, now)) lost = 1;
     }
     if (lost) return 0;
+    if (fabs(health - w->health) < 1e-5f) health = w->health; /* a card need not divide twice alike */
     health_seen(w, health, points > 0.0f);
     if (counted_ground) {
         if (!(s->mask & 0x18u)) { w->between = 1; w->steady = 0; } /* no picture: another place is being put up */
@@ -240,23 +241,22 @@ __kernel void follow(__global const RtRom *rom, __global const Ask *ask, __globa
     next[i] = s;
     next_ways[i] = w;
 }
-/* Play the pads of `frames` frames from each moment, and tell the memory after each of them, or (every = 0) only how far
- * it got: at a frame that the machine does not know how to play it ends. */
-__kernel void show(__global const RtRom *rom, __global const RtState *held, __global const uchar *pads, u32 frames, u32 every, __global u32 *played, __global uchar *seen, u32 all) {
+/* Play `count` of the `frames` frames that each moment has pads for, from frame `from` on, and tell the memory after each
+ * of them. The moments go on in place, so that a long way can be played in pieces that are over soon. At a frame that the
+ * machine does not know how to play a lane ends. */
+__kernel void show(__global const RtRom *rom, __global RtState *held, __global const uchar *pads, u32 frames, u32 from, u32 count, __global u32 *played, __global uchar *seen, u32 all) {
     const size_t i = get_global_id(0);
-    if (i >= all) return;
+    if (i >= all || played[3 * i + 1]) return;
     RtState s = held[i];
     Ctx c;
     c.nmi_at = RT_NEVER; c.lines = 0; c.gone = 0; c.on = 0; c.vf = 0; c.hit_dot = 0;
-    u32 f = 0, wrong = 0, where = 0;
-    for (; f < frames; f++) {
-        rt_context(&c, rom, &s, pads[i * frames + f], 0u);
-        if (rt_frame(&c)) { wrong = c.err; where = c.err_at; break; }
-        if (every) for (u32 k = 0; k < 2048u; k++) seen[(i * frames + f) * 2048u + k] = s.ram[k];
+    for (u32 f = 0; f < count; f++) {
+        rt_context(&c, rom, &s, pads[i * frames + from + f], 0u);
+        if (rt_frame(&c)) { played[3 * i + 1] = c.err; played[3 * i + 2] = c.err_at; break; }
+        played[3 * i]++;
+        for (u32 k = 0; k < 2048u; k++) seen[(i * count + f) * 2048u + k] = s.ram[k];
     }
-    played[3 * i] = f;
-    played[3 * i + 1] = wrong;
-    played[3 * i + 2] = where;
+    held[i] = s;
 }
 #else
 /* One frame for each lane, and which places of the program it ran. */

@@ -4,6 +4,7 @@ card, and so does the end of practice. The corridor and the card are made up."""
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -58,7 +59,9 @@ def test_pausing_frees_the_card_and_it_is_asked_again_after(tmp_path: Path) -> N
     farm.pause()
     assert card.stopped
     card.go_on.set()
+    time.sleep(0.5)  # the copies end the piece they are at
     before = len(card.seconds)
+    assert before == 1  # and nothing new is asked of it meanwhile
     farm.resume()
     wait_for(lambda: len(card.seconds) > before)
 

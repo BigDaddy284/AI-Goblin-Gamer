@@ -14,13 +14,14 @@ Everything here runs on a thread of its own; the copies never wait for it to get
 from __future__ import annotations
 
 import logging
+import queue
 import struct
 import threading
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -39,14 +40,24 @@ _LOG = logging.getLogger(__name__)
 Pair = tuple[Reached, Reached]  # a moment, and one that a copy came to from it
 Way = tuple[Reached, tuple[int, ...]]  # from which moment, and by which moves
 
+Said = TypeVar("Said")
+
 PAIRS_MOST = 64
 PLAIN_ALIKE = 0.98  # of the memory, on average, must come out the same
 MATTERS_ALIKE = 0.9  # and of the tries, those in which all did that anything is judged by
-SECONDS = 15.0  # that a look may take
-LONGER = 4  # times as long, where the way on is hard to find
+SECONDS = 10.0  # that a look may take
+LONGER = 5  # times as long, where the way on is hard to find
 BEYOND = 24  # moves: a way is given as far as those lead that live so much longer
 WAYS = 12
-LESS_BITS = 2  # of the player's place: four pixels are one place
+LESS_BITS = 3  # of the player's place: eight pixels are one place
+EARLIER = 24  # tries of each of the places it was made ready for before that it is shown again
+PLACES = 6  # so many of them
+# A card that has not answered after so many times what a look may take, and so many seconds
+# more, will not: its program is ended. After a failure it is begun again some time later, so
+# many times.
+LATE, LATE_BY = 5, 60.0
+AGAIN_AFTER, AGAIN = 600.0, 3
+READY_MOST = 600.0  # seconds that getting ready may take
 KEPT_LEAST, KEPT_OF = 0.2, 100  # of the last so many ways, the share that must have come out
 
 
@@ -71,6 +82,34 @@ def alike(
     return float(same[:, everything].mean()), float(same[:, list(matters)].all(axis=1).mean())
 
 
+class _Hand:
+    """Does one thing after another on a thread of its own, which the end of the app does not wait
+    for: a driver may hang for good."""
+
+    def __init__(self) -> None:
+        self._queue: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
+        threading.Thread(target=self._work, name="scout", daemon=True).start()
+
+    def _work(self) -> None:
+        while (work := self._queue.get()) is not None:
+            work()
+
+    def submit(self, what: Callable[[], Said]) -> Future[Said]:
+        said: Future[Said] = Future()
+
+        def work() -> None:
+            try:
+                said.set_result(what())
+            except Exception as exc:  # it is for who asked to see to
+                said.set_exception(exc)
+
+        self._queue.put(work)
+        return said
+
+    def close(self) -> None:
+        self._queue.put(None)
+
+
 class Scout:
     """``game``: the game file's path, for the card's program to convert. ``rest``: the share of
     the time that the card is left to the user's other programs."""
@@ -86,18 +125,22 @@ class Scout:
     ) -> None:
         self._card, self._game, self.rest = card, game, rest
         self._seconds, self._clock = seconds, clock
-        self._pool = ThreadPoolExecutor(1, thread_name_prefix="scout")
+        self._hand = _Hand()
+        self._turn = 0  # which hand it is, counted
         self.fits: bool | None = None  # whether the card plays this game the same
         self._readied: Future[None] | None = None
         self._looking: Future[list[Way]] | None = None
         self._dropped = threading.Event()  # that look is no longer wanted
         self._niches: tuple[tuple[int, int], ...] = ()
         self._name = ""
-        self._places: set[int] = set()  # the places it was made ready for
+        self._shown: dict[int, list[Pair]] = {}  # tries of the places it was made ready for
+        self._due = 0.0  # when what it was asked must have been answered
+        self._fails, self._again_at = 0, float("inf")  # when to try again after a failure
+        self._useless = False  # it was asked often enough to know
         self._came_out: list[bool] = []
         self._looks = self._gave = self._played = self._well = 0  # since it last told
-        self._pace = 0.0
-        self._closed = False
+        self._pace = (0.0, 0.0)
+        self._closed = self._paused = False
         self._lock = threading.Lock()
 
     # --- getting ready --------------------------------------------------------------------------
@@ -105,32 +148,59 @@ class Scout:
     @property
     def ready(self) -> bool:
         """Whether it can be asked now."""
-        done = self._readied is None or self._readied.done()
-        return self.fits is True and done and not self._closed
+        return self.fits is True and not self._readying and not self._closed and not self._paused
+
+    @property
+    def _readying(self) -> bool:
+        if self._readied is None or self._readied.done():
+            return False
+        if self._clock() > self._due:
+            self._late()
+            return False
+        return True
 
     @property
     def wants(self) -> bool:
         """Whether it still has to be shown what the copies played, to get ready by."""
-        return self._readied is None and self.fits is None and not self._closed
+        if self._closed or self._paused or self._readying:
+            return False
+        return self.fits is None or self._clock() >= self._again_at
 
     def wants_of(self, place: int) -> bool:
         """Whether it has seen nothing of this place yet: a game may do other things there."""
-        return self.ready and self._looking is None and place not in self._places
+        return self.ready and self._looking is None and place not in self._shown
 
     def get_ready(self, pairs: Sequence[Pair], env: PracticeEnv) -> None:
         """Convert the game by what the copies played, and see that it plays the same there."""
         pairs = [pair for pair in pairs if len(pair[1].moment.moves) > len(pair[0].moment.moves)]
-        if not pairs or self._closed or (self._readied is not None and not self._readied.done()):
+        if not pairs or self._closed or self._paused or self._readying:
             return
         step = max(1, len(pairs) // PAIRS_MOST)
         matters = _matters(env)
         pads, hold, moves = pads_of(env), env.hold, _held_for(env)
-        self._places |= {r.moment.passed for pair in pairs for r in pair}
         some = pairs[::step][:PAIRS_MOST]
-        self._readied = self._pool.submit(self._ready, some, matters, pads, hold, moves)
+        # What it was converted by before is part of it again: a search goes back to such places.
+        earlier = [pair for shown in self._shown.values() for pair in shown]
+        for place in {before.moment.passed for before, _ in some}:
+            here = [pair for pair in some if pair[0].moment.passed == place]
+            self._shown.pop(place, None)
+            self._shown[place] = here[:: max(1, len(here) // EARLIER)][:EARLIER]
+        while len(self._shown) > PLACES:
+            del self._shown[next(iter(self._shown))]
+        self._again_at, turn = float("inf"), self._turn
+        self._due = self._clock() + READY_MOST
+        self._readied = self._hand.submit(
+            lambda: self._ready([*some, *earlier], matters, pads, hold, moves, turn)
+        )
 
     def _ready(
-        self, pairs: Sequence[Pair], matters: list[int], pads: Any, hold: int, moves: list[int]
+        self,
+        pairs: Sequence[Pair],
+        matters: list[int],
+        pads: Any,
+        hold: int,
+        moves: list[int],
+        turn: int,
     ) -> None:
         try:
             began = self._clock()
@@ -142,29 +212,34 @@ class Scout:
             played = np.array([[*m, *[0] * (most - len(m))] for m in made])
             presses = pads[played].repeat(hold, axis=1)
             share = self._card.convert(begins, presses)
-            frames, seen = self._card.show(begins, presses)
             ends = np.array([len(m) * hold for m in made])
-            there = seen[np.arange(len(pairs)), ends - 1]
+            frames, there = self._card.ends(begins, presses, ends)
             here = np.array([np.frombuffer(r.moment.memory, np.uint8) for _, r in pairs])
             there[frames < ends] = ~here[frames < ends]  # it could not go on
             plain, mattering = alike(there, here, matters)
-            self.fits = plain >= PLAIN_ALIKE and mattering >= MATTERS_ALIKE
-            if self.fits:
+            fits = plain >= PLAIN_ALIKE and mattering >= MATTERS_ALIKE
+            if turn != self._turn:
+                return  # it took too long, and was given up on
+            if fits:
                 self._niches = self._steered(begins[:: max(1, len(begins) // 8)], pads, moves)
             _LOG.info(
                 "The graphics card (%s) %s this game: %.1f%% of its memory came out the same in "
                 "%d tries, and all that counts in %.0f%% of them; %.1f%% converted, in %.0f "
                 "seconds.",
                 self._name,
-                "helps the search with" if self.fits else "is not used for",
+                "helps the search with" if fits else "is not used for",
                 100 * plain,
                 len(pairs),
                 100 * mattering,
                 100 * share,
                 self._clock() - began,
             )
+            self.fits = fits
+            if not fits:
+                self._card.end()
         except Exception as exc:  # nothing that goes wrong here may stop the practice
-            self._gone(exc)
+            if turn == self._turn:
+                self._gone(exc)
 
     def _steered(
         self, held: Sequence[Kept], pads: Any, moves: list[int]
@@ -175,11 +250,26 @@ class Scout:
         still, left, right, *others = (hold(move) for move in moves)
         return tuple((at, LESS_BITS) for at in steered(still, left, right, np.stack(others)))
 
-    def _gone(self, exc: Exception) -> None:
+    def _gone(self, exc: Exception, *, again: bool = True) -> None:
+        """The card failed. A driver may be all right again later; what is no use stays none."""
+        if self._useless:
+            return
+        self.fits, self._name, self._useless = False, "", not again
+        self._fails += 1
+        again = again and self._fails <= AGAIN
+        self._again_at = self._clock() + AGAIN_AFTER if again else float("inf")
         if not self._closed:
-            _LOG.info("The search goes on without the graphics card: %s.", exc)
-        self.fits = False
-        self._card.close()
+            later = ", for now" if again else ""
+            _LOG.info("The search goes on without the graphics card%s: %s.", later, exc)
+        self._card.end()
+
+    def _late(self) -> None:
+        """What it was asked is not answered: whoever waits for that is left to it."""
+        self._turn += 1
+        self._looking = self._readied = None
+        self._hand.close()
+        self._hand = _Hand()
+        self._gone(AdapterError("it did not answer"))
 
     # --- looking --------------------------------------------------------------------------------
 
@@ -199,7 +289,8 @@ class Scout:
         foe: FoeHealth | None,
         hard: bool = False,
     ) -> None:
-        """Ask for ways on from the moments held, ``depth`` moves long."""
+        """Ask for ways on from the moments held, ``depth`` moves long; not while it is
+        paused."""
         full = max(reached.moment.full for reached in held)
         ask = asked(env, full=full, care=care, worths=worths, foe=foe, niches=self._niches)
         ways = np.array([way_of(reached, env, foe) for reached in held])
@@ -228,7 +319,12 @@ class Scout:
                 self._pace = pace
             return [(held[way.begin], way.moves) for way in found]
 
-        self._looking = self._pool.submit(ways_on)
+        with self._lock:
+            if self._paused or self._closed:
+                return
+            # The time that is left to others is part of ``seconds``.
+            self._due = self._clock() + LATE * seconds + LATE_BY
+            self._looking = self._hand.submit(ways_on)
 
     def found(self, wait: float = 0.0) -> list[Way] | None:
         """The ways of the look asked for, or None while it is under way (``wait``: for how many
@@ -239,7 +335,10 @@ class Scout:
         try:
             found = looking.result(timeout=wait)
         except TimeoutError:
-            return None
+            if self._clock() <= self._due:
+                return None
+            self._late()
+            return []
         except Exception as exc:
             self._gone(exc)
             found = []
@@ -248,10 +347,20 @@ class Scout:
 
     def drop(self) -> None:
         """The look asked for is no longer wanted."""
-        if self._looking is not None:
-            self._dropped.set()
-            self._card.stop()
-            self._looking = None
+        with self._lock:
+            if self._looking is not None:
+                self._dropped.set()
+                self._card.stop()
+                self._looking = None
+
+    def pause(self) -> None:
+        """The card is wanted for something else: nothing is asked of it until ``resume``."""
+        with self._lock:
+            self._paused = True
+        self.drop()
+
+    def resume(self) -> None:
+        self._paused = False
 
     def came_out(self, well: bool) -> None:
         """Whether a way that was given did not end the go when a copy played it. When nearly
@@ -259,8 +368,12 @@ class Scout:
         with self._lock:
             self._played, self._well = self._played + 1, self._well + well
             self._came_out = [*self._came_out, well][-KEPT_OF:]
-            if len(self._came_out) == KEPT_OF and sum(self._came_out) < KEPT_LEAST * KEPT_OF:
-                self._gone(AdapterError("its ways did not come out on the emulator's engine"))
+            few = len(self._came_out) == KEPT_OF and sum(self._came_out) < KEPT_LEAST * KEPT_OF
+            if few:
+                self._came_out = []
+        if few:
+            wrong = AdapterError("its ways did not come out on the emulator's engine")
+            self._gone(wrong, again=False)
 
     def tell(self) -> str:
         """How it did since it was last asked this, for the log; nothing if it did not look."""
@@ -270,14 +383,15 @@ class Scout:
         if not looks:
             return ""
         return (
-            f"The graphics card looked {looks} times, at {self._pace:,.0f} frames a second, and "
-            f"gave {gave} ways; {well} of the {played} played did not end the go."
+            f"The graphics card looked {looks} times, at {self._pace[0]:,.0f} frames a second "
+            f"({self._pace[1]:,.0f} without the picking), and gave {gave} ways; {well} of the "
+            f"{played} played did not end the go."
         )
 
     def close(self) -> None:
         self._closed = True
         self._card.close()
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        self._hand.close()
 
 
 def _matters(env: PracticeEnv) -> list[int]:

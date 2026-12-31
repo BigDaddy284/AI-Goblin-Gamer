@@ -17,7 +17,7 @@ import os
 import re
 import time
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from typing import Any
@@ -52,6 +52,9 @@ LINES = 16_000  # of converted program at most: what the card's compiler makes o
 SHARE = 0.9999  # of what the program does is converted, and the rest interpreted
 # A card does one thing at a time, the desktop too, and Windows stops what takes 2 seconds.
 AT_ONCE = 0.04  # seconds
+FRAMES_AT_ONCE = 8  # of a way that is only shown
+NEAR = 4.0  # worths that are this near are taken for the same
+OVER = 3
 SPEED = 200_000.0  # frames a second, until the card has shown how fast it is
 NARROWEST, WIDEST = 1000, 65_536  # ways held at once
 _i4, _f4, _u4 = "<i4", "<f4", "<u4"
@@ -125,7 +128,9 @@ class Found:
 def opencl() -> Any:
     """The library that the card is reached by, loaded only where it is used. It is to keep no
     program on disk: a converted game stays in memory (and where its keeping fails, so does it)."""
-    os.environ["PYOPENCL_NO_CACHE"] = "1"  # read as it is loaded
+    # Read as it is loaded; the others are the drivers' own (NVIDIA's, and the tests' stand-in).
+    os.environ["PYOPENCL_NO_CACHE"] = os.environ["CUDA_CACHE_DISABLE"] = "1"
+    os.environ["POCL_KERNEL_CACHE"] = "0"
     return importlib.import_module("pyopencl")
 
 
@@ -135,6 +140,8 @@ def best_device() -> Any:
         cl = opencl()
 
         cards = [d for p in cl.get_platforms() for d in p.get_devices(cl.device_type.GPU)]
+        # One that is a part of the processor shares its memory; makers count units their own way.
+        cards = [d for d in cards if not d.host_unified_memory] or cards
     except Exception:  # no driver, no platform, a broken one: there is no card then
         return None
     return max(cards, key=lambda d: d.max_compute_units * d.max_clock_frequency, default=None)
@@ -157,7 +164,9 @@ def whole_text() -> int:
 
 def pick(children: Array, width: int, quota: int) -> Array:
     """Which children go on: three quarters by their worth with care, the rest by worth without,
-    no two alike, and of one kind (``niche``) no more than ``quota``, unless there are too few."""
+    no two alike, and of one kind (``niche``) no more than ``quota``, unless there are too few.
+    Of those worth about as much every kind has its turn: where nothing pays for a while, some
+    of all that was come to is what the way on may begin with."""
     alive = np.flatnonzero(children["alive"])
     if not alive.size:
         return alive
@@ -169,25 +178,31 @@ def pick(children: Array, width: int, quota: int) -> Array:
     if order.size <= width:
         return np.asarray(alive[order])
 
-    def within(order: Array) -> Array:
-        """Of those in ``order``, whether each is among the first ``quota`` of its kind."""
+    def rank(order: Array) -> Array:
+        """Of those in ``order``, how many of its kind come before each."""
         kinds = some["niche"][order]
         by_kind = np.argsort(kinds, kind="stable")
         ordered = kinds[by_kind]
         begins = np.flatnonzero(np.r_[True, ordered[1:] != ordered[:-1]])
-        rank = np.arange(order.size) - np.repeat(begins, np.diff(np.r_[begins, order.size]))
-        fits = np.empty(order.size, bool)
-        fits[by_kind] = rank < quota
-        return fits
+        ranks = np.empty(order.size, np.int64)
+        ranks[by_kind] = np.arange(order.size) - np.repeat(
+            begins, np.diff(np.r_[begins, order.size])
+        )
+        return ranks
 
-    fits = within(order)
-    chosen = order[fits][: width * 3 // 4]
+    def in_turns(order: Array, worth: Array, ranks: Array) -> Array:
+        """Those within the quota, and of those worth about as much one of each kind first."""
+        about = np.floor(worth[order] / NEAR)
+        turns = np.lexsort((ranks, -about))
+        return np.asarray(order[turns[ranks[turns] < quota]])
+
+    chosen = in_turns(order, some["careful"], rank(order))[: width * 3 // 4]
     taken = np.zeros(some.size, bool)
     taken[chosen] = True
     rest = order[~taken[order]]
     by_plain = rest[np.argsort(-some["plain"][rest], kind="stable")]
-    fits = within(np.concatenate([chosen, by_plain]))[chosen.size :]
-    more = by_plain[fits][: width - chosen.size]
+    ranks = rank(np.concatenate([chosen, by_plain]))[chosen.size :]
+    more = in_turns(by_plain, some["plain"], ranks)[: width - chosen.size]
     taken[more] = True
     chosen = np.concatenate([chosen, more])
     if chosen.size < width:
@@ -239,10 +254,12 @@ class Swarm:
         self.name = str(device.name).strip()
         self._context = cl.Context([device])
         self._queue = cl.CommandQueue(self._context)
-        self._lanes = GROUP * 16  # at once
+        self._lanes = GROUP  # at once: more as it shows how fast it is
         self._program = self._rom = None
         self._rest = 0.0  # the share of the time that the card is left to others
-        self.speed = SPEED  # frames a second, as last seen
+        self.speed = SPEED  # frames a second, as last seen, with the picking between them
+        self.alone = SPEED  # and without it
+        self._worked = 0.0  # seconds, by the card
         self.width = 0  # of the latest beam
         self.converted = 0.0  # the share of what it does that is converted
 
@@ -298,6 +315,7 @@ class Swarm:
             )
             self._queue.finish()
             took = time.perf_counter() - began
+            self._worked += took
             if self._rest:
                 time.sleep(took * self._rest / (1 - self._rest))
             if some == self._lanes:
@@ -364,20 +382,40 @@ class Swarm:
 
     # --- asking --------------------------------------------------------------------------------
 
+    def _shown(self, held: Array, pads: Array) -> Iterator[tuple[int, Array]]:
+        """Play ``pads`` (a row for each of ``held``, a byte a frame), some frames at a time:
+        from which frame on, and the memory after each of them, (lanes, frames, RAM)."""
+        kernels, rom = self._ready()
+        lanes, frames = pads.shape
+        states, presses = self._give(held), self._give(pads.astype(np.uint8))
+        played = self._give(np.zeros(lanes * 3, np.uint32))
+        most, self._lanes = self._lanes, GROUP
+        for at in range(0, frames, FRAMES_AT_ONCE):
+            count = min(FRAMES_AT_ONCE, frames - at)
+            seen = self._room(lanes * count * RAM_SIZE)
+            numbers = [np.uint32(n) for n in (frames, at, count)]
+            self._run(
+                kernels["show"], lanes, rom, states, presses, *numbers, played, seen,
+                np.uint32(lanes),
+            )  # fmt: skip
+            memory = self._take(seen, np.uint8, lanes * count * RAM_SIZE)
+            yield at, memory.reshape(lanes, count, RAM_SIZE)
+        self._lanes = most
+        self.wrong = self._take(played, np.uint32, lanes * 3).reshape(lanes, 3)
+
     def show(self, held: Array, pads: Array) -> tuple[Array, Array]:
         """How many frames of ``pads`` (a row for each of ``held``) could be played, and the
         memory after each: (lanes, frames, RAM)."""
-        kernels, rom = self._ready()
-        lanes, frames = pads.shape
-        played, seen = self._room(lanes * 12), self._room(lanes * frames * RAM_SIZE)
-        given = (self._give(held), self._give(pads.astype(np.uint8)))
-        most, self._lanes = self._lanes, GROUP
-        numbers = (np.uint32(frames), np.uint32(1))
-        self._run(kernels["show"], lanes, rom, *given, *numbers, played, seen, np.uint32(lanes))
-        self._lanes = most
-        memory = self._take(seen, np.uint8, lanes * frames * RAM_SIZE)
-        self.wrong = self._take(played, np.uint32, lanes * 3).reshape(lanes, 3)
-        return self.wrong[:, 0], memory.reshape(lanes, frames, RAM_SIZE)
+        memory = [seen for _, seen in self._shown(held, pads)]
+        return self.wrong[:, 0], np.concatenate(memory, axis=1)
+
+    def ends(self, held: Array, pads: Array, frames: Array) -> tuple[Array, Array]:
+        """The same, but the memory only after so many ``frames`` of each lane: (lanes, RAM)."""
+        out = np.zeros((len(held), RAM_SIZE), np.uint8)
+        for at, seen in self._shown(held, pads):
+            here = np.flatnonzero((frames > at) & (frames <= at + seen.shape[1]))
+            out[here] = seen[here, frames[here] - at - 1]
+        return self.wrong[:, 0], out
 
     def along(self, ask: Array, pads: Array, held: Array, ways: Array, moves: Array) -> Array:
         """Play ``moves`` (a row for each of ``held``) and tell what each way is worth after every
@@ -429,7 +467,9 @@ class Swarm:
         go on. If no width is said it is what the card gets done in about so many ``seconds``,
         of which it is at rest for a share of ``rest``. They are ``depth`` moves long, and those
         that the ways ``beyond`` moves further on came by. One that got to another place is given
-        as it is: then no more is looked at than is needed to see that it did."""
+        as it is: then no more is looked at than is needed to see that it did. A card that turns
+        out much slower than was thought is given ``OVER`` times the ``seconds``: the ways are
+        shorter then."""
         kernels, rom = self._ready()
         n = len(pads)
         self._rest = rest
@@ -439,7 +479,8 @@ class Swarm:
             width = min(WIDEST, max(NARROWEST, width))
         self.width = width
         quota = max(4, width // 100)
-        spent, played = 0.0, 0
+        spent, played, self._worked = 0.0, 0, 0.0
+        until = time.monotonic() + (OVER * seconds or float("inf"))
         asked, presses = self._give(ask), self._give(pads.astype(np.uint8))
         state, way = self.state.itemsize, way_type.itemsize
         rooms = [(self._room(width * state), self._room(width * way)) for _ in range(2)]
@@ -475,10 +516,15 @@ class Swarm:
                 through = layer
             if through is not None and layer >= through + beyond:
                 break
+            if time.monotonic() > until:
+                break
         self._rest = 0.0
         if played > width * n:
-            self.speed = played / spent / (1 - rest)
-        return _ways_back(layers, last, n, depth, most, through is not None)
+            self.speed, self.alone = played / spent / (1 - rest), played / self._worked
+        # As far as those lead that lived so much longer. Where none did it is given no further.
+        far = min(depth, len(layers) - beyond)
+        whole = through is not None and len(layers) > through + beyond
+        return _ways_back(layers, last, n, len(layers) if whole else far, most, whole)
 
 
 def _ways_back(
@@ -486,7 +532,7 @@ def _ways_back(
 ) -> list[Found]:
     """The ways of the last layer, best first: each ``depth`` moves long at most, and no two the
     same; or, when there is one that got through, those as they are."""
-    if not layers:
+    if not layers or depth < 1:
         return []
     order = np.argsort(-last["careful"], kind="stable")
     if through:
@@ -501,7 +547,7 @@ def _ways_back(
     ancestors: dict[Any, int] = {}
     for k in range(at.size):
         whole = tuple(moves[:, k].tolist())
-        cut = whole if through else whole[:depth]
+        cut = whole[:depth]
         key = (int(at[k]), cut)
         if key in seen:
             continue

@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import os
+import time
+from typing import Any
+
 import numpy as np
 import pytest
 from cartridge import A_PRESSES, FRAMES, POSITION, cartridge_bytes
 from stand_in import LEFT, RIGHT, A, any_device, ask, needs_opencl, waiting, way
 
 from ai_goblin_gamer.adapters.swift.cartridge import read
-from ai_goblin_gamer.adapters.swift.swarm import Swarm, child_type, opencl, pick
+from ai_goblin_gamer.adapters.swift.swarm import (
+    FRAMES_AT_ONCE,
+    NEAR,
+    OVER,
+    Swarm,
+    child_type,
+    opencl,
+    pick,
+)
 from ai_goblin_gamer.core import AdapterError
 
 rng = np.random.default_rng(1)
@@ -92,6 +104,50 @@ def test_a_way_that_ends_the_go_is_none(swarm: Swarm) -> None:
 
 
 @needs_opencl
+def test_the_memory_after_so_many_frames_of_each(swarm: Swarm) -> None:
+    pads = np.full((4, 2 * FRAMES_AT_ONCE + 3), RIGHT, np.uint8)
+    after = np.array([1, FRAMES_AT_ONCE, FRAMES_AT_ONCE + 1, pads.shape[1]])
+    played, there = swarm.ends(waiting(4, at_16=100), pads, after)
+    assert played.tolist() == [pads.shape[1]] * 4
+    assert there[:, POSITION].tolist() == (100 + after).tolist()
+
+
+@needs_opencl
+def test_no_way_is_given_into_a_dead_end(swarm: Swarm) -> None:
+    # Left takes one from what counts the lives, and here there is nothing but Left: after two
+    # moves of four frames the go is over, whatever is held.
+    asked = ask(pads=1, values=1)
+    asked["value"][0] = (16, POSITION, 1, ord("u"), 1, 0, 0)
+    begin = waiting(at_16=9), way()
+
+    def lives_for(moves: int, beyond: int) -> list[Any]:
+        return swarm.beam(asked, np.array([0]), *begin, width=4, depth=moves, beyond=beyond)
+
+    assert [f.moves for f in lives_for(3, 2)] == [(0, 0, 0)]
+    asked["value"][0] = (16, FRAMES, 1, ord("u"), 1, 0, 0)
+    held = waiting(at_16=9)
+    held["ram"][:, FRAMES] = 256 - 10  # it goes round to 0 in the third move
+    begin = held, way()
+    assert lives_for(8, 2) == []
+    assert [f.moves for f in lives_for(8, 1)] == [(0,)]
+
+
+@needs_opencl
+def test_a_card_much_slower_than_was_thought_is_not_waited_for(swarm: Swarm) -> None:
+    before = swarm.speed
+    swarm.speed = 1e12  # so it takes far more on than it can do
+    began = time.monotonic()
+    begin = waiting(at_16=1), way(placed=(1, 0))
+    asked = ask(pads=2, count_at=(POSITION, -1), stretch=8)
+    found = swarm.beam(asked, np.array([0, RIGHT]), *begin, seconds=0.2, depth=2000, beyond=1)
+    assert time.monotonic() - began < 10 * OVER * 0.2
+    assert found
+    assert len(found[0].moves) < 2000
+    assert swarm.speed < 1e12
+    swarm.speed = before
+
+
+@needs_opencl
 def test_a_search_that_is_stopped_gives_nothing(swarm: Swarm) -> None:
     begin = waiting(), way()
     found = swarm.beam(ask(), np.array([0]), *begin, width=4, depth=2, stop=lambda: True)
@@ -126,6 +182,8 @@ def test_a_game_that_never_waits_is_played_too(at: int) -> None:
 
 def test_no_converted_game_is_kept_on_disk() -> None:
     assert opencl()._PYOPENCL_NO_CACHE
+    # nor by the drivers themselves
+    assert (os.environ["CUDA_CACHE_DISABLE"], os.environ["POCL_KERNEL_CACHE"]) == ("1", "0")
 
 
 # --- which go on ----------------------------------------------------------------------------------
@@ -158,3 +216,14 @@ def test_no_more_of_one_kind_than_the_quota_unless_there_are_too_few() -> None:
     )
     assert sorted(pick(some, 4, 2).tolist()) == [0, 1, 8, 9]
     assert len(pick(some, 10, 1)) == 10
+
+
+def test_of_those_worth_about_as_much_some_of_every_kind_go_on() -> None:
+    # where nothing pays yet, such as on a long walk, or those that walked there would be lost
+    # among very many that stand about
+    some = _children(*((k, 5 + (k < 40), 5 + (k < 40), k // 20, 1) for k in range(80)))
+    kinds = some["niche"][pick(some, 8, 20)]
+    assert sorted(kinds.tolist()) == [0, 0, 1, 1, 2, 2, 3, 3]
+    some["careful"][60:] += 10 * NEAR  # and those worth more come first all the same
+    kinds = some["niche"][pick(some, 8, 20)]
+    assert (kinds == 3).sum() >= 6

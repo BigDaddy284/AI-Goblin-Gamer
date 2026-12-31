@@ -30,7 +30,7 @@ from ai_goblin_gamer.adapters.swift.program import (
 from ai_goblin_gamer.core import AdapterError
 
 PADS = np.array([0, LEFT, RIGHT], np.uint8)
-HOW: dict[str, Any] = {"seconds": 0.05, "beyond": 0, "most": 4, "rest": 0.0}
+HOW: dict[str, Any] = {"seconds": 1.0, "beyond": 0, "most": 4, "rest": 0.0}
 
 
 @pytest.fixture
@@ -57,7 +57,10 @@ def test_a_game_goes_to_the_card_and_its_ways_come_back(card: CardProgram, tmp_p
     asked = ask(pads=3, count_at=(POSITION, -1), stretch=8)
     found = card.beam(asked, PADS, held, _ways(), depth=2, **HOW)
     assert found[0].moves in {(1, 1), (2, 2)}
-    assert card.pace() > 0
+    whole, alone = card.pace()
+    assert 0 < whole <= alone
+    played, there = card.ends(held, np.full((1, 6), LEFT, np.uint8), np.array([4]))
+    assert (played.tolist(), there[0, POSITION]) == ([6], 96)
     assert game.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir()] == [game.name]
 
@@ -148,6 +151,42 @@ def test_a_program_closed_before_it_was_started_does_not_stay(tmp_path: Path) ->
     with pytest.raises(AdapterError):
         card.open(tmp_path)
     assert started[0].poll() is not None
+
+
+def test_one_that_can_not_be_killed_holds_up_nobody(tmp_path: Path) -> None:
+    class Stuck:  # in its driver
+        def __init__(self) -> None:
+            self.stdin, self.stdout = io.BytesIO(), self
+
+        def kill(self) -> None: ...
+
+        def wait(self, timeout: float) -> None:
+            raise subprocess.TimeoutExpired("it", timeout)
+
+        def close(self) -> None:
+            raise AssertionError("this waits for whoever reads it")
+
+    card = CardProgram(starter=lambda *given, **how: Stuck())
+    card._start()
+    card.end()
+    assert card._program is None
+
+
+def test_it_can_be_begun_again_after_it_was_ended(tmp_path: Path) -> None:
+    says = "from ai_goblin_gamer.adapters.swift import program as p; "
+    says += "p.best_device = lambda: None; p.main()"
+    card = CardProgram(command=[sys.executable, "-c", says])
+    assert card.hello() == ""
+    card.end()
+    with pytest.raises(AdapterError, match="not running"):
+        card.pace()
+    assert card.hello() == ""
+    card.close()
+
+
+def test_a_driver_that_never_answers_does_not_hold_up_the_self_check() -> None:
+    with pytest.raises(AdapterError, match="stopped"):
+        card_line([sys.executable, "-c", "import time; time.sleep(60)"], most=0.5)
 
 
 def test_the_options_go_to_what_starts_it(tmp_path: Path) -> None:

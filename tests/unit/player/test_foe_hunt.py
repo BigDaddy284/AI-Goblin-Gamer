@@ -403,6 +403,13 @@ def test_with_nothing_found_there_it_looks_on_the_floor_before_that(
     assert begun == [last - 1 - n for n in range(FLOORS_BEFORE)]
     assert not search.hunting
     assert search.moves > 0  # and then it searches
+    assert search.nothing_on == set(begun)
+    # A later search does not look there again.
+    begun.clear()
+    later = Search([moments[-1]], seed=3, came_by=moments[:-1], hunted={last - 1, last - 3})
+    for _ in range(FLOORS_BEFORE + 3):
+        later.round(envs, choose, pool)
+    assert begun == [last - 2]
 
 
 def test_one_that_knows_it_already_or_can_not_tell_does_not_hunt(pool: ThreadPoolExecutor) -> None:

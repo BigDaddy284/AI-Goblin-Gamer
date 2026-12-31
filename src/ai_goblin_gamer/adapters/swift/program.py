@@ -55,7 +55,11 @@ class Card(Protocol):
     def convert(self, held: Sequence[Kept], pads: Array) -> float:
         """Convert the program by what it does from there; the share of it that is converted."""
 
-    def show(self, held: Sequence[Kept], pads: Array) -> tuple[Array, Array]: ...
+    def show(self, held: Sequence[Kept], pads: Array) -> tuple[Array, Array]:
+        """How many frames could be played, and the memory after each."""
+
+    def ends(self, held: Sequence[Kept], pads: Array, frames: Array) -> tuple[Array, Array]:
+        """The same, with the memory only after so many frames of each."""
 
     def beam(  # noqa: PLR0913
         self,
@@ -71,13 +75,18 @@ class Card(Protocol):
         rest: float,
     ) -> list[Found]: ...
 
-    def pace(self) -> float:
-        """The game's frames it plays in a second, as last seen."""
+    def pace(self) -> tuple[float, float]:
+        """The game's frames it plays in a second, as last seen: all in all, and by the card
+        alone, without the picking between its turns."""
 
     def stop(self) -> None:
         """Let go of the question that is being answered: it is answered with nothing."""
 
-    def close(self) -> None: ...
+    def end(self) -> None:
+        """Let go of the card, whatever it is doing; ``open`` begins anew."""
+
+    def close(self) -> None:
+        """The same, for good."""
 
 
 class _Served:
@@ -118,14 +127,19 @@ class _Served:
         swarm, states = self._held(held)
         return swarm.show(states, pads)
 
+    def ends(self, held: Sequence[Kept], pads: Array, frames: Array) -> tuple[Array, Array]:
+        swarm, states = self._held(held)
+        return swarm.ends(states, pads, frames)
+
     def beam(
         self, ask: Array, pads: Array, held: Sequence[Kept], ways: Array, **how: Any
     ) -> list[Found]:
         swarm, states = self._held(held)
         return swarm.beam(ask, pads, states, ways, stop=self._stopped, **how)
 
-    def pace(self) -> float:
-        return 0.0 if self._swarm is None else float(self._swarm.speed)
+    def pace(self) -> tuple[float, float]:
+        swarm = self._swarm
+        return (0.0, 0.0) if swarm is None else (float(swarm.speed), float(swarm.alone))
 
 
 def _send(where: BinaryIO, what: object) -> None:
@@ -167,7 +181,7 @@ def serve(asks: BinaryIO, answers: BinaryIO, *, stand_in: bool = False) -> None:
     while (asked := waiting.get()) is not None:
         name, given, how = asked
         try:
-            if name not in ("hello", "open", "convert", "show", "beam", "pace"):
+            if name not in ("hello", "open", "convert", "show", "ends", "beam", "pace"):
                 raise AdapterError(f"unknown question {name!r}")
             said = (True, getattr(served, name)(*given, **how))
         except Exception as exc:  # whatever it is, the app is told and goes on without a card
@@ -209,6 +223,7 @@ class CardProgram:
         self._writing = threading.Lock()
 
     def _start(self) -> None:
+        self.end()
         given = {**os.environ, "OPENBLAS_NUM_THREADS": "1"}
         try:
             self._program = self._starter(
@@ -234,7 +249,8 @@ class CardProgram:
                 _send(program.stdin, (name, given, how))
             well, said = _hear(program.stdout)
         except (EOFError, OSError, ValueError, pickle.UnpicklingError) as exc:
-            self.close()
+            if self._program is program:  # and not one begun since
+                self.end()
             raise AdapterError("the card's program stopped") from exc
         if not well:
             raise AdapterError(str(said))
@@ -256,14 +272,19 @@ class CardProgram:
         played, seen = self._ask("show", list(held), pads)
         return played, seen
 
+    def ends(self, held: Sequence[Kept], pads: Array, frames: Array) -> tuple[Array, Array]:
+        played, seen = self._ask("ends", list(held), pads, frames)
+        return played, seen
+
     def beam(
         self, ask: Array, pads: Array, held: Sequence[Kept], ways: Array, **how: Any
     ) -> list[Found]:
         found: list[Found] = self._ask("beam", ask, pads, list(held), ways, **how)
         return found
 
-    def pace(self) -> float:
-        return float(self._ask("pace"))
+    def pace(self) -> tuple[float, float]:
+        whole, alone = self._ask("pace")
+        return whole, alone
 
     def stop(self) -> None:
         program = self._program
@@ -273,24 +294,32 @@ class CardProgram:
 
     def close(self) -> None:
         self._closed = True
+        self.end()
+
+    def end(self) -> None:
         program, self._program = self._program, None
         if program is None:
             return
         with contextlib.suppress(OSError):
             program.kill()
-        with contextlib.suppress(Exception):
+        try:
             program.wait(timeout=5)
+        except Exception:  # stuck in its driver: its pipes may be held by who waits for it
+            return
         for pipe in (program.stdin, program.stdout):
             with contextlib.suppress(OSError, ValueError):
                 pipe.close()
 
 
-def card_line(command: Sequence[str] | None = None) -> str:
+def card_line(command: Sequence[str] | None = None, *, most: float = 60.0) -> str:
     """Start the card's program and hear from it, with no game: what it says of the card. An
     ``AdapterError`` says what is wrong with this copy of the app (``--self-check``)."""
     card = CardProgram(command=command)
+    late = threading.Timer(most, card.close)  # a driver may never answer
+    late.start()
     try:
         name = card.hello()
     finally:
+        late.cancel()
         card.close()
     return f"{name} can help the search" if name else "no graphics card for it: it does without"

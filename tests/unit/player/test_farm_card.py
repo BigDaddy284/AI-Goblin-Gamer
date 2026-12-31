@@ -1,0 +1,90 @@
+"""T-845: the farm's search has the graphics card's help, on engine copies only; pausing frees the
+card, and so does the end of practice. The corridor and the card are made up."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from made_card import EngineSpikes, MadeCard
+from spike_farm import Copies, farm_of, stop_every_farm, store_of, wait_for
+
+from ai_goblin_gamer.player.farm import Farm
+from ai_goblin_gamer.player.scout import Scout
+
+
+@pytest.fixture(autouse=True)
+def _every_farm_is_stopped() -> Iterator[None]:
+    yield
+    stop_every_farm()
+
+
+def helped(folder: Path, card: MadeCard, **settings: float) -> tuple[Farm, list[Scout]]:
+    scouts: list[Scout] = []
+
+    def scout() -> Scout:
+        scouts.append(Scout(card, Path("a game")))
+        return scouts[-1]
+
+    store = store_of(folder, EngineSpikes())
+    farm = farm_of(store, Copies(EngineSpikes), scout=scout, **settings)  # type: ignore[arg-type]
+    return farm, scouts
+
+
+def test_the_farms_search_asks_the_card_and_lets_go_of_it_at_the_end(tmp_path: Path) -> None:
+    card = MadeCard()
+    farm, scouts = helped(tmp_path, card)
+    farm.start()
+    wait_for(lambda: farm.status().state == "failed" or card.asked.count("beam") >= 3)
+    assert farm.status().state != "failed"
+    assert len(scouts) == 1
+    farm.stop()
+    assert card.closed
+
+
+def test_pausing_frees_the_card_and_it_is_asked_again_after(tmp_path: Path) -> None:
+    card = MadeCard()
+    card.go_on.clear()
+    farm, _ = helped(tmp_path, card, search_seconds=600.0)
+    farm.start()
+    wait_for(lambda: card.seconds)
+    assert not card.stopped
+    farm.pause()
+    assert card.stopped
+    card.go_on.set()
+    before = len(card.seconds)
+    farm.resume()
+    wait_for(lambda: len(card.seconds) > before)
+
+
+def test_how_much_of_the_card_is_left_to_the_user_is_passed_on(tmp_path: Path) -> None:
+    card = MadeCard()
+    farm, _ = helped(tmp_path, card, rest=0.5)
+    farm.start()
+    wait_for(lambda: card.rests)
+    assert card.rests[0] == 0.5
+    farm.set_rest(0.0)
+    wait_for(lambda: card.rests[-1] == 0.0)
+
+
+def test_a_card_that_falls_over_does_not_stop_practice(tmp_path: Path) -> None:
+    card = MadeCard(broken="beam")
+    farm, scouts = helped(tmp_path, card)
+    farm.start()
+    wait_for(lambda: scouts and scouts[0].fits is False)
+    frames = farm.status().frames
+    wait_for(lambda: farm.status().frames > frames)
+    assert farm.status().state != "failed"
+
+
+def test_copies_of_another_kind_have_no_card(tmp_path: Path) -> None:
+    def scout() -> Scout:
+        raise AssertionError("nobody can use it here")
+
+    copies = Copies()
+    farm = farm_of(store_of(tmp_path, copies.kind()), copies, scout=scout)
+    farm.start()
+    wait_for(lambda: farm._searches >= 1 and farm.status().frames > 0)
+    assert farm._scout is None
+    assert farm.status().state != "failed"

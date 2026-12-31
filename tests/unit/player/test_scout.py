@@ -4,6 +4,7 @@ The corridor and the card are made up."""
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -190,3 +191,16 @@ def test_what_is_alike() -> None:
     plain, matters = alike(there, here, [LEVEL, X])
     assert plain == pytest.approx(1 - 1 / (4 * 1792))
     assert matters == 0.75
+
+
+def test_a_look_dropped_before_it_began_is_never_begun() -> None:
+    card, env = MadeCard(), copy_of()
+    scout = Scout(card, GAME)
+    held = threading.Event()
+    scout._pool.submit(held.wait, 30)  # the card is still busy with something else
+    begin = Reached(env.moment(), 0.0)
+    scout.look([begin], env, care=1.0, depth=4, worths=(1.0, 1.0, 1.0), foe=None)
+    scout.drop()
+    held.set()
+    scout._pool.shutdown(wait=True)
+    assert card.asked == []

@@ -98,6 +98,32 @@ def test_a_search_that_is_stopped_gives_nothing(swarm: Swarm) -> None:
     assert found == []
 
 
+def _busy(at: int) -> bytes:
+    """A loop there that never waits: it counts in byte 0x14 till the picture interrupts it."""
+    return bytes([0xE6, 0x14, 0x4C, at & 0xFF, at >> 8])
+
+
+@needs_opencl
+@pytest.mark.parametrize("at", [0x8038, 0x0300])  # in the game file's program, and in memory
+def test_a_game_that_never_waits_is_played_too(at: int) -> None:
+    whole, held = bytearray(cartridge_bytes()), waiting(2)
+    if at < 0x800:
+        held["ram"][:, at : at + 5] = np.frombuffer(_busy(at), np.uint8)
+    else:
+        whole[16 + at - 0x8000 : 16 + at - 0x8000 + 5] = _busy(at)
+    held["pc"] = at
+    made = Swarm(read(bytes(whole)), any_device())
+    pads = np.full((2, 40), RIGHT, np.uint8)
+    made.convert(held, pads)
+    played, seen = made.show(held, pads)
+    assert played.tolist() == [40, 40]
+    np.testing.assert_array_equal(seen[0, :, FRAMES], np.arange(1, 41))
+    np.testing.assert_array_equal(seen[0, :, POSITION], np.arange(1, 41))
+    # about 29,780 of the processor's steps a frame, 8 for each time round
+    counted = np.diff(seen[0, :, 0x14].astype(int)) % 256
+    assert abs(counted - (29780 - 300) // 8 % 256).max() <= 45
+
+
 # --- which go on ----------------------------------------------------------------------------------
 
 

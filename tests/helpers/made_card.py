@@ -62,6 +62,7 @@ class MadeCard:
         self.asked: list[str] = []
         self.depths: list[int] = []
         self.seconds: list[float] = []
+        self.rests: list[float] = []
         self.shown: list[int] = []  # how many moments, each time it was shown some
         self.go_on = threading.Event()
         self.go_on.set()
@@ -106,6 +107,7 @@ class MadeCard:
         self._is_asked("beam")
         self.depths.append(depth)
         self.seconds.append(seconds)
+        self.rests.append(rest)
         assert self.go_on.wait(30)
         press = {int(bits): move for move, bits in enumerate(pads)}
         found = []

@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from line_game import LIVES, MAP, Line, X
+from made_card import MadeCard
 
 from ai_goblin_gamer.core import AdapterError, Button, StorageError
 from ai_goblin_gamer.storage.learning import RUNS_KEPT, CurvePoint, Run
@@ -650,3 +651,42 @@ def test_a_learning_file_that_is_busy_is_still_something_to_play(
 
     monkeypatch.setattr(os, "stat", busy)
     assert session._can_play() is True
+
+
+# --- the graphics card's help (T-845) -------------------------------------------------------
+
+
+def test_practice_is_given_the_card_with_the_games_file(
+    tmp_path: Path, maps: Path, maker: Maker, game_file: Path
+) -> None:
+    cards: list[MadeCard] = []
+
+    def card() -> MadeCard:
+        cards.append(MadeCard())
+        return cards[-1]
+
+    for given in (card, None):
+        session = LearnSession(
+            tmp_path / f"data{given is None}",
+            maker.open_game,
+            maker.make_copy,
+            close_copies=maker.close_copies,
+            maps_folder=maps,
+            cpus=8,
+            device="cpu",
+            farm_settings=FARM,
+            card=given,
+        )
+        opened(session, game_file)
+        session.take_over()
+        wait_for(lambda s=session: not s.view().busy)  # type: ignore[misc]
+        farm = session._new_farm()
+        if given is None:
+            assert farm._make_scout is None
+        else:
+            assert farm._make_scout is not None
+            assert not cards  # it is not started before a search can use it
+            scout = farm._make_scout()
+            assert (scout._game, scout._card) == (game_file, cards[0])
+            scout.close()
+        session.close()

@@ -90,6 +90,7 @@ class Scout:
         self.fits: bool | None = None  # whether the card plays this game the same
         self._readied: Future[None] | None = None
         self._looking: Future[list[Way]] | None = None
+        self._dropped = threading.Event()  # that look is no longer wanted
         self._niches: tuple[tuple[int, int], ...] = ()
         self._name = ""
         self._places: set[int] = set()  # the places it was made ready for
@@ -203,7 +204,11 @@ class Scout:
         begins, pads = [kept(reached.moment) for reached in held], pads_of(env)
         seconds, rest = self._seconds * (LONGER if hard else 1), self.rest
 
+        dropped = self._dropped = threading.Event()
+
         def ways_on() -> list[Way]:
+            if dropped.is_set():  # while the card was busy with something else
+                return []
             found = self._card.beam(
                 ask,
                 pads,
@@ -238,6 +243,7 @@ class Scout:
     def drop(self) -> None:
         """The look asked for is no longer wanted."""
         if self._looking is not None:
+            self._dropped.set()
             self._card.stop()
             self._looking = None
 

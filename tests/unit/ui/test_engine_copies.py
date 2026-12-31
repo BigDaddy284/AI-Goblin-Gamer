@@ -12,6 +12,7 @@ from room_game import PAD, Rooms
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage, StateHandle
 from ai_goblin_gamer.adapters.nes_engine import BUTTONS
+from ai_goblin_gamer.adapters.swift.program import CardProgram
 from ai_goblin_gamer.core import AdapterError, Button, Capabilities
 from ai_goblin_gamer.ui.engine_copies import (
     BACK_AT,
@@ -20,6 +21,7 @@ from ai_goblin_gamer.ui.engine_copies import (
     FAILS_WITHIN,
     KEEP_AT,
     PracticeCopies,
+    card_program,
 )
 
 GAME = Path("a game.nes")
@@ -283,3 +285,14 @@ def test_only_moves_practice_makes_are_compared(tmp_path: Path) -> None:
 
 def test_the_made_up_pad_is_the_consoles() -> None:
     assert set(PAD) == set(BUTTONS)
+
+
+def test_the_cards_program_is_started_out_of_the_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("ai_goblin_gamer.ui.engine_copies.ON_WINDOWS", True)
+    made = card_program()
+    assert isinstance(made, CardProgram)
+    assert made._options == {"creationflags": 0x08000000 | 0x00004000}
+    monkeypatch.setattr("ai_goblin_gamer.ui.engine_copies.ON_WINDOWS", False)
+    made = card_program()
+    assert isinstance(made, CardProgram)
+    assert made._options == {}

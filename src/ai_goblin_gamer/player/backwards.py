@@ -128,7 +128,8 @@ class Backwards:
 
     def _go_back(self) -> None:
         """To the furthest moment from which something can be bettered."""
-        while self._along and self.best.moment.hurt - self._along[-1].moment.hurt < LESS:
+        best = self.best.moment.hurt_at_most
+        while self._along and best - self._along[-1].moment.hurt < LESS:
             self._along.pop()
         self.over = not self._along
 
@@ -166,17 +167,17 @@ class Backwards:
             )
             paid += pay
             moved()
-            if over or env.surely_hurt > end.hurt - LESS:
+            if over or env.surely_hurt > end.hurt_at_most - LESS:
                 return None, played + 1
             # (Till it is clear whether the last hit was one it plays on: T-835.)
-            bettered = env.hurt_at_most < end.hurt - LESS
+            bettered = env.hurt_at_most < end.hurt_at_most - LESS
             if env.passed >= end.passed and env.health != 0 and bettered:
                 return replace(self.best, moment=env.moment(), paid=paid), played + 1
         return None, len(rest) + SPARE
 
     def _judge(self, found: list[Reached]) -> None:
         if found:
-            self.best = min(found, key=lambda r: (r.moment.hurt, len(r.moment.moves)))
+            self.best = min(found, key=lambda r: (r.moment.hurt_at_most, len(r.moment.moves)))
             self._to_play, self._misses = True, 0
         else:  # ever longer steps back: a floor can be long, and each try is the whole rest
             del self._along[-(1 + self._misses // 2) :]

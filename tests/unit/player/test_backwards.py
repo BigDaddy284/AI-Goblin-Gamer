@@ -13,7 +13,7 @@ from spike_game import DOOR_EVERY, FULL, HEALTH, LEVEL, MAP, NOBODY, Spikes
 import ai_goblin_gamer.player.backwards as backwards_module
 import ai_goblin_gamer.player.search as search_module
 from ai_goblin_gamer.player.backwards import Backwards
-from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
+from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv, _CountOff
 from ai_goblin_gamer.player.rounds import Choose, Reached
 from ai_goblin_gamer.player.search import HEALTH_WORTH, Search, worth
 from ai_goblin_gamer.understanding.value_maps import ValueSpec
@@ -206,6 +206,37 @@ def test_health_let_off_but_not_for_certain_makes_no_way_better(pool: ThreadPool
         env, job, lambda seen, heat: next(chosen, waits), lambda: False, lambda: None
     )
     assert reached is None
+
+
+def unsure(reached: Reached, let: float) -> Reached:
+    """The same, with so much let off that may still turn out to be hits."""
+    return replace(reached, moment=replace(reached.moment, off=_CountOff(let=let)))
+
+
+def test_a_way_that_may_have_cost_more_is_worked_over_and_bettered(
+    pool: ThreadPoolExecutor,
+) -> None:
+    envs = [copy_of(seed) for seed in range(4)]
+    begin = Reached(envs[0].moment(), 0.0, 1)
+    end = way(envs[0], begin, *[WALK] * 5, *[OVER] * (STEPS - 5), UP)
+    end = unsure(replace(end, moment=replace(end.moment, hurt=0.0)), 8 / 24)
+    back, choose, rounds = Backwards(begin, end, seed=1), plays(envs[0]), 0
+    while not back.over and rounds < 60:
+        back.round(envs, choose, pool)
+        rounds += 1
+    assert back.best is not end
+    assert back.best.moment.hurt_at_most == 0
+
+
+def test_a_floor_is_judged_by_what_it_may_have_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(search_module, "FLOOR_TRIES", 3)
+    begin = copy_of().moment()
+    search = Search([begin])
+    doubtful, fair = unsure(arrived(begin, 0.0), 0.8), arrived(begin, 0.2)
+    search._arrived(doubtful)
+    assert [r.moment for r in search.now] == [begin]  # searched again
+    search._arrived(fair)
+    assert search.now == (fair, doubtful)
 
 
 def test_a_try_is_not_given_up_for_health_that_may_be_counted_off() -> None:

@@ -219,6 +219,7 @@ class _Ground:
 
     place: list[int] = field(default_factory=lambda: [0, 0])  # from where counting began: x, y
     far: list[int] = field(default_factory=lambda: [0, 0])  # and the furthest it has been
+    front: list[int] = field(default_factory=lambda: [0, 0])  # where new ground was last gained
     placed: list[bool] = field(default_factory=lambda: [False, False])  # is that known?
     # the pictures the places of this try began with, and how many began with one like it
     begun: list[tuple[Picture, int]] = field(default_factory=list)
@@ -238,6 +239,7 @@ class _Ground:
     def copy(self) -> _Ground:
         kept = replace(self)
         kept.place, kept.far, kept.placed = self.place[:], self.far[:], self.placed[:]
+        kept.front = self.front[:]
         kept.begun, kept.tops = self.begun[:], dict(self.tops)
         return kept
 
@@ -248,10 +250,16 @@ class _Ground:
             self.sure = self.passed
 
     def behind(self) -> float:
-        """What it would pay to come from here to where new ground begins, if that were new
-        (T-836)."""
-        ways = zip(self.place, self.far, self.placed, strict=True)
-        return self.share * sum(far - abs(place) for place, far, placed in ways if placed) / 8
+        """The ground given up: what the way back to where new ground was last gained would pay,
+        if that were new (T-836). Not how far each way is from its furthest: the way on may
+        lead back, and then up."""
+        given_up = 0
+        for axis, placed in enumerate(self.placed):
+            if placed:
+                back = abs(self.front[axis] - self.place[axis])
+                # Past the start new ground begins the other way as well.
+                given_up += min(back, self.far[axis] - abs(self.place[axis]))
+        return self.share * given_up / 8
 
     def settles(self, contrast: int) -> bool:
         """Whether a place whose picture is this strong by now is fully shown."""
@@ -365,7 +373,7 @@ class Moment:
 
     @property
     def behind(self) -> float:
-        """The ground given up since it was furthest in this place, in pay (T-836)."""
+        """The ground given up since new ground was last gained, in pay (T-836)."""
         return self.here.behind()
 
     @property
@@ -762,7 +770,7 @@ class PracticeEnv:
 
     @property
     def behind(self) -> float:
-        """The ground given up since it was furthest in this place, in pay (T-836)."""
+        """The ground given up since new ground was last gained, in pay (T-836)."""
         return self._here.behind()
 
     @property
@@ -1048,6 +1056,8 @@ class PracticeEnv:
             if gained > 0:
                 here.far[axis] += gained
                 new += gained * here.share
+        if new > 0:
+            here.front = here.place[:]
         self._progress += new
         return new / 8
 

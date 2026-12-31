@@ -106,6 +106,35 @@ def test_what_was_given_up_is_known_until_it_is_won_back() -> None:
     assert env.behind == 0
 
 
+def test_a_way_on_that_leads_back_first_is_no_ground_given_up() -> None:
+    """Stairs, or floors to and fro: what is new on them pays at once, wherever it is."""
+    env, _ = taught()
+    rewards(env, 5, "Right")
+    rewards(env, 5, "Left")
+    assert env.behind == 5 * STEP / 8
+    assert rewards(env, 1, "Down") == [4 / 8]
+    assert env.behind == 0  # from here on the way is measured
+    rewards(env, 1, "Right")
+    assert env.behind == STEP / 8
+
+
+def test_past_the_start_new_ground_begins_the_other_way_too() -> None:
+    env, _ = taught()
+    rewards(env, 5, "Right")
+    rewards(env, 9, "Left")
+    assert env.behind == STEP / 8  # one more, and it is new
+
+
+def test_ground_given_up_weighs_as_much_as_new_ground_pays_there() -> None:
+    env, _ = taught()
+    rewards(env, 5, "Right")
+    rewards(env, 2, "Left")
+    env._here.share = 0.5
+    assert env.behind == 2 * STEP / 8 / 2
+    env._here.placed = [False, True]  # where that is, is not known just now
+    assert env.behind == 0
+
+
 def test_where_no_ground_is_found_nothing_is_given_up() -> None:
     env, _ = room()
     rewards(env, 5, "Right")

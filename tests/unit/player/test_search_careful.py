@@ -139,7 +139,13 @@ def test_it_comes_at_a_place_another_way_before_it_takes_a_hit() -> None:
 
 def back(reached: Reached, pixels: int) -> Reached:
     """The same, but so far behind the furthest it has been."""
-    here = replace(reached.moment.here, place=[500 - pixels, 0], far=[500, 0], placed=[True, False])
+    here = replace(
+        reached.moment.here,
+        place=[500 - pixels, 0],
+        far=[500, 0],
+        front=[500, 0],
+        placed=[True, False],
+    )
     return replace(reached, moment=replace(reached.moment, here=here))
 
 
@@ -159,6 +165,40 @@ def test_points_got_on_the_way_back_do_not_pay_for_the_ground_given_up() -> None
     search._judge([points])
     assert search.ahead == 2 * WORTH_AHEAD
     assert search.now[0] is nearer
+
+
+def test_a_look_without_care_is_not_over_for_points_got_on_the_way_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_module, "HEALTH_WORTH", 1000.0)  # it goes by how far it is alone
+    env = copy_of()
+    into, over = move(env, "Right"), move(env, "A", "Right")
+    begin = Reached(env.moment(), 0.0, 1)
+
+    def look(held: Reached, begun: Reached) -> int:
+        search = Search([env.moment()], foe=NOBODY)
+        search._rounds, search.ahead = [[held]], WORTH_AHEAD
+        job = replace(search._plan(1)[0], reached=begun, heat=1.0, stray=0.0)
+        chosen = iter([into] * 10)  # one hit, and on: 24 of pay in the first look
+        choose = lambda seen, heat: next(chosen, over)  # noqa: E731
+        return search._try(env, job, choose, lambda: False, lambda: None)[1]
+
+    assert look(begin, begin) == ROUND_MOVES
+    assert look(begin, back(begin, 8 * 30)) > ROUND_MOVES  # 30 of pay behind the one held
+    behind = back(replace(begin, paid=30.0), 8 * 30)
+    assert look(behind, behind) == ROUND_MOVES  # further than the one held, which is as far back
+
+
+def test_a_better_way_ends_the_count_of_going_back_too() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    search._judge([at(begin, 100.0, number=2)])
+    search.ahead = WORTH_AHEAD
+    search._judge([at(begin, 130.0, 0.9, number=3)])
+    del search._rounds[-1]  # gone back
+    search.stuck = 7
+    search._judge([at(begin, 128.0, number=4)])  # hardly as far, but without a hit
+    assert search.stuck == 0
 
 
 def test_what_rushed_on_and_is_lost_is_not_gone_on_from_before_the_longest_look() -> None:

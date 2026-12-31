@@ -340,7 +340,7 @@ class Search:
             alive = [reached for reached in kept if reached.moment.health != 0]
             best = max(alive, key=worth, default=self._far)
             if worth(best) >= worth(self._far) + WORTH_GOING_ON:
-                self._far = best
+                self._far, self.stuck = best, 0
             most = max(map(_got, alive), default=self._most)
             if most >= self._most + WORTH_GOING_ON:
                 self._most, self.stuck = most, 0

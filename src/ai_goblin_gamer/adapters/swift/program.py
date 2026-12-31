@@ -30,6 +30,7 @@ from ai_goblin_gamer.adapters.swift.swarm import (
     Swarm,
     any_device,
     best_device,
+    opencl,
     whole_text,
 )
 from ai_goblin_gamer.core import AdapterError
@@ -88,8 +89,7 @@ class _Served:
         self._board = 0
 
     def hello(self) -> str:
-        import pyopencl  # noqa: F401, PLC0415 - whether it is there
-
+        opencl()  # whether it is in this copy
         whole_text()
         card = any_device() if self._stand_in else best_device()
         return "" if card is None else str(card.name).strip()

@@ -8,7 +8,7 @@ from cartridge import A_PRESSES, FRAMES, POSITION, cartridge_bytes
 from stand_in import LEFT, RIGHT, A, any_device, ask, needs_opencl, waiting, way
 
 from ai_goblin_gamer.adapters.swift.cartridge import read
-from ai_goblin_gamer.adapters.swift.swarm import Swarm, child_type, pick
+from ai_goblin_gamer.adapters.swift.swarm import Swarm, child_type, opencl, pick
 from ai_goblin_gamer.core import AdapterError
 
 rng = np.random.default_rng(1)
@@ -122,6 +122,10 @@ def test_a_game_that_never_waits_is_played_too(at: int) -> None:
     # about 29,780 of the processor's steps a frame, 8 for each time round
     counted = np.diff(seen[0, :, 0x14].astype(int)) % 256
     assert abs(counted - (29780 - 300) // 8 % 256).max() <= 45
+
+
+def test_no_converted_game_is_kept_on_disk() -> None:
+    assert opencl()._PYOPENCL_NO_CACHE
 
 
 # --- which go on ----------------------------------------------------------------------------------

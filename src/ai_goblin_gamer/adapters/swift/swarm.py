@@ -11,9 +11,12 @@ program too. Any other OpenCL device will do, and plays the same, only more slow
 
 from __future__ import annotations
 
+import importlib
 import io
+import os
 import re
 import time
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib import resources
@@ -34,6 +37,7 @@ __all__ = [
     "any_device",
     "ask_type",
     "best_device",
+    "opencl",
     "pick",
     "way_type",
     "whole_text",
@@ -118,10 +122,17 @@ class Found:
     sure: int
 
 
+def opencl() -> Any:
+    """The library that the card is reached by, loaded only where it is used. It is to keep no
+    program on disk: a converted game stays in memory (and where its keeping fails, so does it)."""
+    os.environ["PYOPENCL_NO_CACHE"] = "1"  # read as it is loaded
+    return importlib.import_module("pyopencl")
+
+
 def best_device() -> Any:
     """The PC's fastest OpenCL graphics card. ``None`` if it has none."""
     try:
-        import pyopencl as cl  # noqa: PLC0415 - only where the card is used
+        cl = opencl()
 
         cards = [d for p in cl.get_platforms() for d in p.get_devices(cl.device_type.GPU)]
     except Exception:  # no driver, no platform, a broken one: there is no card then
@@ -132,7 +143,7 @@ def best_device() -> Any:
 def any_device() -> Any:
     """Any OpenCL device, a stand-in for a card where there is none: for the tests."""
     try:
-        import pyopencl as cl  # noqa: PLC0415
+        cl = opencl()
 
         return next((d for p in cl.get_platforms() for d in p.get_devices()), None)
     except Exception:
@@ -212,7 +223,7 @@ class Swarm:
         self, cartridge: Cartridge, device: Any = None, *, at_once: float = AT_ONCE
     ) -> None:
         """Refuses a cartridge the converter does not know (``AdapterError``)."""
-        import pyopencl as cl  # noqa: PLC0415
+        cl = opencl()
 
         self._cl, self._at_once = cl, at_once
         try:
@@ -242,7 +253,9 @@ class Swarm:
         head = "".join(f"#define {line}\n" for line in ("RT_PLAIN 1", *defines))
         program = self._cl.Program(self._context, head + _text("swarm.cl", given, set()))
         try:
-            built = program.build(options=["-cl-std=CL1.2", "-w"])
+            with warnings.catch_warnings():  # some drivers always have something to say
+                warnings.simplefilter("ignore")
+                built = program.build(options=["-cl-std=CL1.2", "-w"])
         except self._cl.Error as exc:
             raise AdapterError(f"the card would not take the program: {str(exc)[:600]}") from exc
         kernels = {k.function_name: k for k in built.all_kernels()}

@@ -264,39 +264,32 @@ class Search:
         for env in envs:
             env.foe = self.foe
         self._hunt_before()
-        if self._hunt is not None:
-            hunt, before = self._hunt, self._hunt.moves
-            failed = hunt.round(envs, choose, pool, stop, moved, enough)
-            self.moves += hunt.moves - before
-            if hunt.over:
-                then, self._then = self._then, None
-                self._hunt, self.foe = None, hunt.found
-                if hunt.found is None:
-                    self.nothing_on.add(self._hunted)
-                if then is not None:  # else it was on a floor before this search's first
-                    self._work_over(*then)
-            return failed
-        if self._back is not None:
-            back, before = self._back, self._back.moves
-            failed = back.round(envs, choose, pool, stop, moved, enough)
-            self.moves += back.moves - before
-            self._better(back.best)
-            if back.over:
-                self._arrived(back.best)
+        aside = self._hunt or self._back
+        if aside is not None:
+            before = aside.moves
+            failed = aside.round(envs, choose, pool, stop, moved, enough)
+            self.moves += aside.moves - before
+            self._done_aside()
             return failed
         if not self._jobs and not self._scouting:
-            self._jobs.extend(self._plan(TRIES * (MANY if self.many else 1)))
             self._send_scout(envs)
+            # A look at the same time is worth more than so many tries (T-848).
+            many = MANY if self.many and not self._scouting else 1
+            self._jobs.extend(self._plan(TRIES * many))
         counting = threading.Lock()
 
         def play(n: int, job: _Job) -> None:
-            reached, played = self._try(envs[n], job, choose, stop, lambda: moved(n))
+            over = stop if job.way else lambda: stop() or self._answered
+            reached, played = self._try(envs[n], job, choose, over, lambda: moved(n))
             with counting:
                 self.moves += played
                 if reached is not None:
                     self._found.append(reached)
 
-        failed = share_out(self._jobs, envs, play, pool, lambda: stop() or enough())
+        done = lambda: stop() or enough() or self._answered  # noqa: E731
+        failed = share_out(self._jobs, envs, play, pool, done)
+        if self._answered and not stop() and self._take_ways():
+            return failed
         if not stop() and not self._jobs:
             found = self._found
             if not found and len(failed) == len(envs):
@@ -305,13 +298,29 @@ class Search:
                 return failed
             if not self.many and self._pays(found) is None:
                 self.many = True  # what was found so far counts, with what more tries find
-                self._jobs.extend(self._plan(TRIES * (MANY - 1)))
                 self._send_scout(envs)
+                self._jobs.extend(self._plan(TRIES * (1 if self._scouting else MANY - 1)))
                 return failed
             self._show_scout(found, envs)
             self._found = []
             self._judge(found)
         return failed
+
+    def _done_aside(self) -> None:
+        """What a hunt, or working a floor over, has come to by now."""
+        hunt, back = self._hunt, self._back
+        if hunt is not None:
+            if hunt.over:
+                then, self._then = self._then, None
+                self._hunt, self.foe = None, hunt.found
+                if hunt.found is None:
+                    self.nothing_on.add(self._hunted)
+                if then is not None:  # else it was on a floor before this search's first
+                    self._work_over(*then)
+        elif back is not None:
+            self._better(back.best)
+            if back.over:
+                self._arrived(back.best)
 
     def _hunt_before(self) -> None:
         """Begin a hunt for a foe's health on a floor before this search's first (T-846)."""
@@ -326,6 +335,25 @@ class Search:
     @property
     def _scouting(self) -> bool:
         return self._scout is not None and self._scout.looking
+
+    @property
+    def _answered(self) -> bool:
+        return self._scout is not None and self._scout.answered
+
+    def _take_ways(self, wait: float = 0.0) -> bool | None:
+        """Once the scout's look is over its ways are played next, in place of the tries that
+        still wait, as it has seen very many more than they are (T-848). False where it has
+        none, None where the look is not over."""
+        assert self._scout is not None
+        ways = self._scout.found(wait)
+        if ways is None:
+            return None
+        if ways:
+            self._jobs.clear()
+        for reached, way in ways:
+            rng = np.random.default_rng(0)  # not asked for anything
+            self._jobs.append(_Job(reached, rng, way=way))
+        return bool(ways)
 
     def _send_scout(self, envs: Sequence[PracticeEnv]) -> None:
         """Have it look for ways on from the moments held, further than the tries do."""
@@ -346,16 +374,13 @@ class Search:
         they are there, more tries."""
         if self._scout is None or not self._scout.looking:
             return False
-        ways = self._scout.found(0.0 if self._more < SCOUT_MORE else SCOUT_WAIT)
-        if ways is None:
-            if self._more < SCOUT_MORE:
-                self._more += 1
-                self._jobs.extend(self._plan(TRIES))
-            return True
-        for reached, way in ways:
-            rng = np.random.default_rng(0)  # not asked for anything
-            self._jobs.append(_Job(reached, rng, way=way))
-        return bool(ways)
+        taken = self._take_ways(0.0 if self._more < SCOUT_MORE else SCOUT_WAIT)
+        if taken is not None:
+            return taken
+        if self._more < SCOUT_MORE:
+            self._more += 1
+            self._jobs.extend(self._plan(TRIES))
+        return True
 
     def _show_scout(self, found: Sequence[Reached], envs: Sequence[PracticeEnv]) -> None:
         """What the copies have played, for it to get ready by."""

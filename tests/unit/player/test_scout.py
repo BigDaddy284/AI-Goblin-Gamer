@@ -10,12 +10,14 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 from made_card import EngineSpikes, MadeCard
 from spike_game import LEVEL, MAP, NOBODY, Spikes, X
 
+from ai_goblin_gamer.adapters.swift.swarm import Found
 from ai_goblin_gamer.core import AdapterError
 from ai_goblin_gamer.player.practice_env import Picture, PracticeEnv
 from ai_goblin_gamer.player.scout import (
@@ -159,6 +161,117 @@ def test_the_copies_go_on_trying_while_it_looks(pool: ThreadPoolExecutor) -> Non
     while scout.looking or search._jobs:
         search.round(envs, nothing, pool)
     assert search.best.moment.progress > 300
+    scout.close()
+
+
+def found_in_one(search: Search, envs: list[PracticeEnv], pool: ThreadPoolExecutor) -> int:
+    """How many tries the round it is at is judged by."""
+    judged, judge = [], search._judge
+
+    def seen(found: list[Reached]) -> None:
+        judged.append(len(found))
+        judge(found)
+
+    search._judge = seen  # type: ignore[method-assign]
+    while not judged:
+        search.round(envs, nothing, pool)
+    search._judge = judge  # type: ignore[method-assign]
+    return judged[0]
+
+
+def judged_after(search: Search, envs: list[PracticeEnv], pool: ThreadPoolExecutor) -> int:
+    """How many moves the round it is at takes until it is judged."""
+    before = search.moves
+    found_in_one(search, envs, pool)
+    return search.moves - before
+
+
+def test_a_round_is_over_as_soon_as_the_cards_ways_are_played(pool: ThreadPoolExecutor) -> None:
+    # T-848: the card answers long before the copies are through with a long round's tries
+    envs = [copy_of() for _ in range(4)]
+    scout, _ = got_ready(MadeCard(), Clock())
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    search.many, search.ahead = True, 48
+    assert judged_after(search, envs, pool) < TRIES * 48 / 2  # it was over 4 times TRIES * 48
+    assert "1 of the 1 played" in scout.tell()
+    scout.close()
+
+
+def test_with_no_way_from_the_card_the_copies_make_their_tries(pool: ThreadPoolExecutor) -> None:
+    class Empty(MadeCard):
+        def beam(self, *given: object, **how: object) -> list[Found]:
+            return []
+
+    envs = [copy_of() for _ in range(4)]
+    scout, _ = got_ready(Empty(), Clock())
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    # those under way as the answer came are let go
+    assert found_in_one(search, envs, pool) >= TRIES - len(envs)
+    scout.close()
+
+
+class Told(MadeCard):
+    """Keeps which bytes tell one kind of moment from another, look by look."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.kinds: list[list[int]] = []
+
+    def beam(self, ask: Any, *given: Any, **how: Any) -> list[Found]:
+        self.kinds.append(ask["niche_at"][: ask["niches"]].tolist())
+        return super().beam(ask, *given, **how)
+
+
+def on_the_way(env: PracticeEnv) -> Reached:
+    """Some way into the corridor, from where Left and Right both lead on."""
+    env.reset(at_start=True, idle=0)
+    right = next(k for k, held in enumerate(env.moves) if {b.name for b in held} == {"P1 Right"})
+    for _ in range(5):
+        env.explore(right)
+    return Reached(env.moment(), 0.0)
+
+
+def looked(scout: Scout, begin: Reached, env: PracticeEnv) -> None:
+    scout.look([begin], env, care=1.0, depth=4, worths=WORTHS, foe=None)
+    assert scout.found(30)
+
+
+def test_what_shows_the_players_place_is_found_afresh_for_each_look() -> None:
+    # T-848: where a picture stops moving along, another byte shows it than did before
+    card = Told()
+    scout, env = got_ready(card, Clock())  # by tries from the wall, where Left leads nowhere
+    looked(scout, on_the_way(env), env)
+    assert card.kinds == [[X]]
+    scout.close()
+
+
+def test_what_showed_it_before_still_counts_where_nothing_does_now() -> None:
+    card, env = Told(), copy_of()
+    scout = Scout(card, GAME)
+    begin = on_the_way(env)
+    env.explore(0)
+    scout.get_ready([(begin, Reached(env.moment(), 0.0))], env)
+    assert scout._readied is not None
+    scout._readied.result(30)
+    env.reset(at_start=True, idle=0)
+    looked(scout, Reached(env.moment(), 0.0), env)
+    assert card.kinds == [[X]]
+    scout.close()
+
+
+def test_a_look_dropped_as_it_finds_the_place_is_never_begun() -> None:
+    card, env = MadeCard(), copy_of()
+    scout = Scout(card, GAME)
+    show = card.show
+
+    def dropped(held: Any, pads: Any) -> Any:
+        scout.drop()
+        return show(held, pads)
+
+    card.show = dropped  # type: ignore[method-assign]
+    scout.look([on_the_way(env)], env, care=1.0, depth=4, worths=WORTHS, foe=None)
+    scout._hand.submit(lambda: None).result(30)
+    assert card.asked == ["show"]
     scout.close()
 
 

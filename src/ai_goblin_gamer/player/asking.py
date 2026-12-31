@@ -30,7 +30,7 @@ from ai_goblin_gamer.player.rounds import Reached
 from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
-__all__ = ["asked", "pads_of", "row_names", "way_of"]
+__all__ = ["asked", "pads_of", "row_names", "tell_apart", "way_of"]
 
 IS_PROGRESS, IS_SCORE, IS_LEVEL, IS_HEALTH, IS_LIVES = 1, 2, 4, 8, 16  # as in swarm.cl
 _OPS = {"zero": 1, "nonzero": 2, "positive": 3, "negative": 4, "equal": 5}
@@ -60,6 +60,14 @@ def row_names(value_map: ValueMap) -> list[str]:
     return [n for n in value_map.values if _roles(value_map, n) or n in value_map.done]
 
 
+def tell_apart(ask: npt.NDArray[Any], niches: Sequence[tuple[int, int]]) -> None:
+    """``niches``: bytes, and how many of their low bits don't matter, that tell one kind of
+    moment from another."""
+    ask["niches"] = min(NICHES, len(niches))
+    for k, (address, less) in enumerate(niches[:NICHES]):
+        ask["niche_at"][k], ask["niche_less"][k] = address, less
+
+
 def asked(
     env: PracticeEnv,
     *,
@@ -70,8 +78,7 @@ def asked(
     niches: Sequence[tuple[int, int]] = (),
 ) -> npt.NDArray[Any]:
     """``full``: the player's health at first; ``worths``: a place's, all the health's and all
-    of a foe's; ``niches``: bytes, and how many of their low bits don't matter, that tell one
-    kind of moment from another."""
+    of a foe's; ``niches``: as in ``tell_apart``."""
     ask = np.zeros((), ask_type)
     value_map, names = env.value_map, row_names(env.value_map)
     if len(names) > VALUES:
@@ -88,9 +95,7 @@ def asked(
         ask["count_sign"][axis] = 1 if count is None else count.sign
         counted |= count is not None
     ask["foe_at"], ask["foe_full"] = (-1, 1) if foe is None else (foe.address, foe.full)
-    ask["niches"] = min(NICHES, len(niches))
-    for k, (address, less) in enumerate(niches[:NICHES]):
-        ask["niche_at"][k], ask["niche_less"][k] = address, less
+    tell_apart(ask, niches)
     ask["furthest_step"], ask["place_ground"] = FURTHEST_STEP, PLACE_GROUND
     ask["place_sure"], ask["settled"] = PLACE_SURE, SETTLED
     ask["care"], ask["level"], ask["points_most"] = care, LEVEL_REWARD, POINTS_MOST

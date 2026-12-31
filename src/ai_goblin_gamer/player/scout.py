@@ -28,7 +28,7 @@ import numpy as np
 from ai_goblin_gamer.adapters.nes_engine import RAM_SIZE
 from ai_goblin_gamer.adapters.swift.program import Card, Kept
 from ai_goblin_gamer.core import AdapterError, GoblinError
-from ai_goblin_gamer.player.asking import asked, pads_of, row_names, way_of
+from ai_goblin_gamer.player.asking import asked, pads_of, row_names, tell_apart, way_of
 from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
 from ai_goblin_gamer.player.rounds import Reached
 from ai_goblin_gamer.player.steered import FRAMES, steered
@@ -308,6 +308,12 @@ class Scout:
         """Whether a look was asked for whose ways have not been taken yet."""
         return self._looking is not None
 
+    @property
+    def answered(self) -> bool:
+        """Whether the look asked for is over, and its ways are there to be taken."""
+        looking = self._looking
+        return looking is not None and looking.done()
+
     def look(
         self,
         held: Sequence[Reached],
@@ -322,16 +328,28 @@ class Scout:
         """Ask for ways on from the moments held, ``depth`` moves long; not while it is
         paused."""
         full = max(reached.moment.full for reached in held)
-        ask = asked(env, full=full, care=care, worths=worths, foe=foe, niches=self._niches)
+        ask = asked(env, full=full, care=care, worths=worths, foe=foe)
+        moves = _held_for(env)
         ways = np.array([way_of(reached, env, foe) for reached in held])
         begins, pads = [kept(reached.moment) for reached in held], pads_of(env)
         seconds, rest = self._seconds * (LONGER if hard else 1), self.rest
 
         dropped = self._dropped = threading.Event()
 
+        def wanted() -> None:
+            if dropped.is_set():
+                raise _NotNowError
+
         def ways_on() -> list[Way]:
-            if dropped.is_set():  # while the card was busy with something else
+            try:
+                wanted()  # it may be dropped while the card is busy with something else
+                # Afresh each time: where a picture stops moving along, or in another place of the
+                # game, other bytes say where the player is than did before.
+                here = self._steered(begins, pads, moves, wanted)
+                wanted()
+            except _NotNowError:
                 return []
+            tell_apart(ask, tuple(dict.fromkeys((*here, *self._niches))))
             found = self._card.beam(
                 ask,
                 pads,

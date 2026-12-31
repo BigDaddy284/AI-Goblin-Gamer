@@ -272,11 +272,17 @@ class Scout:
     def _steered(
         self, held: Sequence[Kept], pads: Any, moves: list[int], wanted: Callable[[], None]
     ) -> tuple[tuple[int, int], ...]:
-        def hold(move: int) -> Any:
+        seen, whole = [], np.ones(len(held), bool)
+        for move in moves:
             wanted()
-            return self._card.show(held, np.full((len(held), FRAMES), pads[move], np.uint8))[1]
-
-        still, left, right, *others = (hold(move) for move in moves)
+            played, there = self._card.show(
+                held, np.full((len(held), FRAMES), pads[move], np.uint8)
+            )
+            whole &= played >= FRAMES  # one that it can't play on from says nothing
+            seen.append(there)
+        if not whole.any():
+            return ()
+        still, left, right, *others = (there[whole] for there in seen)
         return tuple((at, LESS_BITS) for at in steered(still, left, right, np.stack(others)))
 
     def _gone(self, exc: Exception, *, again: bool = True) -> None:

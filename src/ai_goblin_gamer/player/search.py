@@ -221,6 +221,8 @@ class Search:
         self._to_hunt = [pair for pair in before if pair[0].passed not in hunted]
         self.nothing_on: set[int] = set()  # the floors that a hunt found nothing on
         self._more = 0  # tries made while the scout was looking, in rounds' worth
+        self._owed = self._made = 0  # tries that the round is judged by, and those made so far
+        self._scouted_well = False  # whether a way of the last look's came out: it owes no more
 
     @property
     def over(self) -> bool:
@@ -272,17 +274,21 @@ class Search:
             self._done_aside()
             return failed
         if not self._jobs and not self._scouting:
+            self._made, self._owed = 0, TRIES * (MANY if self.many else 1)
             self._send_scout(envs)
-            # A look at the same time is worth more than so many tries (T-848).
-            many = MANY if self.many and not self._scouting else 1
-            self._jobs.extend(self._plan(TRIES * many))
+            self._jobs.extend(self._plan(self._next_tries))
         counting = threading.Lock()
 
         def play(n: int, job: _Job) -> None:
             over = stop if job.way else lambda: stop() or self._answered
+            with counting:
+                self._made += not job.way
             reached, played = self._try(envs[n], job, choose, over, lambda: moved(n))
             with counting:
                 self.moves += played
+                if reached is None and not job.way and self._answered:
+                    self._made -= 1  # let go of, as the card's ways are to be played
+                self._scouted_well |= bool(job.way) and reached is not None
                 if reached is not None:
                     self._found.append(reached)
 
@@ -294,12 +300,13 @@ class Search:
             found = self._found
             if not found and len(failed) == len(envs):
                 return failed  # nothing was tried, so nothing is judged
-            if self._scouted():
+            if self._scouted() or self._still_owes():
                 return failed
             if not self.many and self._pays(found) is None:
                 self.many = True  # what was found so far counts, with what more tries find
+                self._owed = TRIES * MANY
                 self._send_scout(envs)
-                self._jobs.extend(self._plan(TRIES * (1 if self._scouting else MANY - 1)))
+                self._jobs.extend(self._plan(self._next_tries))
                 return failed
             self._show_scout(found, envs)
             self._found = []
@@ -337,6 +344,20 @@ class Search:
         return self._scout is not None and self._scout.looking
 
     @property
+    def _next_tries(self) -> int:
+        """How many tries the copies still make: a look at the same time is worth more than most
+        of those that are owed (T-848)."""
+        return min(TRIES, self._owed) if self._scouting else self._owed - self._made
+
+    def _still_owes(self) -> bool:
+        """Whether nothing came of the look, so that the round is judged by all the tries of the
+        copies' own; those still to be made are the next then."""
+        if self._scouted_well or self._next_tries <= 0:
+            return False
+        self._jobs.extend(self._plan(self._next_tries))
+        return True
+
+    @property
     def _answered(self) -> bool:
         return self._scout is not None and self._scout.answered
 
@@ -357,7 +378,7 @@ class Search:
 
     def _send_scout(self, envs: Sequence[PracticeEnv]) -> None:
         """Have it look for ways on from the moments held, further than the tries do."""
-        self._more = 0
+        self._more, self._scouted_well = 0, False
         if self._scout is not None and self._scout.ready:
             self._scout.look(
                 self._rounds[-1],

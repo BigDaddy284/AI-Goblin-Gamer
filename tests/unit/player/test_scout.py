@@ -38,6 +38,7 @@ from ai_goblin_gamer.player.scout import (
     kept,
 )
 from ai_goblin_gamer.player.search import (
+    MANY,
     ROUND_MOVES,
     SCOUT_MORE,
     SCOUTED,
@@ -45,6 +46,7 @@ from ai_goblin_gamer.player.search import (
     Reached,
     Search,
 )
+from ai_goblin_gamer.player.steered import FRAMES
 
 GAME = Path("a game")
 
@@ -197,16 +199,38 @@ def test_a_round_is_over_as_soon_as_the_cards_ways_are_played(pool: ThreadPoolEx
     scout.close()
 
 
-def test_with_no_way_from_the_card_the_copies_make_their_tries(pool: ThreadPoolExecutor) -> None:
-    class Empty(MadeCard):
-        def beam(self, *given: object, **how: object) -> list[Found]:
-            return []
+class Empty(MadeCard):
+    def beam(self, *given: Any, **how: Any) -> list[Found]:
+        return []
 
+
+@pytest.mark.parametrize("many", [False, True])
+@pytest.mark.parametrize("useless", [False, True])
+def test_with_no_way_that_comes_out_the_copies_make_all_their_tries(
+    pool: ThreadPoolExecutor, useless: bool, many: bool
+) -> None:
+    # T-848: also those that were let go of as the answer came. Every way of the useless card's
+    # ends the go; no try is long enough to.
     envs = [copy_of() for _ in range(4)]
-    scout, _ = got_ready(Empty(), Clock())
+    scout, _ = got_ready(MadeCard(useless=True) if useless else Empty(), Clock())
     search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
-    # those under way as the answer came are let go
-    assert found_in_one(search, envs, pool) >= TRIES - len(envs)
+    search.many, search.ahead = many, 19  # short of the third spike
+    assert found_in_one(search, envs, pool) >= TRIES * (MANY if many else 1)
+    assert search.stuck == 0
+    scout.close()
+
+
+def test_a_look_that_is_dropped_leaves_the_round_its_tries(pool: ThreadPoolExecutor) -> None:
+    card, envs = MadeCard(), [copy_of() for _ in range(4)]
+    scout, _ = got_ready(card, Clock())
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    search.many, search.ahead = True, 19
+    card.go_on.clear()
+    search.round(envs, nothing, pool, enough=lambda: bool(search._found))
+    scout.pause()
+    scout.resume()
+    card.go_on.set()
+    assert found_in_one(search, envs, pool) >= TRIES * MANY
     scout.close()
 
 
@@ -256,6 +280,18 @@ def test_what_showed_it_before_still_counts_where_nothing_does_now() -> None:
     env.reset(at_start=True, idle=0)
     looked(scout, Reached(env.moment(), 0.0), env)
     assert card.kinds == [[X]]
+    scout.close()
+
+
+def test_a_moment_the_card_cannot_play_on_from_says_nothing_of_the_place() -> None:
+    class Halts(Told):
+        def show(self, held: Any, pads: Any) -> Any:
+            _, seen = super().show(held, pads)
+            return np.full(len(held), FRAMES - 1), seen
+
+    scout, env = got_ready(card := Halts(), Clock())
+    looked(scout, on_the_way(env), env)
+    assert card.kinds == [[]]
     scout.close()
 
 

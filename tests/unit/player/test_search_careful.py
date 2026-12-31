@@ -14,6 +14,7 @@ import ai_goblin_gamer.player.search as search_module
 from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
 from ai_goblin_gamer.player.search import (
     AHEAD_MOST,
+    DEAR,
     FURTHER_ON,
     HEALTH_WORTH,
     OTHER_WAYS,
@@ -99,7 +100,9 @@ def test_where_no_health_is_known_there_is_nothing_to_be_careful_of() -> None:
 def test_a_hit_is_taken_only_after_a_longer_look_found_no_other_way() -> None:
     begin = copy_of().moment()
     search = Search([begin], foe=NOBODY)
-    rough = at(begin, 40.0, 0.3)  # 40 of pay for 45 of health: to get on at all, that too
+    # 10 of pay for 15 of health: to get on at all, that too. (Was: 40 for 45, which is more than
+    # a way on may cost at first, T-841.)
+    rough = at(begin, 10.0, 0.1)
     looked = []
     while rough not in search.now:
         looked.append(search.ahead)
@@ -210,6 +213,9 @@ def test_what_rushed_on_and_is_lost_is_not_gone_on_from_before_the_longest_look(
     search._judge([lost, at(begin, 90.0, number=4)])
     assert (search.ahead, search.now[0]) == (AHEAD_MOST, held)
     search._judge([lost, at(begin, 90.0, number=4)])
+    assert lost not in search.now
+    search.stuck, search.ahead = 3, AHEAD_MOST  # was: at once; it costs more than that (T-841)
+    search._judge([lost])
     # A game may count off all the health there is as a level ends: then this is the way on.
     assert search.now == (lost,)
 
@@ -237,6 +243,7 @@ def test_a_way_past_a_hit_that_is_as_long_as_can_be_ends_it(
     search = Search([begin], foe=NOBODY)
     search._judge([at(begin, 100.0, number=2)])
     search.ahead = WORTH_AHEAD
+    search.stuck = 3  # was: at once; now it may cost so much only by then (T-841)
     search._judge([at(replace(begin, moves=(0,) * 1000), 110.0, 0.9, number=3)])
     assert search.over
 
@@ -270,10 +277,10 @@ def test_once_a_hit_is_taken_it_goes_on_from_there() -> None:
     begin = copy_of().moment()
     search = Search([begin], foe=NOBODY)
     search.ahead = WORTH_AHEAD
-    before, past = at(begin, 1.0, number=2), at(begin, 40.0, 0.2, number=3)
+    before, past = at(begin, 1.0, number=2), at(begin, 40.0, 0.12, number=3)  # was: 0.2 (T-841)
     search._judge([before, past])
     assert search.now == (past,)
-    on = at(begin, 42.0, 0.2, number=4)
+    on = at(begin, 42.0, 0.12, number=4)
     search._judge([on, at(begin, 50.0, 0.3, number=5)])
     assert search.now[0] is on  # and it is careful from there
 
@@ -295,6 +302,36 @@ def test_what_gets_on_without_a_hit_is_gone_on_from_at_once() -> None:
     search._judge([rough, clean])
     assert search.now[0] is clean
     assert search.best is clean
+
+
+def test_a_way_on_may_cost_little_at_first_and_more_each_time_it_went_back() -> None:
+    """T-841: what rushed past a foe is further than anything, and has no health to go on with."""
+    begin = copy_of().moment()
+    for stuck, most in ((0, DEAR), (1, 2 * DEAR), (2, 4 * DEAR)):
+        for cost, taken in ((most, True), (most + 0.02, False)):
+            search = Search([replace(begin, hurt=0.1)], foe=NOBODY)
+            search.stuck, search.ahead = stuck, WORTH_AHEAD
+            past = at(begin, 60.0, 0.1 + cost, number=2)
+            search._judge([past])
+            assert (past in search.now) is taken
+            assert search.ahead == (ROUND_MOVES if taken else AHEAD_MOST)
+
+
+def test_a_hit_that_can_not_be_avoided_is_taken_in_the_end() -> None:
+    begin = copy_of().moment()
+    search, past = Search([begin], foe=NOBODY), at(begin, 60.0, 0.95, number=2)
+    while past not in search.now:
+        search._judge([past])
+        assert not search.over
+
+
+def test_a_way_through_is_taken_whatever_it_cost() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    search.ahead = WORTH_AHEAD
+    end = at(replace(begin, here=replace(begin.here, sure=1)), 60.0, 0.9, number=2)
+    search._judge([end])
+    assert search.best is end
 
 
 def test_a_long_look_stops_where_it_first_pays(pool: ThreadPoolExecutor) -> None:
@@ -339,6 +376,7 @@ def test_without_care_a_look_stops_as_soon_as_it_is_further(
     )
     assert reached is not None
     assert played == ROUND_MOVES
+    search.stuck = 2  # was: at once; a third of the health is too much at first (T-841)
     search._judge([reached])
     assert reached in search.now
 

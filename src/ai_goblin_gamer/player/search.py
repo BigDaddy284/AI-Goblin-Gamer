@@ -66,6 +66,14 @@ WORTH_AHEAD = 192
 # Where there is a way on that only a hit bars, it does not look that far yet. It goes back a few
 # rounds and comes at the place another way, so many times: who stands where is then different.
 OTHER_WAYS = 3
+# T-841: where a round finds nothing that pays it makes more tries before it is judged, so many
+# times as many in all, and every round does until that place is left behind. (A foe at a floor's
+# end that had cost 36 and 39 of 48 health was beaten for 2 to 5 with this and DEAR.)
+MANY = 4
+# T-841: without care a way on may cost so much of all the health at first, and twice as much each
+# time the search has gone back since it last got on. (Else one try in a hundred that rushed past
+# a foe, and has hardly any health to go on with, is what the search goes on from.)
+DEAR = 0.125
 FURTHER_ON = 20.0  # pay: only so much further is it another place, with other ways to it
 # All of the health of a foe that bars the way (T-833): as much as the player's own, so that blow
 # for blow gains nothing. (With twice as much a trial's search swapped 47 of 48 for a win.)
@@ -191,6 +199,7 @@ class Search:
         # began to count the times below.
         self._most = self._place = _got(self.best)
         self._other_ways = 0  # times it went back to come at that place another way
+        self.many = False  # whether that place has turned out hard: more tries a round (T-841)
         self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
         self._found: list[Reached] = []  # what it has found so far
 
@@ -254,7 +263,7 @@ class Search:
                 self._arrived(back.best)
             return failed
         if not self._jobs:
-            self._jobs.extend(self._plan(TRIES))
+            self._jobs.extend(self._plan(TRIES * (MANY if self.many else 1)))
         counting = threading.Lock()
 
         def play(n: int, job: _Job) -> None:
@@ -266,9 +275,15 @@ class Search:
 
         failed = share_out(self._jobs, envs, play, pool, lambda: stop() or enough())
         if not stop() and not self._jobs:
-            found, self._found = self._found, []
-            if found or len(failed) < len(envs):
-                self._judge(found)
+            found = self._found
+            if not found and len(failed) == len(envs):
+                return failed  # nothing was tried, so nothing is judged
+            if not self.many and self._pays(found) is None:
+                self.many = True  # what was found so far counts, with what more tries find
+                self._jobs.extend(self._plan(TRIES * (MANY - 1)))
+                return failed
+            self._found = []
+            self._judge(found)
         return failed
 
     def _plan(self, count: int) -> list[_Job]:
@@ -319,8 +334,8 @@ class Search:
                 break
         return Reached(env.moment(), paid, next(self._numbers), job.reached.number), played + 1
 
-    def _judge(self, found: list[Reached]) -> None:
-        """Go on from the best of what a round found, or see what bars the way."""
+    def _pays(self, found: list[Reached]) -> list[Reached] | None:
+        """The best of what a round found, to go on from, or None if nothing of it pays."""
         held, care = self._rounds[-1], self.care
 
         def by(reached: Reached) -> float:
@@ -338,8 +353,17 @@ class Search:
             # What rushed on and has no health left is no way on while there is a longer look.
             living = [r for r in on if r.moment.health != 0]
             on = living or (on if self.ahead >= AHEAD_MOST else [])
-            kept, gain = (best_of(on), WORTH_GOING_ON) if on else (held, 0.0)
-        if gain >= WORTH_GOING_ON:
+            # Nor is one that cost too much, unless it is through (T-841).
+            most = max(held, key=by).moment.hurt + DEAR * 2**self.stuck
+            floor = self._floor[0].moment.passed
+            on = [r for r in on if r.moment.hurt <= most or r.moment.passed > floor]
+            return best_of(on) if on else None
+        return kept if gain >= WORTH_GOING_ON else None
+
+    def _judge(self, found: list[Reached]) -> None:
+        """Go on from the best of what a round found, or see what bars the way."""
+        kept = self._pays(found)
+        if kept is not None:
             self.ahead = ROUND_MOVES
             self._rounds.append(kept)
             if len(self._rounds) > ROUNDS_KEPT:
@@ -355,7 +379,7 @@ class Search:
             if most >= self._most + WORTH_GOING_ON:
                 self._most, self.stuck = most, 0
             if most >= self._place + FURTHER_ON:
-                self._place, self._other_ways = most, 0
+                self._place, self._other_ways, self.many = most, 0, False
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
                 self.best = best
             through = [r for r in alive if r.moment.passed > self._floor[0].moment.passed]
@@ -469,4 +493,4 @@ class Search:
     def _begin_floor(self, far: Reached) -> None:
         self.ahead, self.stuck, self._far, self._since = ROUND_MOVES, 0, far, self.moves
         self._most = self._place = _got(far)
-        self._other_ways = 0
+        self._other_ways, self.many = 0, False

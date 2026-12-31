@@ -14,7 +14,9 @@ from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.practice_env import Moment, Picture, PracticeEnv
 from ai_goblin_gamer.player.search import (
     AHEAD_MOST,
+    FURTHER_ON,
     KEPT,
+    MANY,
     ROUND_MOVES,
     TRIES,
     Reached,
@@ -123,6 +125,7 @@ def test_it_looks_further_ahead_when_nothing_pays_then_goes_back_and_gives_up(
     pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(search_module, "GIVE_UP", 2)
+    monkeypatch.setattr(search_module, "TRIES", 18)  # with MANY of them as quick as it was
     envs = [copy_of()]
     for env in envs:  # a dead end: no move does anything
         game_of(env)._do_advance_frames = lambda count: None  # type: ignore[method-assign]
@@ -133,9 +136,68 @@ def test_it_looks_further_ahead_when_nothing_pays_then_goes_back_and_gives_up(
         search.round(envs, lambda seen, heat: 0, pool)
     once = [24, 48, 96, 192, 384]
     assert (once[0], once[-1]) == (ROUND_MOVES, AHEAD_MOST)
-    assert looked == once * 2
-    assert search.moves == sum(looked) * TRIES
+    # was: once * 2. The first round is asked for more tries, and looks no further yet (T-841).
+    assert looked == [ROUND_MOVES, *once * 2]
+    assert search.moves == sum(once * 2) * 18 * MANY  # was: * TRIES (T-841)
     assert len(search.now) == 1  # it never goes back beyond where it began
+
+
+def test_where_nothing_pays_more_tries_are_made_before_it_is_judged(
+    pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-841: and what the first tries found is judged with what the others did."""
+    envs = [copy_of()]
+    search = Search([envs[0].moment()], foe=NOBODY)
+    judged: list[int] = []
+    judge = search._judge
+
+    def judging(found: list[Reached]) -> None:
+        judged.append(len(found))
+        judge(found)
+
+    monkeypatch.setattr(search, "_judge", judging)
+    waits = move(envs[0], "Down")
+    monkeypatch.setattr("ai_goblin_gamer.player.search.STRAYS", (0.0,))
+    search.round(envs, lambda seen, heat: waits, pool)
+    assert (judged, search.moves) == ([], TRIES * ROUND_MOVES)
+    search.round(envs, lambda seen, heat: waits, pool)
+    assert (judged, search.moves) == ([MANY * TRIES], MANY * TRIES * ROUND_MOVES)
+    assert search.ahead == 2 * ROUND_MOVES
+    search.round(envs, lambda seen, heat: waits, pool)  # it is a hard place: as many at once
+    assert judged == [MANY * TRIES] * 2
+
+
+def test_a_round_that_pays_is_judged_at_once(pool: ThreadPoolExecutor) -> None:
+    envs = [copy_of()]
+    walks = move(envs[0], "A", "Right")
+    search = Search([envs[0].moment()], foe=NOBODY)
+    search.round(envs, lambda seen, heat: walks, pool)
+    assert search.moves <= TRIES * ROUND_MOVES
+    assert search.now[0].moment.progress > 0
+
+
+def test_a_place_is_hard_until_it_is_left_behind() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    search.many = True
+    search._judge([at(begin, FURTHER_ON - 1, memory=b"1")])
+    assert search.many
+    search._judge([at(begin, 2 * FURTHER_ON, memory=b"2")])
+    assert not search.many
+    search.many = True
+    search._begin_floor(search.now[0])
+    assert not search.many
+
+
+def test_where_every_try_dies_more_are_made_too(pool: ThreadPoolExecutor) -> None:
+    envs = [copy_of()]
+    begin = envs[0].moment()
+    search = Search([begin], foe=NOBODY)
+    envs[0].explore = lambda move: (begin.seen, 0.0, True)  # type: ignore[method-assign]
+    search.round(envs, lambda seen, heat: 0, pool)
+    assert (search.stuck, search.moves) == (0, TRIES)
+    search.round(envs, lambda seen, heat: 0, pool)
+    assert (search.stuck, search.moves) == (1, MANY * TRIES)
 
 
 def test_a_round_with_bad_luck_loses_nothing_that_is_held(pool: ThreadPoolExecutor) -> None:
@@ -176,7 +238,8 @@ def test_when_every_try_dies_it_goes_back(pool: ThreadPoolExecutor) -> None:
     assert ahead_of > 0
     for env in envs:
         env.explore = lambda move: (begin.seen, 0.0, True)  # type: ignore[method-assign]
-    search.round(envs, lambda seen, heat: right, pool)
+    for _ in range(2):  # was: once; the first now asks for more tries (T-841)
+        search.round(envs, lambda seen, heat: right, pool)
     assert search.stuck == 1
     assert search.now[0].moment.progress < ahead_of
     assert search.best.moment.progress == ahead_of  # what it has found stays found

@@ -28,6 +28,8 @@ class Way:
     # by then. None if it never left the first.
     floor: Moment | None = field(default=None, repr=False)
     floor_paid: float = 0.0
+    # And where each floor before that one began, the starting point first (T-846).
+    came_by: tuple[Moment, ...] = field(default=(), repr=False)
 
 
 class Ways:

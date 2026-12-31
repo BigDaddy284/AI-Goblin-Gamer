@@ -20,7 +20,7 @@ import math
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from statistics import median
@@ -612,7 +612,7 @@ class Farm:
         # In turns with one from the starting point, which may find a way with fewer hits; but a
         # floor further than any search has begun at is begun at first (T-840).
         if way is not None and floor is not None and not (0 < floor.passed <= self._begun_on):
-            return self._new_search([floor], known, floor.passed, way.floor_paid)
+            return self._new_search([floor], known, floor.passed, way.floor_paid, way.came_by)
         moments = []
         for index in sorted(self._copies):
             env = self._copies[index].env
@@ -627,7 +627,12 @@ class Farm:
         return self._new_search(moments, known)
 
     def _new_search(
-        self, begin: list[Moment], known: tuple[int, ...], on: int = 0, paid: float = 0.0
+        self,
+        begin: list[Moment],
+        known: tuple[int, ...],
+        on: int = 0,
+        paid: float = 0.0,
+        came_by: Sequence[Moment] = (),
     ) -> Search:
         self._searches += 1
         self._search_known, self._begun_on = known, on
@@ -637,6 +642,7 @@ class Farm:
             foe=self._foe,
             paid=paid,
             scout=self._the_scout(begin[0]),
+            came_by=came_by,
         )
         return self._search
 
@@ -727,6 +733,7 @@ class Farm:
         began, paused = time.monotonic(), 0.0
         try:
             env.reset(at_start=True, idle=0)
+            floors = [env.moment()]
             for n, move in enumerate(moves):
                 paused += self._wait_out_pause()
                 if self._stopping.is_set():
@@ -740,6 +747,7 @@ class Farm:
                     break
                 if env.passed > (0 if floor is None else floor.passed):
                     floor, floor_paid = env.moment(), paid
+                    floors.append(floor)
             there = env.moment()
         except GoblinError:
             self._remake([index])
@@ -750,7 +758,9 @@ class Farm:
         if over or (end is not None and there.memory != end.memory):
             _LOG.warning("What the search found did not play again the same: it is not kept.")
             return None
-        return Way(tuple(along), worth(Reached(there, paid)), search, floor, floor_paid)
+        return Way(
+            tuple(along), worth(Reached(there, paid)), search, floor, floor_paid, tuple(floors[:-1])
+        )
 
     def _fit_copies(self) -> None:
         wanted = self._wanted

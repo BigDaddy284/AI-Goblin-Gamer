@@ -80,6 +80,7 @@ FURTHER_ON = 20.0  # pay: only so much further is it another place, with other w
 # for blow gains nothing. (With twice as much a trial's search swapped 47 of 48 for a win.)
 FOE_WORTH = 150.0
 LONGEST = 24_000  # moves: a search whose way is this long is over (27 minutes of play)
+FLOORS_BEFORE = 3  # that a search which begins on a later one hunts on for a foe's health (T-846)
 GIVE_UP = 8  # times in a row of going back with nothing new to show for it
 # T-837: then a floor that was come to from another is begun again, so many times, before the
 # search is over. (A new one begins at the starting point, and has all the floors before to do.)
@@ -177,7 +178,11 @@ class Search:
         foe: FoeHealth | None = None,
         paid: float = 0.0,  # on the way to where it begins (T-840)
         scout: Scout | None = None,  # a graphics card's ways, where it plays the game (T-845)
+        came_by: Sequence[Moment] = (),
     ) -> None:
+        """``came_by``: where the floors before the one it begins on began, first to last, on a
+        way there: they show how to tell a fight that goes well before this one's has begun
+        (T-846)."""
         if not begin or not all(isinstance(moment, Moment) for moment in begin):
             raise InvalidValueError("a search begins from at least one Moment")
         self._rng = np.random.default_rng(seed)
@@ -208,6 +213,9 @@ class Search:
         self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
         self._found: list[Reached] = []  # what it has found so far
         self._scout = scout
+        self.came_by = tuple(came_by)
+        ends = [*self.came_by[1:], begin[0]]
+        self._to_hunt = list(zip(self.came_by, ends, strict=False))[-FLOORS_BEFORE:]
         self._more = 0  # tries made while the scout was looking, in rounds' worth
 
     @property
@@ -251,15 +259,16 @@ class Search:
         which of ``envs`` has made a move."""
         for env in envs:
             env.foe = self.foe
+        self._hunt_before()
         if self._hunt is not None:
             hunt, before = self._hunt, self._hunt.moves
             failed = hunt.round(envs, choose, pool, stop, moved, enough)
             self.moves += hunt.moves - before
             if hunt.over:
-                assert self._then is not None
                 then, self._then = self._then, None
                 self._hunt, self.foe = None, hunt.found
-                self._work_over(*then)
+                if then is not None:  # else it was on a floor before this search's first
+                    self._work_over(*then)
             return failed
         if self._back is not None:
             back, before = self._back, self._back.moves
@@ -297,6 +306,14 @@ class Search:
             self._found = []
             self._judge(found)
         return failed
+
+    def _hunt_before(self) -> None:
+        """Begin a hunt for a foe's health on a floor before this search's first (T-846)."""
+        if self._hunt is None and self._to_hunt:
+            start, end = (Reached(moment, 0.0) for moment in self._to_hunt.pop())
+            if self.foe is None and end.moment.health is not None:
+                self._hunted = start.moment.passed
+                self._hunt = FoeHunt(start, end, seed=next(self._seeds))
 
     # --- the scout (T-845) ----------------------------------------------------------------------
 

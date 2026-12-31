@@ -341,6 +341,9 @@ def test_a_search_begins_at_the_last_floor_of_the_best_run_kept(store: LearningS
     assert begun.passed == 2
     assert begun.moves == moves[: len(begun.moves)]
     assert len(FLOOR) * 2 <= len(begun.moves) < len(moves)
+    # and it knows where the floors before began, to hunt on them (T-846)
+    assert [m.passed for m in farm._search.came_by] == [0, 1]
+    assert farm._search.came_by[0].moves == ()
     # what was paid on the way there counts, or what it finds would look worse than the way kept
     way = farm._ways.best[0]
     assert 0 < farm._search._rounds[0][0].paid < way.worth

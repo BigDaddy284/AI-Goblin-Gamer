@@ -17,7 +17,14 @@ import ai_goblin_gamer.understanding.foe as foe_module
 from ai_goblin_gamer.player.foe_hunt import FoeHunt
 from ai_goblin_gamer.player.practice_env import HELD, NEXT_FOE, PracticeEnv
 from ai_goblin_gamer.player.rounds import Choose, Reached
-from ai_goblin_gamer.player.search import FOE_WORTH, HEALTH_WORTH, Search, best_of, worth
+from ai_goblin_gamer.player.search import (
+    FLOORS_BEFORE,
+    FOE_WORTH,
+    HEALTH_WORTH,
+    Search,
+    best_of,
+    worth,
+)
 from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.value_maps import ValueMap
 
@@ -347,3 +354,66 @@ def test_a_floor_is_hunted_on_once(
     assert search.foe is None
     assert begun
     assert len(begun) == len(set(begun))
+
+
+# --- a search that begins on a later floor (T-846) ------------------------------------------------
+
+
+def test_a_search_that_begins_on_a_later_floor_hunts_on_the_one_before(
+    pool: ThreadPoolExecutor,
+) -> None:
+    envs = [copy_of() for _ in range(4)]
+    first = envs[0].moment()
+    second = won(envs[0], Reached(first, 0.0)).moment
+    search = Search([second], seed=3, paid=7.0, came_by=[first])
+    choose = plays(envs[0], "B", "Up", "Down")
+    search.round(envs, choose, pool)
+    assert search.hunting
+    for _ in range(20):
+        search.round(envs, choose, pool)
+        if not search.hunting:
+            break
+    assert search.foe is not None
+    assert search.foe.address == FOE
+    assert search.best.moment is second  # it begins where it was to begin
+    assert search.best.paid == 7.0
+
+
+def test_with_nothing_found_there_it_looks_on_the_floor_before_that(
+    pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    begun: list[int] = []
+
+    class Nothing(FoeHunt):
+        def __init__(self, begin: Reached, end: Reached, *, seed: int = 0) -> None:
+            begun.append(begin.moment.passed)
+            assert end.moment.passed == begin.moment.passed + 1
+            super().__init__(begin, begin, seed=seed)  # nothing came down on such a way
+
+    monkeypatch.setattr("ai_goblin_gamer.player.search.FoeHunt", Nothing)
+    envs = [copy_of() for _ in range(4)]
+    moments = [envs[0].moment()]
+    for passed in range(FLOORS_BEFORE + 1):
+        moments.append(replace(moments[0], here=replace(moments[0].here, sure=passed + 1)))
+    search = Search([moments[-1]], seed=3, came_by=moments[:-1])
+    choose = plays(envs[0], "Up", "Down")
+    for _ in range(FLOORS_BEFORE + 3):
+        search.round(envs, choose, pool)
+    last = moments[-1].passed
+    assert begun == [last - 1 - n for n in range(FLOORS_BEFORE)]
+    assert not search.hunting
+    assert search.moves > 0  # and then it searches
+
+
+def test_one_that_knows_it_already_or_can_not_tell_does_not_hunt(pool: ThreadPoolExecutor) -> None:
+    envs = [copy_of() for _ in range(4)]
+    first = envs[0].moment()
+    second = won(envs[0], Reached(first, 0.0)).moment
+    choose = plays(envs[0], "Up", "Down")
+    for search in (
+        Search([second], foe=KNOWN, came_by=[first]),
+        Search([replace(second, health=None)], came_by=[first]),
+        Search([second]),
+    ):
+        search.round(envs, choose, pool)
+        assert not search.hunting

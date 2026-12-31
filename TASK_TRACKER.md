@@ -5082,6 +5082,7 @@ Second fix of the user's five hours on our side (see T-802).
 - **Scope:** `player/ways.py` (`Way.floor`), `player/farm.py` (`_played_again`, `_the_search`).
 - **Acceptance criteria:** (1) a new search begins where the last floor of the best way kept began, in turns with one from the starting point, which may find a way with fewer hits; (2) also right after the app is started again, from the best run on disk; (3) a way that never left the first floor, or none: from the starting point, as before; (4) what such a search finds is a whole run from the starting point, played again in one go with nothing loaded, as any (CLAUDE.md §6); (5) a floor no search had begun at yet has its turn at once.
 - **Test plan:** `test_farm_search.py`, `test_ways.py`.
+- **Completion report (31 December 2026):** done, for 0.2.0rc26. Tests in `test_farm_search.py`. On a copy of the user's learning the first search begins on the fourth floor, 655 of pay on.
 
 ## T-841: more tries where nothing pays, and a limit on what a way on may cost (31 December 2026)
 
@@ -5090,3 +5091,30 @@ Second fix of the user's five hours on our side (see T-802).
 - **Scope:** `player/search.py`: `MANY`, `DEAR`.
 - **Acceptance criteria:** (1) a round that finds nothing that pays goes on with more tries, `MANY` times as many in all, before it is judged; what its first tries found counts; (2) one that pays is judged at once, so that easy stretches stay as fast; (3) without care, a way on may cost so much of the health at first, and twice as much each time the search has gone back; (4) one that gets through a floor is taken whatever it cost (it is worked over then, T-831); (5) no place is barred for good: a hit that can't be avoided is taken in the end; (6) on the real game the third floor's foe costs less than before in every run of several.
 - **Test plan:** `test_search.py`, `test_search_careful.py`.
+- **Completion report (31 December 2026):** done, for 0.2.0rc26. Tests in `test_search.py` and `test_search_careful.py`. On the real game: see the trials above and the readings under T-845.
+
+## T-842 to T-845: the search asks the graphics card (31 December 2026)
+
+The user, 31 December: "Yes, allow it" to "Let the app read your NES game files, to run them on your graphics card?", then "I'd still like to use the GPU as this will speed up other games" and "no i dont want to waste time and credits on a build i'll be skipping over". So rc26 is the next build, with this in it. The idea and the converter are from `github.com/mikolalysenko/ratnes` (MIT), which the user pointed to; none of its recorded runs, routes or facts about games are used.
+
+- **Objective:** a search that can look at very many more ways than 12 copies can play. The card plays the game's own program, converted, without its picture; what it finds is only a proposal, played again by a copy on EmuHawk's own engine, and only that counts.
+- **T-842, the game and its moments** (`adapters/swift/cartridge.py`, `hand.py`, `ratnes/`): (1) an NES game file's sizes, board and program are read, by the app itself and for any game alike; the file is not changed and nothing of it is kept on disk or sent anywhere; (2) a moment of EmuHawk's engine goes over as registers, memory and the board's state, and is refused where the memory is not where it should be; (3) a game that does not fit is refused with the reason, and is searched as before.
+- **T-843, very many at once** (`swarm.cl`, `swarm.py`, `player/asking.py`, `steered.py`): (1) the converted game does frame by frame what the engine does; (2) every move is worth on the card what it is in practice, by the same rules, for any value map; (3) a beam search: every move is tried from each way held, the best go on, no two alike, and no more than a share of any one kind; a way is given only as far as those lead that live 24 moves longer; (4) no piece of work holds the card for long, as the desktop is drawn by it too.
+- **T-844, a program of its own** (`program.py`, `--card-search`): (1) a driver that falls over takes only that program with it; (2) a look can be let go of at once; (3) no window, below everything else on the PC; (4) `--self-check` starts it and says which card there is; that there is none is no fault.
+- **T-845, the scout** (`player/scout.py`, `search.py`, `farm.py`): (1) before it is asked anything the card must play what the copies have just played, and 98% of the memory and nearly all that is judged by must come out the same; (2) the copies go on with their own tries while it looks; (3) its ways are played by the copies and judged with the rest; (4) where hardly any comes out it is let go of; (5) pausing lets go of the look, "I'm at my PC" leaves the card so much of the time to the user, and the end of practice ends the program; (6) without a card, with another console or another board, all is as before; (7) the log says how fast it is and how its ways came out.
+- **Test plan:** `tests/unit/adapters/swift/`, `test_asking.py`, `test_steered.py`, `test_scout.py`, `test_farm_card.py`, and additions to the tests of the session, the copies and the self-check. A stand-in for a card (OpenCL on the processor: PoCL on Linux, Intel's on Windows) plays the tests' own cartridge; on GitHub these tests fail rather than be passed over where the stand-in is missing.
+- **Readings, all with the stand-in, as there is no graphics card on our side:**
+  - The converted game against the engine on the lab's longest run (b36ece8f): the memory equal in all 26,076 frames.
+  - The 84 of the user's games that have a value map: 62 open in the engine here, and 51 of those come out (nearly) the same after 4 seconds of random presses from 4 moments each. The app checks each game by itself, by what counts in it.
+  - What a move is worth, card against practice, on b36ece8f: 720 of 720 the same (12 moments, new places and a foe among them).
+  - The third floor's foe there, with the app's own rules, 4,000 ways held: beaten in one look, for 2 of 48 health, played again on the engine. (With T-841 alone: 2 to 5, in many minutes; before: 36 to 41.)
+  - The app's own farm on a copy of the user's learning, begun on the fourth floor (1,000 ways held, the least there can be): each round the card's ways came 25 to 50 of ground further without a hit, the copies' own tries 13.
+- **Not known:** how fast it is on the user's RTX 3090. The log will say.
+- **Known limits:** boards 0, 1 and 4 only; the copies' memory must be all that matters (a game that reads the picture's memory back, or times itself by the picture, may come out another way: then the card is not used); a look often gives only one or two different ways.
+
+## T-846: a search that begins on a later floor learns first how to tell a fight that goes well (31 December 2026)
+
+- **Objective:** the search does not stand blind before a foe. Seen in the trial above: a search that begins on the fourth floor (T-840) stops at the foe at its end, copies and card alike, with 0 gained in 1,000 tries and three long looks. The foe's health is only looked for once a floor was got through (T-833), and the user's learning has not found it yet.
+- **Scope:** `player/ways.py` (`Way.came_by`), `farm.py`, `search.py` (`came_by`, `FLOORS_BEFORE`).
+- **Acceptance criteria:** (1) where no foe's health is known, a search on a later floor hunts first on the way through the floor before, then on the one before that, three at most; (2) it then begins where it was to begin; (3) with one known, or in a game whose map does not tell the player's own health, there is no hunt; (4) on the real game the byte is found and the fourth floor's foe is fought by it.
+- **Test plan:** `test_foe_hunt.py`, `test_farm_search.py`.

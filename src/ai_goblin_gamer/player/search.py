@@ -439,7 +439,7 @@ class Search:
         begin = self._begun(end)
         lost = 0.0 if begin is None else end.moment.hurt_at_most - begin.moment.hurt
         if lost > CLEAN and len(self._arrivals) < FLOOR_TRIES:
-            self._rounds = [*self._led_here, list(self._floor)]
+            self._rounds = [list(self._floor)]
             self._begin_floor(max(self._floor, key=worth))
         else:
             self._go_on()

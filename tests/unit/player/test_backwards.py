@@ -557,6 +557,18 @@ def test_a_floor_begun_again_can_still_be_gone_back_from() -> None:
         assert not search.over
 
 
+def test_a_floor_searched_again_for_fewer_hits_stays_on_that_floor() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    search._judge([at(begin, 20.0 + 2 * n, memory=bytes([n])) for n in range(3)])
+    way_in = arrived(begin, 0.0)
+    search._judge([way_in])
+    search._arrived(arrived(way_in.moment, 0.5))
+    for _ in range(search_module.GIVE_UP - 1):
+        search._judge([])
+        assert all(reached.moment.passed == 1 for reached in search.now)
+
+
 def test_a_floor_may_be_got_through_the_second_time() -> None:
     search, way_in = on_the_second_floor()
     gives_up(search)

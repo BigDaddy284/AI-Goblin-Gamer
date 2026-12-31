@@ -322,7 +322,7 @@ class Boasts(MadeCard):
     def beam(self, ask: Any, pads: Any, held: Any, ways: Any, **how: Any) -> list[Found]:
         self.seen.append(ways["seen"].tolist())
         found = super().beam(ask, pads, held, ways, **how)
-        return [replace(way, sure=int(ways["sure"][way.begin]) + 1) for way in found]
+        return [replace(way, sure=int(ways["sure"][way.begin]) + 1, through=True) for way in found]
 
 
 def test_the_card_is_told_where_a_place_it_takes_for_new_is_none(pool: ThreadPoolExecutor) -> None:
@@ -344,13 +344,41 @@ def test_where_a_way_did_get_to_a_new_place_the_card_goes_on_saying_so(last: int
     card, env = Boasts(), copy_of()
     scout, _ = got_ready(card, Clock())
     here = env.moment()
-    there = replace(here, here=replace(here.here, sure=1))
+    there = replace(here, here=replace(here.here, passed=1, sure=1))
     way = Way(Reached(here, 0.0), (0,), new=True)
     for end in [(there, here), (here, there)][last]:  # some of a look's ways get there
         scout.got_to(way, end)
     looked(scout, Reached(here, 0.0), env)
     looked(scout, Reached(there, 0.0), env)
     assert card.seen == [[0], [0]]
+    scout.close()
+
+
+def test_a_place_stays_seen_when_a_way_told_so_gets_further() -> None:
+    card, env = Boasts(), copy_of()
+    scout, _ = got_ready(card, Clock())
+    here = env.moment()
+    there = replace(here, here=replace(here.here, passed=1, sure=1))
+    scout.got_to(Way(Reached(here, 0.0), (0,), new=True), here)
+    scout.got_to(Way(Reached(here, 0.0), (0,)), there)  # through it, and to the next one
+    looked(scout, Reached(here, 0.0), env)
+    scout.forget_places()
+    looked(scout, Reached(here, 0.0), env)
+    assert card.seen == [[1], [0]]
+    scout.close()
+
+
+@pytest.mark.parametrize("more", [{"passed": 1}, {"between": True}])
+def test_a_place_that_practice_is_not_sure_of_yet_is_not_said_to_be_seen(
+    more: dict[str, Any],
+) -> None:
+    card, env = Boasts(), copy_of()
+    scout, _ = got_ready(card, Clock())
+    here = env.moment()
+    not_yet = replace(here, here=replace(here.here, **more))
+    scout.got_to(Way(Reached(here, 0.0), (0,), new=True), not_yet)
+    looked(scout, Reached(here, 0.0), env)
+    assert card.seen == [[0]]
     scout.close()
 
 

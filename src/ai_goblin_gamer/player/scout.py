@@ -385,7 +385,11 @@ class Scout:
                 self._looks, self._gave = self._looks + 1, self._gave + len(found)
                 self._pace = pace
             return [
-                Way(held[way.begin], way.moves, way.sure > held[way.begin].moment.passed)
+                Way(
+                    held[way.begin],
+                    way.moves,
+                    way.through and way.sure > held[way.begin].moment.passed,
+                )
                 for way in found
             ]
 
@@ -449,12 +453,19 @@ class Scout:
         """Where a way led when a copy played it. The card has no picture: where that goes dark and
         comes back it takes the place for a new one, looks no further, and gives the way as one
         that got through. When practice has seen the place before, that is worth nothing, so from
-        then on the card is told so, and looks on through it (T-848)."""
-        passed = way.begin.moment.passed
-        if end.passed > passed:
-            self._led_on.add(passed)
-        elif way.new:
-            self._seen.add(passed)
+        then on the card is told so, and looks on through it (T-848). A way that was told so and
+        got further shows nothing against it."""
+        if not way.new:
+            return
+        begin = way.begin.moment
+        if end.passed > begin.passed:
+            self._led_on.add(begin.passed)
+        elif not end.here.between and end.here.passed == begin.here.passed:
+            self._seen.add(begin.passed)  # else practice is not sure of it yet
+
+    def forget_places(self) -> None:
+        """The places are counted another way from here on."""
+        self._led_on, self._seen = set(), set()
 
     def tell(self) -> str:
         """How it did since it was last asked this, for the log; nothing if it did not look."""

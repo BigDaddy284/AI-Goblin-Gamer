@@ -640,6 +640,8 @@ class Farm:
     ) -> Search:
         if known != self._search_known:
             self._no_foe = set()  # the floors are counted another way now
+            if self._scout is not None:
+                self._scout.forget_places()
         elif self._search is not None:
             self._no_foe |= self._search.nothing_on
         self._searches += 1

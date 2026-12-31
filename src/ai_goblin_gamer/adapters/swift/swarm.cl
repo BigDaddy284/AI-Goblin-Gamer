@@ -136,7 +136,7 @@ FN i32 play(__global const RtRom *rom, __global const Ask *ask, RtState *s, Way 
         if (v->role & IS_SCORE && more > 0) { const float p = 0.2f * log1p((float)more); points += p < 1.0f ? p : 1.0f; }
         if (v->role & IS_LEVEL && more > 0 && more < 4) {
             reward += ask->level;
-            if (!counted_ground) w->sure = ++w->passed;
+            if (!counted_ground && !w->seen) w->sure = ++w->passed;
         }
         if (v->role & IS_LIVES && more < 0) lost = 1;
         if (v->role & IS_HEALTH && ask->full > 0 && now <= ask->full) health = (float)(now > 0 ? now : 0) / (float)ask->full;

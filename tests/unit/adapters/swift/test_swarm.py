@@ -101,6 +101,33 @@ def test_a_place_that_was_seen_before_is_no_new_one_and_is_looked_on_through(
 
 
 @needs_opencl
+@pytest.mark.parametrize(("depth", "through"), [(2, False), (3, True)])
+def test_a_way_that_ends_short_of_the_new_place_is_not_said_to_get_there(
+    swarm: Swarm, depth: int, through: bool
+) -> None:
+    # T-848: it is given two moves long, as the place was only got to in what is looked at beyond
+    asked = ask(pads=1, count_at=(POSITION, -1), stretch=8, settled=1, place_ground=4)
+    begin = waiting(at_16=100), way(placed=(1, 0), between=1)
+    found = swarm.beam(asked, np.array([RIGHT]), *begin, width=4, depth=depth, beyond=2)
+    assert [f.through for f in found] == [through]
+    assert (len(found[0].moves) > 2) == through
+
+
+@needs_opencl
+@pytest.mark.parametrize("seen", [0, 1])
+def test_a_level_that_was_seen_before_is_no_new_place(swarm: Swarm, seen: int) -> None:
+    asked = ask(pads=1, values=1, level=5)
+    asked["value"][0] = (4, A_PRESSES, 1, ord("u"), 1, 0, 0)
+    begin = waiting(at_16=100), way(seen=seen)
+    # one press a frame: three, at most, are a level
+    found = swarm.beam(asked, np.array([A]), *begin, width=4, depth=1)
+    assert [f.sure for f in found] == [0]
+    asked["hold"] = 2
+    found = swarm.beam(asked, np.array([A]), *begin, width=4, depth=1)
+    assert [f.sure for f in found] == [1 - seen]
+
+
+@needs_opencl
 def test_a_way_that_ends_the_go_is_none(swarm: Swarm) -> None:
     # a life is lost where the count of A presses goes down; and here a byte that Left takes
     # one from counts the lives

@@ -116,13 +116,15 @@ def state_type(wram: int, board: int) -> np.dtype[Any]:
 @dataclass(frozen=True)
 class Found:
     """A way on: from which of the moments, by which moves, what it is worth with and without
-    care, and the places it had got to."""
+    care, and the places it had got to (``through``: another one on the way itself, not only in
+    what was looked at beyond it)."""
 
     begin: int
     moves: tuple[int, ...]
     careful: float
     plain: float
     sure: int
+    through: bool = False
 
 
 def opencl() -> Any:
@@ -558,7 +560,13 @@ def _ways_back(
             continue
         child = last[order[k]]
         out.append(
-            Found(*key, float(child["careful"]), float(child["plain"]), int(child["alive"]) - 1)
+            Found(
+                *key,
+                float(child["careful"]),
+                float(child["plain"]),
+                int(child["alive"]) - 1,
+                through,
+            )
         )
         if len(out) >= most:
             break

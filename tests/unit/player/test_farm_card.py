@@ -11,9 +11,12 @@ from pathlib import Path
 import pytest
 from made_card import EngineSpikes, MadeCard
 from spike_farm import Copies, farm_of, stop_every_farm, store_of, wait_for
+from spike_game import MAP
 
 from ai_goblin_gamer.player.farm import Farm
-from ai_goblin_gamer.player.scout import Scout
+from ai_goblin_gamer.player.practice_env import PracticeEnv
+from ai_goblin_gamer.player.rounds import Reached
+from ai_goblin_gamer.player.scout import Scout, Way
 
 
 @pytest.fixture(autouse=True)
@@ -96,3 +99,21 @@ def test_copies_of_another_kind_have_no_card(tmp_path: Path) -> None:
     wait_for(lambda: farm._searches >= 1 and farm.status().frames > 0)
     assert farm._scout is None
     assert farm.status().state != "failed"
+
+
+def test_places_counted_another_way_are_new_to_the_card_again(tmp_path: Path) -> None:
+    # T-848: what it was told of a place goes by the place's number
+    farm, _ = helped(tmp_path, MadeCard())
+    game = EngineSpikes()
+    game.connect()
+    game.take_over()
+    env = PracticeEnv(game, MAP, game.save_state())
+    env.reset(at_start=True, idle=0)
+    moment = env.moment()
+    scout = farm._scout = Scout(MadeCard(), Path("a game"))
+    scout.got_to(Way(Reached(moment, 0.0), (0,), new=True), moment)
+    farm._new_search([moment], farm._search_known)
+    assert scout._seen == {0}
+    farm._new_search([moment], (*farm._search_known, 7))
+    assert scout._seen == set()
+    scout.close()

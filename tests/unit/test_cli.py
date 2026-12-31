@@ -124,11 +124,12 @@ def test_self_check_in_process(
         "PASS  Value maps",
         "PASS  Learning engine",
         "PASS  Practice program",
+        "PASS  Graphics card search",  # new (T-844)
         "PASS  Data folder",
     ]
     assert str(folder) in lines[-2]
-    # was: "All 6 checks passed." (T-621a), "All 8 checks passed." (T-768)
-    assert lines[-1] == "All 9 checks passed."
+    # was: "All 6 checks passed." (T-621a), "All 8 checks passed." (T-768), "All 9" (T-844)
+    assert lines[-1] == "All 10 checks passed."
     assert tree(tmp_path) == []
 
 
@@ -145,8 +146,8 @@ def test_self_check_failing_exits_1(
         == f"FAIL  Data folder: {file} is a file, not a folder, so notebooks can't be kept there"
     )
     # was: 5 passes, "1 of 6 checks failed." (T-621a)
-    assert sum(line.startswith("PASS  ") for line in lines) == 8  # was: 7 (T-816)
-    assert lines[-1] == "1 of 9 checks failed."  # was: "1 of 8" (T-816)
+    assert sum(line.startswith("PASS  ") for line in lines) == 9  # was: 7 (T-816), 8 (T-844)
+    assert lines[-1] == "1 of 10 checks failed."  # was: "1 of 8" (T-816), "1 of 9" (T-844)
     assert file.read_text(encoding="utf-8") == "not a folder"
 
 
@@ -176,11 +177,12 @@ def test_self_check_in_a_new_process(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     lines = result.stdout.splitlines()
-    assert len(lines) == 11  # the heading, nine checks and the summary (was: 8, T-621a; 10, T-768)
+    # the heading, ten checks and the summary (was: 8, T-621a; 10, T-768; 11, T-844)
+    assert len(lines) == 12
     assert all(line.startswith("PASS  ") for line in lines[1:-1])
     assert str(tmp_path / "AIGoblinGamer" / "notebooks") in lines[-2]
-    # was: "All 6 checks passed." (T-621a), "All 8 checks passed." (T-768)
-    assert lines[-1] == "All 9 checks passed."
+    # was: "All 6 checks passed." (T-621a), "All 8 checks passed." (T-768), "All 9" (T-844)
+    assert lines[-1] == "All 10 checks passed."
     assert tree(tmp_path) == []
 
 

@@ -49,6 +49,8 @@ SECONDS = 10.0  # that a look may take
 LONGER = 5  # times as long, where the way on is hard to find
 BEYOND = 24  # moves: a way is given as far as those lead that live so much longer
 WAYS = 12
+# So many moves altogether, each try as long as the longest: else it would take minutes.
+MOVES_MOST, PAIRS_LEAST = 12_000, 16
 LESS_BITS = 3  # of the player's place: eight pixels are one place
 EARLIER = 24  # tries of each of the places it was made ready for before that it is shown again
 PLACES = 6  # so many of them
@@ -80,6 +82,16 @@ def alike(
     everything = np.ones(RAM_SIZE, bool)
     everything[0x100:0x200] = False
     return float(same[:, everything].mean()), float(same[:, list(matters)].all(axis=1).mean())
+
+
+class _NotNowError(Exception):
+    """Getting ready is broken off: practice was paused or ended, or it took too long."""
+
+
+def _some(pairs: Sequence[Pair], most: int) -> list[Pair]:
+    """At most so many of them, from first to last."""
+    step = -(-len(pairs) // max(1, most))
+    return list(pairs[:: max(1, step)])
 
 
 class _Hand:
@@ -148,7 +160,9 @@ class Scout:
     @property
     def ready(self) -> bool:
         """Whether it can be asked now."""
-        return self.fits is True and not self._readying and not self._closed and not self._paused
+        if self._readying:  # first, as it may find just now that the card does not answer
+            return False
+        return self.fits is True and not self._closed and not self._paused
 
     @property
     def _readying(self) -> bool:
@@ -175,53 +189,59 @@ class Scout:
         pairs = [pair for pair in pairs if len(pair[1].moment.moves) > len(pair[0].moment.moves)]
         if not pairs or self._closed or self._paused or self._readying:
             return
-        step = max(1, len(pairs) // PAIRS_MOST)
         matters = _matters(env)
         pads, hold, moves = pads_of(env), env.hold, _held_for(env)
-        some = pairs[::step][:PAIRS_MOST]
+        by_place: dict[int, list[Pair]] = {}
+        for pair in pairs:
+            by_place.setdefault(pair[0].moment.passed, []).append(pair)
+        some = [pair for of in by_place.values() for pair in _some(of, PAIRS_MOST // len(by_place))]
         # What it was converted by before is part of it again: a search goes back to such places.
-        earlier = [pair for shown in self._shown.values() for pair in shown]
-        for place in {before.moment.passed for before, _ in some}:
-            here = [pair for pair in some if pair[0].moment.passed == place]
-            self._shown.pop(place, None)
-            self._shown[place] = here[:: max(1, len(here) // EARLIER)][:EARLIER]
-        while len(self._shown) > PLACES:
-            del self._shown[next(iter(self._shown))]
+        some += [pair for shown in self._shown.values() for pair in shown]
+        longest = max(len(r.moment.moves) - len(before.moment.moves) for before, r in some)
+        some = _some(some, max(PAIRS_LEAST, MOVES_MOST // longest))
         self._again_at, turn = float("inf"), self._turn
         self._due = self._clock() + READY_MOST
         self._readied = self._hand.submit(
-            lambda: self._ready([*some, *earlier], matters, pads, hold, moves, turn)
+            lambda: self._ready(some, by_place, matters, pads, hold, moves, turn)
         )
 
     def _ready(
         self,
         pairs: Sequence[Pair],
+        by_place: dict[int, list[Pair]],
         matters: list[int],
         pads: Any,
         hold: int,
         moves: list[int],
         turn: int,
     ) -> None:
+        def wanted() -> None:
+            if turn != self._turn or self._paused or self._closed:
+                raise _NotNowError
+
         try:
             began = self._clock()
+            wanted()
             if not self._name:
                 self._name = self._card.open(self._game)
+                wanted()
             begins = [kept(before.moment) for before, _ in pairs]
             made = [r.moment.moves[len(before.moment.moves) :] for before, r in pairs]
             most = max(map(len, made))
             played = np.array([[*m, *[0] * (most - len(m))] for m in made])
             presses = pads[played].repeat(hold, axis=1)
             share = self._card.convert(begins, presses)
+            wanted()
             ends = np.array([len(m) * hold for m in made])
             frames, there = self._card.ends(begins, presses, ends)
             here = np.array([np.frombuffer(r.moment.memory, np.uint8) for _, r in pairs])
             there[frames < ends] = ~here[frames < ends]  # it could not go on
             plain, mattering = alike(there, here, matters)
             fits = plain >= PLAIN_ALIKE and mattering >= MATTERS_ALIKE
-            if turn != self._turn:
-                return  # it took too long, and was given up on
+            wanted()
             if fits:
-                self._niches = self._steered(begins[:: max(1, len(begins) // 8)], pads, moves)
+                some = begins[:: max(1, len(begins) // 8)]
+                self._niches = self._steered(some, pads, moves, wanted)
             _LOG.info(
                 "The graphics card (%s) %s this game: %.1f%% of its memory came out the same in "
                 "%d tries, and all that counts in %.0f%% of them; %.1f%% converted, in %.0f "
@@ -234,17 +254,26 @@ class Scout:
                 100 * share,
                 self._clock() - began,
             )
+            for place, tries in by_place.items():
+                self._shown.pop(place, None)
+                self._shown[place] = _some(tries, EARLIER)
+            while len(self._shown) > PLACES:
+                del self._shown[next(iter(self._shown))]
             self.fits = fits
             if not fits:
                 self._card.end()
+        except _NotNowError:
+            if turn == self._turn and not self.fits:
+                self._again_at = self._clock()  # it still has to be made ready
         except Exception as exc:  # nothing that goes wrong here may stop the practice
             if turn == self._turn:
                 self._gone(exc)
 
     def _steered(
-        self, held: Sequence[Kept], pads: Any, moves: list[int]
+        self, held: Sequence[Kept], pads: Any, moves: list[int], wanted: Callable[[], None]
     ) -> tuple[tuple[int, int], ...]:
         def hold(move: int) -> Any:
+            wanted()
             return self._card.show(held, np.full((len(held), FRAMES), pads[move], np.uint8))[1]
 
         still, left, right, *others = (hold(move) for move in moves)
@@ -266,6 +295,7 @@ class Scout:
     def _late(self) -> None:
         """What it was asked is not answered: whoever waits for that is left to it."""
         self._turn += 1
+        self._dropped.set()
         self._looking = self._readied = None
         self._hand.close()
         self._hand = _Hand()
@@ -314,6 +344,7 @@ class Scout:
                 rest=rest,
             )
             pace = self._card.pace()
+            self._fails = 0
             with self._lock:
                 self._looks, self._gave = self._looks + 1, self._gave + len(found)
                 self._pace = pace

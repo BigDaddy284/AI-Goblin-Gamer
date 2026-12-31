@@ -363,8 +363,10 @@ class Search:
         if scout is None:
             return
         held = {reached.number: reached for reached in self._rounds[-1]}
-        if scout.wants or scout.wants_of(max(r.moment.passed for r in held.values())):
-            pairs: list[Pair] = [(held[r.parent], r) for r in found if r.parent in held]
+        pairs: list[Pair] = [(held[r.parent], r) for r in found if r.parent in held]
+        # Of a place that nothing came out of alive there is nothing to show.
+        places = {before.moment.passed for before, _ in pairs}
+        if places and (scout.wants or scout.wants_of(max(places))):
             scout.get_ready(pairs, envs[0])
 
     def _plan(self, count: int) -> list[_Job]:

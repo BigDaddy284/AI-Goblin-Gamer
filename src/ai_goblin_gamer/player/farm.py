@@ -638,7 +638,9 @@ class Farm:
         paid: float = 0.0,
         came_by: Sequence[Moment] = (),
     ) -> Search:
-        if self._search is not None:
+        if known != self._search_known:
+            self._no_foe = set()  # the floors are counted another way now
+        elif self._search is not None:
             self._no_foe |= self._search.nothing_on
         self._searches += 1
         self._search_known, self._begun_on = known, on
@@ -665,6 +667,8 @@ class Farm:
             self._scout.rest = self._rest
             if not self._running.is_set():
                 self._scout.pause()
+                if self._running.is_set():  # just now
+                    self._scout.resume()
         if self._scout is not None:
             self._scout.drop()
         return self._scout

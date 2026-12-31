@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -25,6 +26,8 @@ from ai_goblin_gamer.player.scout import (
     LATE,
     LATE_BY,
     LONGER,
+    MOVES_MOST,
+    PAIRS_LEAST,
     PLACES,
     READY_MOST,
     SECONDS,
@@ -374,6 +377,96 @@ def test_nothing_is_asked_while_it_is_paused() -> None:
     scout.close()
 
 
+def test_pausing_breaks_off_getting_ready_and_it_is_made_ready_after() -> None:
+    card, clock, env = MadeCard(), Clock(), copy_of()
+    scout = Scout(card, GAME, clock=clock)
+    begun, go_on, convert = threading.Event(), threading.Event(), card.convert
+
+    def slow(held: object, pads: object) -> float:
+        begun.set()
+        assert go_on.wait(30)
+        return convert(held, pads)  # type: ignore[arg-type]
+
+    card.convert = slow  # type: ignore[method-assign]
+    scout.get_ready(tries_of(env), env)
+    assert begun.wait(30)
+    scout.pause()
+    go_on.set()
+    assert scout._readied is not None
+    scout._readied.result(30)
+    assert card.asked == ["open", "convert"]  # the step it was at, and no further
+    scout.resume()
+    assert scout.wants
+    scout.get_ready(tries_of(env), env)
+    scout._readied.result(30)
+    assert scout.ready
+    assert not scout.wants
+    # The same at a new place: it goes on as it was, and still wants to see that one.
+    begun.clear()
+    go_on.clear()
+    scout.get_ready(tries_of(env, 1), env)
+    assert begun.wait(30)
+    scout.pause()
+    go_on.set()
+    scout._readied.result(30)
+    scout.resume()
+    assert scout.ready
+    assert scout.wants_of(1)
+    scout.close()
+
+
+def test_what_waited_behind_a_question_never_answered_is_not_asked() -> None:
+    card, clock = MadeCard(), Clock()
+    scout, env = got_ready(card, clock)
+    card.hangs = "beam"
+    begin = Reached(env.moment(), 0.0)
+    scout.look([begin], env, care=1.0, depth=4, worths=WORTHS, foe=None)
+    while card.asked[-1] != "beam":
+        time.sleep(0.005)
+    scout.drop()
+    old, asked = scout._hand, len(card.asked)
+    scout.get_ready(tries_of(env, 1), env)
+    clock.now = READY_MOST + 1
+    assert not scout.ready
+    assert scout._hand is not old
+    done = threading.Event()
+    old._queue.put(done.set)  # after what waited there: it is closed, but this is not asked
+    time.sleep(0.2)
+    assert len(card.asked) == asked
+    scout.close()
+
+
+def test_long_tries_are_shown_in_smaller_numbers() -> None:
+    card, clock, env = MadeCard(), Clock(), copy_of()
+    scout = Scout(card, GAME, clock=clock)
+    long = [(a, replace(b, moment=replace(b.moment, moves=(0,) * 384))) for a, b in tries_of(env)]
+    scout.get_ready(long * 64, env)
+    assert scout._readied is not None
+    scout._readied.result(60)
+    assert PAIRS_LEAST <= card.shown[0] <= MOVES_MOST / 384
+    scout.close()
+
+
+def test_a_place_that_nobody_gets_out_of_alive_is_not_asked_about_again(
+    pool: ThreadPoolExecutor,
+) -> None:
+    card, clock = MadeCard(), Clock()
+    scout, env = got_ready(card, clock)
+    search = Search([env.moment()], foe=NOBODY, scout=scout)
+    (begin, end), (lost, _) = tries_of(env)[0], tries_of(env, 1)[0]
+    search._rounds[-1] = [replace(begin, number=1), replace(lost, number=2)]
+    for _ in range(3):
+        search._show_scout([replace(end, number=3, parent=1)], [env])
+        assert scout._readied
+        scout._readied.result(30)
+    assert card.asked.count("convert") == 1
+    search._show_scout([replace(end, number=4, parent=2)], [env])  # and once one does
+    assert scout._readied
+    scout._readied.result(30)
+    assert card.asked.count("convert") == 2
+    scout.close()
+
+
 def test_what_it_was_made_ready_for_before_is_part_of_it_again() -> None:
     card, clock = MadeCard(), Clock()
     scout, env = got_ready(card, clock)
@@ -382,7 +475,7 @@ def test_what_it_was_made_ready_for_before_is_part_of_it_again() -> None:
         assert scout._readied is not None
         scout._readied.result(30)
         assert not scout.wants_of(place)
-    assert card.shown[:3] == [1, 40 + 1, 40 + 1 + EARLIER]
+    assert card.shown[:3] == [1, 40 + 1, 40 + 1 + 20]  # every second
     assert card.shown[-1] <= 40 + PLACES * EARLIER
     assert scout.wants_of(0)  # and what is too long ago is forgotten
     scout.close()

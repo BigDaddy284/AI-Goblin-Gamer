@@ -543,6 +543,29 @@ def test_a_floor_it_is_stuck_on_is_begun_again_so_many_times() -> None:
     assert search.over
 
 
+def test_a_floor_begun_again_can_still_be_gone_back_from() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY)
+    search._judge([at(begin, 20.0 + 2 * n, memory=bytes([n])) for n in range(3)])
+    search._judge([arrived(begin, 0.0), at(begin, 30.0, memory=b"beside")])
+    for _ in range(search_module.AGAIN):  # every try from its beginning dies, every time
+        assert search.now[0].moment.passed == 1
+        for _ in range(search_module.GIVE_UP - 1):
+            search._judge([])
+        assert all(reached.moment.passed == 0 for reached in search.now)  # the floor before
+        search._judge([])
+        assert not search.over
+
+
+def test_a_floor_may_be_got_through_the_second_time() -> None:
+    search, way_in = on_the_second_floor()
+    gives_up(search)
+    won = arrived(way_in.moment, 0.0)
+    search._judge([won])
+    assert search.now[0] is won
+    assert search.best is won
+
+
 def test_every_floor_has_its_own_count_of_beginning_again() -> None:
     search, way_in = on_the_second_floor()
     for _ in range(search_module.AGAIN):

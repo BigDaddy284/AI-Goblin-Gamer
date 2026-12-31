@@ -181,6 +181,7 @@ class Search:
         self._far = self.best  # the best of this floor since it was last begun
         self._since = 0  # the moves when it was
         self._again = 0  # times this floor was given up on and begun again
+        self._led_here: list[list[Reached]] = []  # the rounds kept from before this floor
         # How far on this floor it has been, whatever that cost; and how far when it last
         # began to count the times below.
         self._most = self._place = _got(self.best)
@@ -381,7 +382,7 @@ class Search:
                 return
             if self.stuck >= GIVE_UP and self._again < AGAIN and self._floor[0].moment.passed:
                 self._again += 1
-                self._rounds = [list(self._floor)]
+                self._rounds = [*self._led_here, list(self._floor)]
                 self._begin_floor(max(self._floor, key=worth))
                 return
             self._back_up(min(BACK_MOST, 2 * self.stuck))
@@ -438,7 +439,7 @@ class Search:
         begin = self._begun(end)
         lost = 0.0 if begin is None else end.moment.hurt_at_most - begin.moment.hurt
         if lost > CLEAN and len(self._arrivals) < FLOOR_TRIES:
-            self._rounds = [list(self._floor)]
+            self._rounds = [*self._led_here, list(self._floor)]
             self._begin_floor(max(self._floor, key=worth))
         else:
             self._go_on()
@@ -452,7 +453,8 @@ class Search:
             return (-end.moment.passed, end.moment.hurt_at_most, len(end.moment.moves))
 
         ways = sorted(self._arrivals, key=good)
-        self._rounds = [*self._before[:1], *self._before[1:][-ROUNDS_KEPT + 2 :], ways]
+        self._led_here = [*self._before[:1], *self._before[1:][-ROUNDS_KEPT + 2 :]]
+        self._rounds = [*self._led_here, ways]
         beside = [r for r in self._before[-1] if r.moment.passed == ways[0].moment.passed]
         self._floor = [*ways, *beside]
         self._arrivals, self._before, self._again = [], [], 0

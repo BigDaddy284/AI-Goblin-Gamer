@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pickle
+from concurrent.futures import ThreadPoolExecutor
+from typing import ClassVar
+
 import numpy as np
 import pytest
 from door_game import (
@@ -15,10 +19,20 @@ from door_game import (
     rewards,
     through_the_door,
 )
-from room_game import HIGH, LIVES, START_X, WIDE
+from room_game import HIGH, LIVES, SCORE, START_X, START_Y, WIDE
 
-from ai_goblin_gamer.adapters import ScreenImage
-from ai_goblin_gamer.player.practice_env import LIFE_REWARD, PLACE_SURE, SPOT_EVERY, PracticeEnv
+from ai_goblin_gamer.adapters import ScreenImage, StateHandle
+from ai_goblin_gamer.adapters.base import SharesStates
+from ai_goblin_gamer.core import Frame
+from ai_goblin_gamer.player import search as search_module
+from ai_goblin_gamer.player.practice_env import (
+    ALIKE_MOST,
+    LIFE_REWARD,
+    PLACE_SURE,
+    SPOT_EVERY,
+    PracticeEnv,
+)
+from ai_goblin_gamer.player.search import Search
 
 
 @pytest.mark.parametrize("way", ["Right", "Left"])
@@ -275,13 +289,96 @@ def test_a_count_may_stand_still_from_one_place_to_the_next() -> None:
     assert [further for further, _ in placed(env, 3)] == [0, 0, 1]
 
 
-def test_what_changes_within_a_place_does_not_count_the_floors() -> None:
-    env, game = floors(4, 5, 6)
+@pytest.mark.parametrize("after", [0, 1, PLACE_SURE - 1, PLACE_SURE, 3 * PLACE_SURE])
+@pytest.mark.parametrize("back", [False, True])
+def test_what_changes_while_a_place_shows_does_not_count_the_floors(after: int, back: bool) -> None:
+    env, game = floors(4, 5, 5)
     through_the_door(env)
-    game.ram[NUMBER] = 9
-    rewards(env, PLACE_SURE)
-    game.ram[NUMBER] = 5
+    rewards(env, after)
+    game.ram[NUMBER] = 6  # points, or things picked up: the search would do it in every place
+    rewards(env, 1)
+    if back:
+        game.ram[NUMBER] = 5
+        game.numbers = [6]
+    else:
+        game.numbers = [6]
     assert placed(env, 1) == [(0, 1 / 3)]
+
+
+def test_a_count_of_the_doors_gone_through_is_no_way_on_for_ever() -> None:
+    env, _ = floors(*range(4, 4 + ALIKE_MOST + 4))
+    found = placed(env, ALIKE_MOST + 3)
+    assert max(further for further, _ in found) == ALIKE_MOST
+    assert [share for _, share in found[-2:]] == [1 / 2, 1 / 3]
+
+
+class Shared(Doors, SharesStates):
+    """Its save states can go to another copy."""
+
+    def _do_give_state(self, handle: StateHandle) -> tuple[bytes, Frame]:
+        return pickle.dumps((self.states[handle.id], self.kept[handle.id])), Frame(self.frame)
+
+    def _do_take_state(self, content: bytes, frame: Frame) -> StateHandle:
+        handle = self._do_save_state()
+        self.states[handle.id], self.kept[handle.id] = pickle.loads(content)
+        return handle
+
+
+def test_the_count_goes_with_a_moment_to_another_copy() -> None:
+    env, other = (practice(Shared((START_X,) * 2, numbers=(4, 5, 6))) for _ in range(2))
+    through_the_door(env)
+    other.go_to(pickle.loads(pickle.dumps(env.moment())))  # as it goes to another program
+    assert placed(other, 1) == [(1, 1.0)]
+
+
+def test_a_search_goes_round_by_a_door_for_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Points can be gathered in each round, and their digits are bytes that go up by one."""
+
+    class Scored(Shared):
+        """Behind the door it always begins with the same picture, and stands for a moment."""
+
+        waits = 0
+        wait_of: ClassVar[dict[str, int]] = {}
+
+        def _do_advance_frames(self, count: int) -> None:
+            for _ in range(count):
+                if self.blank:
+                    self.y, self.waits = START_Y, 20
+                    self.shown = (self.x, self.y)
+                    self._count()
+                held = self.held
+                if not self.blank and self.waits:
+                    self.waits, self.held = self.waits - 1, frozenset()
+                super()._do_advance_frames(1)
+                self.held = held
+            points = int.from_bytes(self.ram[SCORE : SCORE + 2], "little")
+            self.ram[NUMBER], self.ram[NUMBER + 1] = points // 1000 % 10, points // 10000
+
+        def _do_give_state(self, handle: StateHandle) -> tuple[bytes, Frame]:
+            content, frame = super()._do_give_state(handle)
+            return pickle.dumps((content, self.waits)), frame
+
+        def _do_take_state(self, content: bytes, frame: Frame) -> StateHandle:
+            inner, waits = pickle.loads(content)
+            handle = super()._do_take_state(inner, frame)
+            self.wait_of[handle.id] = waits
+            return handle
+
+        def _do_load_state(self, handle: StateHandle) -> None:
+            super()._do_load_state(handle)
+            self.waits = self.wait_of.get(handle.id, 0)
+
+    monkeypatch.setattr(search_module, "TRIES", 24)
+    env = practice(Scored((START_X,) * 400))
+    env.reset(at_start=True, idle=0)
+    names = {"P1 Left"}
+    left = next(i for i, m in enumerate(env.moves) if {b.name for b in m} == names)
+    search = Search([env.moment()], seed=1)
+    with ThreadPoolExecutor(1) as pool:
+        for _ in range(12):
+            search.round([env], lambda seen, heat: left, pool)
+    assert len(search.best.moment.moves) > 20
+    assert max(reached.moment.passed for reached in search.now) == 0
 
 
 def test_the_count_goes_with_a_try_that_begins_at_a_kept_moment() -> None:

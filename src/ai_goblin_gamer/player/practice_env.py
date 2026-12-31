@@ -127,6 +127,7 @@ PLACE_SURE = 60
 POINTS_MOST = 5.0
 STRETCH = 8.0
 OUT = 255  # of a byte that can't be what counts the floors (T-838)
+ALIKE_MOST = 8  # floors counted that way with none between that looks new: doors may be counted too
 NEXT_FOE = 64.0  # of ground: a foe's health full again counts as another's this much further on
 COUNTED, MOSTLY = 4, 0.75  # health lost so often in a row, mostly with points: counted off
 HELD = 15  # moves for which one with another number stands at it: then that is all of theirs
@@ -217,22 +218,23 @@ def _count_moved(count: GroundCount, before: bytes, now: bytes) -> int:
 class _Climb:
     """Which bytes of the memory may count a game's floors (T-838): from the beginning of one
     place of a try to the beginning of the next they have only ever stayed or gone up by one,
-    and within a place they stayed. Found anew in every try. What tells the room a door leads
-    to is out once the way leads back."""
+    and they never were another number while a place showed. Points and things picked up are out
+    that way, and so is what tells the room a door leads to, once the way leads back. A game
+    may count the doors gone through as well: that is told from floors by nothing here, and
+    counts only ALIKE_MOST times."""
 
     began: npt.NDArray[np.uint8]  # the memory as this place began
     rose: npt.NDArray[np.uint8]  # how often each byte went up so far, up to 2; or OUT
-    sure: bool = False  # were those that change within this place taken out?
+    alike: int = 0  # floors told by it since a place that looked new
 
     @classmethod
     def of(cls, memory: bytes) -> _Climb:
         began = np.frombuffer(memory, np.uint8)
         return cls(began, np.zeros_like(began))
 
-    def lasted(self, memory: bytes) -> _Climb:
-        """This place has lasted: whatever changed in it counts no floors."""
-        stayed = np.frombuffer(memory, np.uint8) == self.began
-        return replace(self, rose=np.where(stayed, self.rose, np.uint8(OUT)), sure=True)
+    def shows(self, memory: bytes) -> None:
+        """One more move in this place, which shows: whatever changed counts no floors."""
+        self.rose[np.frombuffer(memory, np.uint8) != self.began] = OUT
 
     def next(self, memory: bytes) -> tuple[_Climb, bool]:
         """At the next place: and whether a byte that went up before went up again. Once may
@@ -242,7 +244,10 @@ class _Climb:
         counted = bool((up & (self.rose > 0)).any())
         rose = np.where(up, np.minimum(self.rose, 1) + 1, self.rose)
         rose = np.where(up | (now == self.began), rose, OUT).astype(np.uint8)
-        return _Climb(now, rose), counted
+        return replace(self, began=now, rose=rose), counted and self.alike < ALIKE_MOST
+
+    def copy(self) -> _Climb:
+        return replace(self, rose=self.rose.copy())
 
 
 @dataclass(slots=True)
@@ -274,15 +279,15 @@ class _Ground:
         kept = replace(self)
         kept.place, kept.far, kept.placed = self.place[:], self.far[:], self.placed[:]
         kept.front = self.front[:]
+        kept.climb = None if self.climb is None else self.climb.copy()
         kept.begun, kept.tops = self.begun[:], dict(self.tops)
         return kept
 
     def last(self, memory: bytes) -> None:
         """One more move was made here."""
         self.lasted += 1
-        climb = self.climb
-        if climb is not None and not climb.sure and self.lasted >= PLACE_SURE and not self.between:
-            self.climb = climb.lasted(memory)
+        if self.climb is not None and not self.between:
+            self.climb.shows(memory)
         if self.lasted >= PLACE_SURE or max(self.far) >= PLACE_GROUND:
             self.sure = self.passed
 
@@ -998,6 +1003,7 @@ class PracticeEnv:
         to be paid for ever, and a later floor that looks like an earlier one still pays.
         Where the game itself counts its floors, such a one is as new as any (T-838)."""
         begun, times, passed = self._here.begun, 1, self._here.passed
+        looks_known = False
         climb, counted = self._here.climb, False
         if climb is not None:
             climb, counted = climb.next(self._ram)
@@ -1006,6 +1012,7 @@ class PracticeEnv:
                 times = 1 if counted else before + 1
                 begun[n] = (like, times)
                 passed += counted
+                looks_known = True
                 break
         else:
             begun.append((picture, 1))
@@ -1014,7 +1021,8 @@ class PracticeEnv:
         self._here = _Ground(
             placed=placed, begun=begun, share=1 / times, passed=passed, sure=self._here.sure
         )
-        self._here.climb = climb
+        if climb is not None:
+            self._here.climb = replace(climb, alike=climb.alike + counted if looks_known else 0)
 
     def _same_place(self, screen: ScreenImage, picture: Picture) -> bool:
         """Whether the picture that is back shows the place it showed before it went plain (a

@@ -72,6 +72,9 @@ FURTHER_ON = 20.0  # pay: only so much further is it another place, with other w
 FOE_WORTH = 150.0
 LONGEST = 24_000  # moves: a search whose way is this long is over (27 minutes of play)
 GIVE_UP = 8  # times in a row of going back with nothing new to show for it
+# T-837: then a floor that was come to from another is begun again, so many times, before the
+# search is over. (A new one begins at the starting point, and has all the floors before to do.)
+AGAIN = 3
 BACK_MOST = 20  # rounds
 ROUNDS_KEPT = 60  # to go back to, and where it began: up to 150 MB
 # T-831: a floor (a new place) got through with hits is worked over (``Backwards``). When it has
@@ -177,6 +180,7 @@ class Search:
         self._before: list[list[Reached]] = []  # the rounds that led to the first way through
         self._far = self.best  # the best of this floor since it was last begun
         self._since = 0  # the moves when it was
+        self._again = 0  # times this floor was given up on and begun again
         # How far on this floor it has been, whatever that cost; and how far when it last
         # began to count the times below.
         self._most = self._place = _got(self.best)
@@ -375,6 +379,11 @@ class Search:
             if self.stuck >= GIVE_UP and self._arrivals:
                 self._go_on()  # this floor is not got through again: as well as it was, then
                 return
+            if self.stuck >= GIVE_UP and self._again < AGAIN and self._floor[0].moment.passed:
+                self._again += 1
+                self._rounds = [list(self._floor)]
+                self._begin_floor(max(self._floor, key=worth))
+                return
             self._back_up(min(BACK_MOST, 2 * self.stuck))
 
     def _back_up(self, most: int) -> None:
@@ -446,7 +455,7 @@ class Search:
         self._rounds = [*self._before[:1], *self._before[1:][-ROUNDS_KEPT + 2 :], ways]
         beside = [r for r in self._before[-1] if r.moment.passed == ways[0].moment.passed]
         self._floor = [*ways, *beside]
-        self._arrivals, self._before = [], []
+        self._arrivals, self._before, self._again = [], [], 0
         self.best = ways[0]
         self._begin_floor(ways[0])
 

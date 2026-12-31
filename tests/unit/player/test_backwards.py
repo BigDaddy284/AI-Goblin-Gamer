@@ -515,6 +515,49 @@ def test_a_floor_that_is_not_got_through_again_is_gone_on_from_as_it_was(
     assert not search.over
 
 
+def on_the_second_floor() -> tuple[Search, Reached]:
+    begin = copy_of().moment()
+    search, way_in = Search([begin], foe=NOBODY), arrived(begin, 0.0)
+    search._arrived(way_in)
+    assert search.now[0] is way_in
+    return search, way_in
+
+
+def gives_up(search: Search) -> None:
+    """It gets a little further, and then nowhere for as often as it goes back."""
+    further = replace(search.now[0], paid=search.now[0].paid + 50, number=77)
+    search._judge([further])
+    for _ in range(search_module.GIVE_UP):
+        search._judge([])
+
+
+def test_a_floor_it_is_stuck_on_is_begun_again_so_many_times() -> None:
+    search, way_in = on_the_second_floor()
+    for _ in range(search_module.AGAIN):
+        gives_up(search)
+        assert not search.over
+        assert search.now == (way_in,)
+        assert (search.stuck, search.ahead) == (0, search_module.ROUND_MOVES)
+        assert search.best.paid == way_in.paid + 50  # what was found stays found
+    gives_up(search)
+    assert search.over
+
+
+def test_every_floor_has_its_own_count_of_beginning_again() -> None:
+    search, way_in = on_the_second_floor()
+    for _ in range(search_module.AGAIN):
+        gives_up(search)
+    search._arrived(arrived(way_in.moment, 0.0))
+    gives_up(search)
+    assert not search.over
+
+
+def test_on_the_first_floor_it_is_over_once_it_gives_up() -> None:
+    search = Search([copy_of().moment()], foe=NOBODY)
+    gives_up(search)
+    assert search.over
+
+
 def test_going_back_is_counted_by_the_floor_that_is_searched(pool: ThreadPoolExecutor) -> None:
     env = copy_of()
     search = Search([env.moment()])

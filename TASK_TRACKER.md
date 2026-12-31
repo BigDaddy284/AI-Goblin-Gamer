@@ -5129,3 +5129,4 @@ The user, 31 December: "Yes, allow it" to "Let the app read your NES game files,
 - **Objective:** hand T-840 to T-846 to the user as one build.
 - **Acceptance criteria:** the version is 0.2.0rc26 everywhere; whole suite, lint, format and types pass; fresh reviews; CI green on Windows and Linux; the Windows builds, whose self-check finds the card's part; GitHub tidied (rc26, rc25 and rc24 stay).
 - **Test plan:** `test_t729_version.py`.
+- **Handed over (31 December 2026):** the Windows builds of 8340272 (run 52983221337). The tests of that commit: on Linux with Python 3.11 6,461 passed and 3 failed, on Windows with Python 3.11 6,416 passed and the same 3 failed: tests of the self-check in `test_cli.py` that did not know its tenth check yet (T-844). They were corrected in e29b621, with "was:" notes; the app's own files are the same in both. The other two machines were stopped then, as all four run again for e29b621. `main` waits for that run.

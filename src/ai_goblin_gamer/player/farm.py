@@ -1107,6 +1107,9 @@ class Farm:
             self._search.moves,
             self._search.stuck,
         )
+        told = "" if self._scout is None else self._scout.tell()
+        if told:
+            _LOG.info("%s", told)
 
     def _say_found(self) -> None:
         """Write in the log what the copies have newly found of the game's ground (T-802),

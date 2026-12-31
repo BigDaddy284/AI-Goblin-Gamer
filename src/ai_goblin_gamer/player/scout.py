@@ -1,7 +1,7 @@
 """The scout (T-845): the search asks a graphics card for ways on, while its copies go on trying
 their own.
 
-A card plays thousands of times as many moves a second as the copies do. What it plays is the
+A card plays many times as many moves a second as the copies do. What it plays is the
 game's program converted, without a picture, so it only proposes: every way it finds is played
 again by a copy, on the emulator's own engine, and that is what the search goes by. Before it is
 asked at all, what the copies have just played is played on the card too, and the memory has to
@@ -95,6 +95,8 @@ class Scout:
         self._name = ""
         self._places: set[int] = set()  # the places it was made ready for
         self._came_out: list[bool] = []
+        self._looks = self._gave = self._played = self._well = 0  # since it last told
+        self._pace = 0.0
         self._closed = False
         self._lock = threading.Lock()
 
@@ -220,6 +222,10 @@ class Scout:
                 most=WAYS,
                 rest=rest,
             )
+            pace = self._card.pace()
+            with self._lock:
+                self._looks, self._gave = self._looks + 1, self._gave + len(found)
+                self._pace = pace
             return [(held[way.begin], way.moves) for way in found]
 
         self._looking = self._pool.submit(ways_on)
@@ -251,9 +257,22 @@ class Scout:
         """Whether a way that was given did not end the go when a copy played it. When nearly
         none does, the card does not play this game the same after all."""
         with self._lock:
+            self._played, self._well = self._played + 1, self._well + well
             self._came_out = [*self._came_out, well][-KEPT_OF:]
             if len(self._came_out) == KEPT_OF and sum(self._came_out) < KEPT_LEAST * KEPT_OF:
                 self._gone(AdapterError("its ways did not come out on the emulator's engine"))
+
+    def tell(self) -> str:
+        """How it did since it was last asked this, for the log; nothing if it did not look."""
+        with self._lock:
+            looks, gave, played, well = self._looks, self._gave, self._played, self._well
+            self._looks = self._gave = self._played = self._well = 0
+        if not looks:
+            return ""
+        return (
+            f"The graphics card looked {looks} times, at {self._pace:,.0f} frames a second, and "
+            f"gave {gave} ways; {well} of the {played} played did not end the go."
+        )
 
     def close(self) -> None:
         self._closed = True

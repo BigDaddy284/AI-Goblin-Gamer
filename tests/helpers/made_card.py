@@ -126,6 +126,9 @@ class MadeCard:
             found.append(Found(begin, tuple(moves), 0.0, 0.0, 0))
         return found[:most]
 
+    def pace(self) -> float:
+        return 1_234_000.0
+
     def stop(self) -> None:
         self.stopped = True
 

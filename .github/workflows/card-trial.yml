@@ -1,0 +1,29 @@
+name: Card trial (T-843, for one push)
+on:
+  push:
+    branches: ["claude/project-thread-1bflzk"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -e ".[dev,headless,learn]"
+      - name: The stand-in for a graphics card
+        shell: pwsh
+        run: |
+          $bin = python -c "import sys, pathlib; print(pathlib.Path(sys.prefix, 'Library', 'bin'))"
+          Get-ChildItem $bin | Select-Object Name
+          $key = 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name "$bin\intelocl64.dll" -Value 0 -PropertyType DWord | Out-Null
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - run: python -c "import pyopencl as cl; print([(p, p.get_devices()) for p in cl.get_platforms()])"
+      - run: pytest --durations=15 tests/unit/adapters/swift tests/unit/player/test_asking.py tests/unit/player/test_scout.py tests/unit/player/test_farm_card.py tests/unit/player/test_steered.py tests/gui/test_self_check.py tests/unit/ui/test_engine_copies.py

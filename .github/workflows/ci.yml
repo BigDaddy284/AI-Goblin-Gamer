@@ -31,6 +31,17 @@ jobs:
         run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Install
         run: python -m pip install -e ".[dev,headless,learn]"
+      - name: The stand-in for a graphics card (Windows; T-843)
+        # Intel's OpenCL for the processor comes with the packages, but Windows has to be told
+        # of it, in the registry: an administrator's programs don't go by the environment.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = python -c "import sys, pathlib; print(pathlib.Path(sys.prefix, 'Library', 'bin'))"
+          $key = 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name "$bin\intelocl64.dll" -Value 0 -PropertyType DWord | Out-Null
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Lint
         run: ruff check .
       - name: Format

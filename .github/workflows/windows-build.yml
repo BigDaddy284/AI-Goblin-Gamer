@@ -29,7 +29,7 @@ jobs:
       - name: Install
         run: python -m pip install . pyinstaller
       - name: Build
-        run: pyinstaller --noconfirm --onedir --name AIGoblinGamer --collect-data ai_goblin_gamer packaging/launch.py
+        run: pyinstaller --noconfirm --onedir --name AIGoblinGamer --collect-data ai_goblin_gamer --collect-all pyopencl --copy-metadata pytools packaging/launch.py
       - name: Assemble
         run: python packaging/assemble.py dist/AIGoblinGamer --out release
       - name: Self-check the unzipped copy
@@ -98,7 +98,7 @@ jobs:
       - name: Install
         run: python -m pip install . pyinstaller
       - name: Build
-        run: pyinstaller --noconfirm --onedir --name AIGoblinGamer --collect-data ai_goblin_gamer packaging/launch.py
+        run: pyinstaller --noconfirm --onedir --name AIGoblinGamer --collect-data ai_goblin_gamer --collect-all pyopencl --copy-metadata pytools packaging/launch.py
       - name: Assemble
         run: python packaging/assemble.py dist/AIGoblinGamer --out release --flavour gpu
       - name: Self-check the unzipped copy

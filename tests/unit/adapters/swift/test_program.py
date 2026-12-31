@@ -57,6 +57,7 @@ def test_a_game_goes_to_the_card_and_its_ways_come_back(card: CardProgram, tmp_p
     asked = ask(pads=3, count_at=(POSITION, -1), stretch=8)
     found = card.beam(asked, PADS, held, _ways(), depth=2, **HOW)
     assert found[0].moves in {(1, 1), (2, 2)}
+    assert card.pace() > 0
     assert game.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir()] == [game.name]
 

@@ -204,3 +204,21 @@ def test_a_look_dropped_before_it_began_is_never_begun() -> None:
     held.set()
     scout._pool.shutdown(wait=True)
     assert card.asked == []
+
+
+def test_it_tells_how_it_did_since_it_last_told(pool: ThreadPoolExecutor) -> None:
+    card, env = MadeCard(), copy_of()
+    scout = Scout(card, GAME)
+    assert scout.tell() == ""
+    begin = Reached(env.moment(), 0.0)
+    for _ in range(2):
+        scout.look([begin], env, care=1.0, depth=4, worths=(1.0, 1.0, 1.0), foe=None)
+        assert len(scout.found(30) or []) == 1
+    scout.came_out(True)
+    scout.came_out(False)
+    assert scout.tell() == (
+        "The graphics card looked 2 times, at 1,234,000 frames a second, and gave 2 ways; "
+        "1 of the 2 played did not end the go."
+    )
+    assert scout.tell() == ""
+    scout.close()

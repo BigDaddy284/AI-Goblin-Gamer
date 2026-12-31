@@ -70,6 +70,9 @@ class Card(Protocol):
         rest: float,
     ) -> list[Found]: ...
 
+    def pace(self) -> float:
+        """The game's frames it plays in a second, as last seen."""
+
     def stop(self) -> None:
         """Let go of the question that is being answered: it is answered with nothing."""
 
@@ -121,6 +124,9 @@ class _Served:
         swarm, states = self._held(held)
         return swarm.beam(ask, pads, states, ways, stop=self._stopped, **how)
 
+    def pace(self) -> float:
+        return 0.0 if self._swarm is None else float(self._swarm.speed)
+
 
 def _send(where: BinaryIO, what: object) -> None:
     said = pickle.dumps(what, protocol=pickle.HIGHEST_PROTOCOL)
@@ -161,7 +167,7 @@ def serve(asks: BinaryIO, answers: BinaryIO, *, stand_in: bool = False) -> None:
     while (asked := waiting.get()) is not None:
         name, given, how = asked
         try:
-            if name not in ("hello", "open", "convert", "show", "beam"):
+            if name not in ("hello", "open", "convert", "show", "beam", "pace"):
                 raise AdapterError(f"unknown question {name!r}")
             said = (True, getattr(served, name)(*given, **how))
         except Exception as exc:  # whatever it is, the app is told and goes on without a card
@@ -255,6 +261,9 @@ class CardProgram:
     ) -> list[Found]:
         found: list[Found] = self._ask("beam", ask, pads, list(held), ways, **how)
         return found
+
+    def pace(self) -> float:
+        return float(self._ask("pace"))
 
     def stop(self) -> None:
         program = self._program

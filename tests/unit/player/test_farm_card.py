@@ -3,6 +3,7 @@ card, and so does the end of practice. The corridor and the card are made up."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -32,13 +33,17 @@ def helped(folder: Path, card: MadeCard, **settings: float) -> tuple[Farm, list[
     return farm, scouts
 
 
-def test_the_farms_search_asks_the_card_and_lets_go_of_it_at_the_end(tmp_path: Path) -> None:
+def test_the_farms_search_asks_the_card_and_lets_go_of_it_at_the_end(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
     card = MadeCard()
     farm, scouts = helped(tmp_path, card)
     farm.start()
     wait_for(lambda: farm.status().state == "failed" or card.asked.count("beam") >= 3)
     assert farm.status().state != "failed"
     assert len(scouts) == 1
+    wait_for(lambda: "The graphics card looked " in caplog.text)
     farm.stop()
     assert card.closed
 

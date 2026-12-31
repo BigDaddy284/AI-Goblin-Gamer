@@ -26,6 +26,7 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
     "mypy>=1.10",
+    "numpy<2.6",  # the types of 2.6.0 make mypy take 40 minutes in place of half of one
     "lupa>=2.0",
     # Stand-ins for a graphics card in the tests (T-843): OpenCL on the processor.
     "pocl-binary-distribution>=3; sys_platform == 'linux'",

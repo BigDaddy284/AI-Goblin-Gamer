@@ -4,7 +4,8 @@
 the version, the offline guard, the window's toolkit, the JPEG encoder that videos use (a short
 video is written, read back and decoded), the EmuHawk script, the value maps, the learning
 engine (which says whether it learns on the graphics card or the processor, T-768), the
-program of its own that a practice copy runs as (T-816), and the data folder. Every check
+program of its own that a practice copy runs as (T-816), the one that asks the graphics card for
+the search (T-844; that there is no card is no fault), and the data folder. Every check
 runs even when an earlier one fails, so one run shows everything that is missing. Nothing is
 sent anywhere, and the data folder is left exactly as it was found.
 """
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 from ai_goblin_gamer import __version__
 from ai_goblin_gamer.adapters.bizhawk import GREETING, PROTOCOL_VERSION, bridge_script
 from ai_goblin_gamer.adapters.engine import try_program
+from ai_goblin_gamer.adapters.swift.program import card_line
 from ai_goblin_gamer.core import InvalidValueError, offline
 from ai_goblin_gamer.ui.avi import AviWriter, jpeg_size, read_avi
 from ai_goblin_gamer.ui.show_recorder import jpeg_bytes
@@ -38,8 +40,9 @@ SCRIPT = "EmuHawk script"
 MAPS = "Value maps"
 ENGINE = "Learning engine"
 PRACTICE = "Practice program"
+CARD = "Graphics card search"
 DATA = "Data folder"
-NAMES = (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, PRACTICE, DATA)
+NAMES = (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, PRACTICE, CARD, DATA)
 MAP_SYSTEMS = ("nes",)  # the systems whose value maps come with the app
 
 TEST_SIZE = (160, 120)  # the test window and the test video's frames
@@ -229,17 +232,18 @@ def self_check(
     maps: Callable[[], int] = shipped_maps,
     engine: Callable[[], str] = engine_line,
     practice: Callable[[], None] = try_program,
+    card: Callable[[], str] = card_line,
 ) -> list[Check]:
     """Run every check, in order, and return each one's answer.
 
     ``folder`` is the data folder the app keeps notebooks in. ``version``, ``encode``,
-    ``script``, ``maps``, ``engine`` and ``practice`` are the parts being checked; they are
-    parameters so a test can make one fail.
+    ``script``, ``maps``, ``engine``, ``practice`` and ``card`` are the parts being checked;
+    they are parameters so a test can make one fail.
     """
     if not isinstance(folder, Path):
         raise InvalidValueError(f"the data folder must be a Path, got {folder!r}")
-    if not all(callable(part) for part in (encode, script, maps, engine, practice)):
-        raise InvalidValueError("encode, script, maps, engine and practice must be callables")
+    if not all(callable(part) for part in (encode, script, maps, engine, practice, card)):
+        raise InvalidValueError("encode, script, maps, engine, practice and card must be callables")
     return [
         _run(VERSION, lambda: _check_version(version)),
         _run(OFFLINE, _check_offline),
@@ -249,6 +253,7 @@ def self_check(
         _run(MAPS, lambda: _check_maps(maps)),
         _run(ENGINE, lambda: _check_engine(engine)),
         _run(PRACTICE, lambda: _check_practice(practice)),
+        _run(CARD, card),
         _run(DATA, lambda: _check_data(folder)),
     ]
 

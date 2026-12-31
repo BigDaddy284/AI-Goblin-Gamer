@@ -43,6 +43,7 @@ from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Moment, Picture, PracticeEnv, gained
+from ai_goblin_gamer.player.scout import Scout, kept
 from ai_goblin_gamer.player.search import Reached, Search, worth
 from ai_goblin_gamer.player.ways import Way, Ways
 from ai_goblin_gamer.storage.busy import is_there, patiently
@@ -260,8 +261,13 @@ class Farm:
         close_copy: Callable[[int], None] | None = None,
         free_memory: Callable[[], int | None] = free_memory,
         pc_note: Callable[[], str] = pc_note,
+        scout: Callable[[], Scout] | None = None,
     ) -> None:
+        """``scout``: makes what asks the graphics card for ways, for copies whose moments it can
+        use (T-845)."""
         self._make = make_adapter
+        self._make_scout = scout
+        self._scout: Scout | None = None
         self._close_copy = close_copy
         self._free_memory = free_memory
         self._pc_note = pc_note
@@ -338,6 +344,9 @@ class Farm:
 
     def pause(self) -> None:
         self._running.clear()
+        scout = self._scout
+        if scout is not None:  # the card is wanted for something else, most likely
+            scout.drop()
 
     def resume(self) -> None:
         self._running.set()
@@ -356,6 +365,9 @@ class Farm:
     def set_rest(self, rest: float) -> None:
         _number(rest, "rest", 0.0, 1.0)
         self._rest = float(rest)
+        scout = self._scout
+        if scout is not None:
+            scout.rest = self._rest
 
     def status(self) -> FarmStatus:
         rate = self._session_frames / self._session_seconds * 3600 if self._session_seconds else 0.0
@@ -454,6 +466,9 @@ class Farm:
         finally:
             with contextlib.suppress(GoblinError):
                 self._save()
+            scout, self._scout = self._scout, None
+            if scout is not None:
+                scout.close()
             for index in list(self._copies):
                 self._close(index)
             self._state = "failed" if failed else "stopped"
@@ -616,8 +631,28 @@ class Farm:
     ) -> Search:
         self._searches += 1
         self._search_known, self._begun_on = known, on
-        self._search = Search(begin, seed=self._seed + self._searches, foe=self._foe, paid=paid)
+        self._search = Search(
+            begin,
+            seed=self._seed + self._searches,
+            foe=self._foe,
+            paid=paid,
+            scout=self._the_scout(begin[0]),
+        )
         return self._search
+
+    def _the_scout(self, moment: Moment) -> Scout | None:
+        """The one there is, with what the search before asked for forgotten. A game practised on
+        other copies than the engine's has none."""
+        if self._scout is None and self._make_scout is not None:
+            try:
+                kept(moment)
+            except GoblinError:
+                return None
+            self._scout = self._make_scout()
+            self._scout.rest = self._rest
+        if self._scout is not None:
+            self._scout.drop()
+        return self._scout
 
     def _after_search(self) -> None:
         """The search's turn is over: keep what it found, and every copy goes on with the try

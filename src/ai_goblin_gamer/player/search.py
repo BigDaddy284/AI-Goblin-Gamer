@@ -28,6 +28,7 @@ from ai_goblin_gamer.player.backwards import Backwards
 from ai_goblin_gamer.player.foe_hunt import FoeHunt
 from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
 from ai_goblin_gamer.player.rounds import HEATS, STRAYS, TRIES, Choose, Reached, Strays, share_out
+from ai_goblin_gamer.player.scout import Pair, Scout
 from ai_goblin_gamer.understanding.foe import FoeHealth
 
 __all__ = [
@@ -84,6 +85,8 @@ GIVE_UP = 8  # times in a row of going back with nothing new to show for it
 # search is over. (A new one begins at the starting point, and has all the floors before to do.)
 AGAIN = 3
 BACK_MOST = 20  # rounds
+SCOUT_WAIT = 1.0  # seconds at a time, once the copies have tried enough
+SCOUTED = 4  # times as far as a try of a round looks a graphics card (T-845)
 ROUNDS_KEPT = 60  # to go back to, and where it began: up to 150 MB
 # T-831: a floor (a new place) got through with hits is worked over (``Backwards``). When it has
 # then still cost more than CLEAN of all the health it is searched again from its beginning, up
@@ -158,6 +161,7 @@ class _Job:
     rng: np.random.Generator
     heat: float = 1.0
     stray: float = 0.0
+    way: tuple[int, ...] = ()  # the scout's, to be played as it is (T-845)
 
 
 class Search:
@@ -172,6 +176,7 @@ class Search:
         seed: int = 0,
         foe: FoeHealth | None = None,
         paid: float = 0.0,  # on the way to where it begins (T-840)
+        scout: Scout | None = None,  # a graphics card's ways, where it plays the game (T-845)
     ) -> None:
         if not begin or not all(isinstance(moment, Moment) for moment in begin):
             raise InvalidValueError("a search begins from at least one Moment")
@@ -202,6 +207,8 @@ class Search:
         self.many = False  # whether that place has turned out hard: more tries a round (T-841)
         self._jobs: deque[_Job] = deque()  # of the round under way, still to be played
         self._found: list[Reached] = []  # what it has found so far
+        self._scout = scout
+        self._more = 0  # tries made while the scout was looking, in rounds' worth
 
     @property
     def over(self) -> bool:
@@ -262,8 +269,9 @@ class Search:
             if back.over:
                 self._arrived(back.best)
             return failed
-        if not self._jobs:
+        if not self._jobs and not self._scouting:
             self._jobs.extend(self._plan(TRIES * (MANY if self.many else 1)))
+            self._send_scout(envs)
         counting = threading.Lock()
 
         def play(n: int, job: _Job) -> None:
@@ -278,13 +286,63 @@ class Search:
             found = self._found
             if not found and len(failed) == len(envs):
                 return failed  # nothing was tried, so nothing is judged
+            if self._scouted():
+                return failed
             if not self.many and self._pays(found) is None:
                 self.many = True  # what was found so far counts, with what more tries find
                 self._jobs.extend(self._plan(TRIES * (MANY - 1)))
+                self._send_scout(envs)
                 return failed
+            self._show_scout(found, envs)
             self._found = []
             self._judge(found)
         return failed
+
+    # --- the scout (T-845) ----------------------------------------------------------------------
+
+    @property
+    def _scouting(self) -> bool:
+        return self._scout is not None and self._scout.looking
+
+    def _send_scout(self, envs: Sequence[PracticeEnv]) -> None:
+        """Have it look for ways on from the moments held, further than the tries do."""
+        self._more = 0
+        if self._scout is not None and self._scout.ready:
+            self._scout.look(
+                self._rounds[-1],
+                envs[0],
+                care=self.care,
+                depth=min(AHEAD_MOST, SCOUTED * self.ahead),
+                worths=(PLACE_WORTH, HEALTH_WORTH, FOE_WORTH),
+                foe=self.foe,
+                hard=self.many,
+            )
+
+    def _scouted(self) -> bool:
+        """The round's own tries are made: whether there is more to it, the scout's ways or, until
+        they are there, more tries."""
+        if self._scout is None or not self._scout.looking:
+            return False
+        ways = self._scout.found(0.0 if self._more < MANY else SCOUT_WAIT)
+        if ways is None:
+            if self._more < MANY:
+                self._more += 1
+                self._jobs.extend(self._plan(TRIES))
+            return True
+        for reached, way in ways:
+            rng = np.random.default_rng(0)  # not asked for anything
+            self._jobs.append(_Job(reached, rng, way=way))
+        return bool(ways)
+
+    def _show_scout(self, found: Sequence[Reached], envs: Sequence[PracticeEnv]) -> None:
+        """What the copies have played, for it to get ready by."""
+        scout = self._scout
+        if scout is None:
+            return
+        if scout.wants or scout.wants_of(max(r.moment.passed for r in found) if found else 0):
+            held = {reached.number: reached for reached in self._rounds[-1]}
+            pairs: list[Pair] = [(held[r.parent], r) for r in found if r.parent in held]
+            scout.get_ready(pairs, envs[0])
 
     def _plan(self, count: int) -> list[_Job]:
         """The round's tries, from each moment held in turn: first from each of them as the
@@ -311,6 +369,8 @@ class Search:
         """Play on from the job's moment: where it got to, or None if it died on the way (or
         was told to stop), and how many moves it played. A long look is over where it first
         pays: what comes after that is for the next rounds to play well (T-835)."""
+        if job.way:
+            return self._try_way(env, job, stop, moved)
         care = self.care
         pays = max(worth(held, care) for held in self._rounds[-1]) + WORTH_GOING_ON
         # As in ``_judge``: without care to get on at all pays, whatever it cost.
@@ -333,6 +393,29 @@ class Search:
             ):
                 break
         return Reached(env.moment(), paid, next(self._numbers), job.reached.number), played + 1
+
+    def _try_way(
+        self,
+        env: PracticeEnv,
+        job: _Job,
+        stop: Callable[[], bool],
+        moved: Callable[[], object],
+    ) -> tuple[Reached | None, int]:
+        """Play a way of the scout's on the emulator's engine: that is what counts."""
+        assert self._scout is not None
+        env.go_to(job.reached.moment)
+        paid = job.reached.paid
+        for played, move in enumerate(job.way):
+            if stop():
+                return None, played
+            _, pay, over = env.explore(move)
+            paid += pay
+            moved()
+            if over:
+                self._scout.came_out(False)
+                return None, played + 1
+        self._scout.came_out(True)
+        return Reached(env.moment(), paid, next(self._numbers), job.reached.number), len(job.way)
 
     def _pays(self, found: list[Reached]) -> list[Reached] | None:
         """The best of what a round found, to go on from, or None if nothing of it pays."""

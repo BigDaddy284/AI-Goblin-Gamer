@@ -1,0 +1,192 @@
+"""T-845: the search asks a graphics card for ways on, and goes by what a copy makes of them.
+The corridor and the card are made up."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+from made_card import EngineSpikes, MadeCard
+from spike_game import LEVEL, MAP, NOBODY, Spikes, X
+
+from ai_goblin_gamer.core import AdapterError
+from ai_goblin_gamer.player.practice_env import Picture, PracticeEnv
+from ai_goblin_gamer.player.scout import KEPT_OF, Scout, alike, kept
+from ai_goblin_gamer.player.search import MANY, ROUND_MOVES, SCOUTED, TRIES, Reached, Search
+
+GAME = Path("a game")
+
+
+@pytest.fixture
+def pool() -> Iterator[ThreadPoolExecutor]:
+    with ThreadPoolExecutor(4) as pool:
+        yield pool
+
+
+def copy_of(kind: Callable[[], Spikes] = EngineSpikes) -> PracticeEnv:
+    game = kind()
+    game.connect()
+    game.take_over()
+    env = PracticeEnv(game, MAP, game.save_state())
+    env.reset(at_start=True, idle=0)
+    return env
+
+
+def nothing(seen: Picture, heat: float) -> int:
+    return 0
+
+
+def searched(card: MadeCard, pool: ThreadPoolExecutor, rounds: int, **more: object) -> Search:
+    envs = [copy_of() for _ in range(2)]
+    scout = Scout(card, GAME)
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    for _ in range(rounds):
+        search.round(envs, nothing, pool)
+        if scout._readied is not None:
+            scout._readied.result(30)
+    scout.close()
+    return search
+
+
+def test_the_scouts_ways_are_gone_on_from(pool: ThreadPoolExecutor) -> None:
+    card = MadeCard()
+    search = searched(card, pool, 24)
+    assert card.asked[:3] == ["open", "convert", "show"]
+    assert card.asked.count("beam") >= 2
+    best = search.best.moment
+    # Nobody who holds buttons at random gets over the spikes and through the doors so soon.
+    assert best.passed >= 2
+    assert best.hurt == 0
+
+
+def test_it_looks_further_than_the_tries_do_and_longer_where_it_is_hard(
+    pool: ThreadPoolExecutor,
+) -> None:
+    card = MadeCard()
+    searched(card, pool, 12)
+    assert card.depths[0] == SCOUTED * ROUND_MOVES
+    assert min(card.seconds) * 4 == max([*card.seconds, min(card.seconds) * 4])
+
+
+def test_a_card_that_plays_the_game_another_way_is_not_asked(
+    pool: ThreadPoolExecutor, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    card = MadeCard(other=X)
+    search = searched(card, pool, 6)
+    assert "beam" not in card.asked
+    assert "is not used for this game" in caplog.text
+    assert search.moves >= 5 * TRIES  # and it goes on without
+
+
+def test_a_byte_that_nothing_is_judged_by_may_come_out_another_way(
+    pool: ThreadPoolExecutor,
+) -> None:
+    card = MadeCard(other=0x300)
+    searched(card, pool, 6)
+    assert "beam" in card.asked
+
+
+@pytest.mark.parametrize("at", ["open", "convert", "show", "beam"])
+def test_a_card_that_fails_is_let_go_of_and_the_search_goes_on(
+    pool: ThreadPoolExecutor, caplog: pytest.LogCaptureFixture, at: str
+) -> None:
+    caplog.set_level(logging.INFO)
+    card = MadeCard(broken=at)
+    search = searched(card, pool, 12)
+    assert card.asked.count(at) == 1
+    assert card.closed
+    assert "goes on without the graphics card: the driver fell over" in caplog.text
+    assert search.moves >= 9 * TRIES
+
+
+def test_copies_of_another_kind_are_no_use_to_a_card(pool: ThreadPoolExecutor) -> None:
+    card, envs = MadeCard(), [copy_of(Spikes)]
+    search = Search([envs[0].moment()], foe=NOBODY, scout=(scout := Scout(card, GAME)))
+    for _ in range(3):
+        search.round(envs, nothing, pool)
+    scout.close()
+    assert "beam" not in card.asked
+
+
+def test_the_copies_go_on_trying_while_it_looks(pool: ThreadPoolExecutor) -> None:
+    card, envs = MadeCard(), [copy_of() for _ in range(2)]
+    scout = Scout(card, GAME)
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    search.round(envs, nothing, pool)
+    while not scout.ready:
+        search.round(envs, nothing, pool)
+        assert scout._readied is not None
+        scout._readied.result(30)
+    card.go_on.clear()
+    rounds, before = len(search._rounds), search.moves
+    for _ in range(MANY + 3):
+        search.round(envs, nothing, pool)
+    assert search.moves - before >= MANY * TRIES * 10
+    assert len(search._rounds) == rounds  # nothing is judged before its ways are there
+    card.go_on.set()
+    while scout.looking or search._jobs:
+        search.round(envs, nothing, pool)
+    assert search.best.moment.progress > 300
+    scout.close()
+
+
+def test_ways_that_do_not_come_out_end_it(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    card = MadeCard()
+    scout = Scout(card, GAME)
+    scout.fits = True
+    for n in range(KEPT_OF):
+        assert scout.fits
+        scout.came_out(n % 10 == 0)
+    assert not scout.fits
+    assert "did not come out" in caplog.text
+    scout.close()
+
+
+def test_it_is_shown_a_new_place_too(pool: ThreadPoolExecutor) -> None:
+    card = MadeCard()
+    search = searched(card, pool, 24)
+    assert search.best.moment.passed >= 2
+    assert card.asked.count("convert") >= 2
+
+
+def test_a_look_that_is_dropped_is_stopped() -> None:
+    card, env = MadeCard(), copy_of()
+    scout = Scout(card, GAME)
+    scout.fits = True
+    card.go_on.clear()
+    begin = Reached(env.moment(), 0.0)
+    scout.look([begin], env, care=1.0, depth=8, worths=(1, 1, 1), foe=None)
+    assert scout.looking
+    assert scout.found() is None
+    scout.drop()
+    assert card.stopped
+    assert not scout.looking
+    assert scout.found() == []
+    card.go_on.set()
+    scout.close()
+
+
+def test_a_moment_goes_over_without_its_picture() -> None:
+    env = copy_of()
+    moment = env.moment()
+    state, memory = kept(moment)
+    assert state == memory == moment.memory
+    with pytest.raises(AdapterError):
+        kept(replace(moment, state=replace(moment.state, contents=b"")))
+
+
+def test_what_is_alike() -> None:
+    here = np.zeros((4, 2048), np.uint8)
+    there = here.copy()
+    there[0, LEVEL] = 1  # what counts is another in one try
+    there[:, 0x100:0x200] = 9  # and the stack says nothing
+    plain, matters = alike(there, here, [LEVEL, X])
+    assert plain == pytest.approx(1 - 1 / (4 * 1792))
+    assert matters == 0.75

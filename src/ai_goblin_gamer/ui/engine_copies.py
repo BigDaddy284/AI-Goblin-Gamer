@@ -23,6 +23,7 @@ from typing import Any
 from ai_goblin_gamer.adapters import MAX_SPEED_PERCENT, EmulatorAdapter
 from ai_goblin_gamer.adapters.engine import EngineAdapter
 from ai_goblin_gamer.adapters.nes_engine import BUTTONS, library_beside
+from ai_goblin_gamer.adapters.swift.program import Card, CardProgram
 from ai_goblin_gamer.core import Button, Capability, GoblinError
 from ai_goblin_gamer.player.practice_env import moves_for
 from ai_goblin_gamer.ui.emuhawk_games import BELOW_NORMAL, ON_WINDOWS
@@ -32,6 +33,7 @@ __all__ = [
     "FAILS_MOST",
     "FAILS_WITHIN",
     "PracticeCopies",
+    "card_program",
     "difference",
     "nes_file",
 ]
@@ -60,6 +62,12 @@ def nes_file(path: Path) -> bool:
 def engine_copy(library: Path, game: Path) -> EmulatorAdapter:
     options = {"creationflags": NO_WINDOW | BELOW_NORMAL} if ON_WINDOWS else {}
     return EngineAdapter(library, game, options=options)
+
+
+def card_program() -> Card:
+    """What asks the graphics card for the search (T-845)."""
+    options = {"creationflags": NO_WINDOW | BELOW_NORMAL} if ON_WINDOWS else {}
+    return CardProgram(options=options)
 
 
 class _EngineError(Exception):

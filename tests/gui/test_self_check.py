@@ -19,6 +19,7 @@ from ai_goblin_gamer.player.policy import describe_engine
 from ai_goblin_gamer.ui import self_check as module
 from ai_goblin_gamer.ui.avi import AviFile, read_avi
 from ai_goblin_gamer.ui.self_check import (
+    CARD,
     DATA,
     ENGINE,
     MAPS,
@@ -76,7 +77,7 @@ def test_every_check_passes_on_this_copy(qapp: QApplication, tmp_path: Path) -> 
     assert named[MAPS].why == "301 games' value maps are inside the app"
     assert named[ENGINE].why == describe_engine()
     # was: "All 6 checks passed." (T-621a); T-768 added the value maps and the learning engine
-    assert summary(checks) == "All 9 checks passed."  # was: 8 (T-816)
+    assert summary(checks) == "All 10 checks passed."  # was: 8 (T-816), 9 (T-844)
     assert snapshot(tmp_path) == {}
 
 
@@ -356,9 +357,10 @@ def test_every_failure_at_once_still_runs_every_check(qapp: QApplication, tmp_pa
     assert [c.name for c in checks] == list(NAMES)
     # was: six checks, "4 of 6 checks failed." (T-621a)
     # and eight until T-816
-    passed = [False, True, True, False, False, True, True, True, False]
+    # and nine until T-844
+    passed = [False, True, True, False, False, True, True, True, True, False]
     assert [c.passed for c in checks] == passed
-    assert summary(checks) == "4 of 9 checks failed."  # was: 8 (T-816)
+    assert summary(checks) == "4 of 10 checks failed."  # was: 8 (T-816), 9 (T-844)
 
 
 # --- nothing is sent anywhere ---------------------------------------------------------------
@@ -464,7 +466,12 @@ def test_the_test_picture_is_not_blank(qapp: QApplication) -> None:
 
 
 def test_the_new_checks_sit_before_the_data_folder() -> None:
-    assert NAMES == (VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, PRACTICE, DATA)
+    # was: no CARD (T-844)
+    assert (*NAMES[:8], NAMES[9]) == (
+        *(VERSION, OFFLINE, WINDOW, VIDEO, SCRIPT, MAPS, ENGINE, PRACTICE),
+        DATA,
+    )
+    assert NAMES[8] == CARD == "Graphics card search"
     assert MAPS == "Value maps"
     assert ENGINE == "Learning engine"
 
@@ -508,3 +515,21 @@ def test_maps_and_engine_must_be_callables(tmp_path: Path) -> None:
         self_check(tmp_path, maps=3)  # type: ignore[arg-type]
     with pytest.raises(InvalidValueError):
         self_check(tmp_path, engine="cpu")  # type: ignore[arg-type]
+
+
+# --- what asks the graphics card (T-844) ----------------------------------------------------
+
+
+def test_what_is_said_of_the_card_is_on_its_line(qapp: QApplication, tmp_path: Path) -> None:
+    checks = self_check(tmp_path, card=lambda: "a made-up card can help the search")
+    line = next(c for c in checks if c.name == CARD)
+    assert line.passed
+    assert line.why == "a made-up card can help the search"
+
+
+def test_a_copy_without_the_cards_program_fails(qapp: QApplication, tmp_path: Path) -> None:
+    def broken() -> str:
+        raise InvalidValueError("No module named 'pyopencl'")
+
+    failed = only_failure(self_check(tmp_path, card=broken), CARD)
+    assert "No module named 'pyopencl'" in failed.why

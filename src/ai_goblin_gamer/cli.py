@@ -113,6 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="check this copy of the app has everything it needs and that each part works",
     )
     parser.add_argument("--practice-engine", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--card-search", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--close-after-ms", type=int, default=None, help=argparse.SUPPRESS)
     return parser
 
@@ -129,6 +130,10 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one a fla
         from ai_goblin_gamer.adapters.nes_engine import main as practise  # noqa: PLC0415
 
         return practise()
+    if args.card_search:  # what asks the graphics card, started by the app itself (T-844)
+        from ai_goblin_gamer.adapters.swift.program import main as ask_card  # noqa: PLC0415
+
+        return ask_card()
     if args.export_bridge is not None:
         folder: Path = args.export_bridge
         if not folder.is_dir():

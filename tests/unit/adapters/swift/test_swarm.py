@@ -1,0 +1,130 @@
+"""T-843: a converted game on a card, or on a stand-in for one."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from cartridge import A_PRESSES, FRAMES, POSITION, cartridge_bytes
+from stand_in import LEFT, RIGHT, A, any_device, ask, needs_opencl, waiting, way
+
+from ai_goblin_gamer.adapters.swift.cartridge import read
+from ai_goblin_gamer.adapters.swift.swarm import Swarm, child_type, pick
+from ai_goblin_gamer.core import AdapterError
+
+rng = np.random.default_rng(1)
+
+
+@pytest.fixture(scope="module")
+def swarm() -> Swarm:
+    made = Swarm(read(cartridge_bytes()), any_device())
+    pads = rng.integers(0, 256, (4, 30)).astype(np.uint8)
+    made.convert(waiting(4), pads)
+    return made
+
+
+@needs_opencl
+def test_a_converted_game_does_what_the_game_does(swarm: Swarm) -> None:
+    pads = rng.integers(0, 256, (3, 50)).astype(np.uint8)
+    played, seen = swarm.show(waiting(3, at_16=100), pads)
+    assert played.tolist() == [50] * 3
+    right, left, a = ((pads & key > 0).cumsum(axis=1) for key in (RIGHT, LEFT, A))
+    np.testing.assert_array_equal(seen[:, :, FRAMES], np.tile(np.arange(1, 51), (3, 1)))
+    np.testing.assert_array_equal(seen[:, :, POSITION], (100 + right - left) % 256)
+    np.testing.assert_array_equal(seen[:, :, A_PRESSES], a)
+    assert swarm.converted > 0.99
+
+
+@needs_opencl
+def test_a_game_that_does_not_fit_is_refused() -> None:
+    whole = bytearray(cartridge_bytes())
+    whole[6] = 0x50  # a board the converter does not know
+    with pytest.raises(AdapterError, match="not supported"):
+        Swarm(read(bytes(whole)), any_device())
+
+
+@needs_opencl
+def test_nothing_is_asked_before_the_game_is_converted() -> None:
+    with pytest.raises(AdapterError, match="converted"):
+        Swarm(read(cartridge_bytes()), any_device()).show(waiting(), np.zeros((1, 1), np.uint8))
+
+
+@needs_opencl
+def test_the_ways_that_come_furthest_are_found(swarm: Swarm) -> None:
+    asked = ask(pads=3, count_at=(POSITION, -1), stretch=8)
+    pads = np.array([0, LEFT, RIGHT])
+    begin = way(2, placed=(1, 0))
+    found = swarm.beam(asked, pads, waiting(2, at_16=100), begin, width=8, depth=3)
+    best = found[0]
+    # three moves of four frames, an eighth a pixel, the same way all along
+    assert best.moves in {(1, 1, 1), (2, 2, 2)}
+    assert best.careful == pytest.approx(12 / 8)
+    assert best.sure == 0
+    assert len({(f.begin, f.moves) for f in found}) == len(found)
+
+
+@needs_opencl
+def test_ways_are_given_as_far_as_was_asked_and_go_well_beyond_it(swarm: Swarm) -> None:
+    asked = ask(pads=2, count_at=(POSITION, -1), stretch=8)
+    found = swarm.beam(
+        asked, np.array([0, RIGHT]), waiting(), way(placed=(1, 0)), width=8, depth=2, beyond=1
+    )
+    assert found[0].moves == (1, 1)
+    assert all(len(f.moves) == 2 for f in found)
+
+
+@needs_opencl
+def test_a_way_that_ends_the_go_is_none(swarm: Swarm) -> None:
+    # a life is lost where the count of A presses goes down; and here a byte that Left takes
+    # one from counts the lives
+    asked = ask(pads=2, values=1)
+    asked["value"][0] = (16, POSITION, 1, ord("u"), 1, 0, 0)
+    found = swarm.beam(asked, np.array([LEFT, A]), waiting(at_16=9), way(), width=4, depth=2)
+    assert [f.moves for f in found] == [(1, 1)]
+    none = swarm.beam(
+        ask(pads=1, values=1, value=asked["value"]),
+        np.array([LEFT]),
+        waiting(at_16=9),
+        way(),
+        width=4,
+        depth=2,
+    )
+    assert none == []
+
+
+@needs_opencl
+def test_a_search_that_is_stopped_gives_nothing(swarm: Swarm) -> None:
+    begin = waiting(), way()
+    found = swarm.beam(ask(), np.array([0]), *begin, width=4, depth=2, stop=lambda: True)
+    assert found == []
+
+
+# --- which go on ----------------------------------------------------------------------------------
+
+
+def _children(*rows: tuple[int, float, float, int, int]) -> np.ndarray:
+    some = np.zeros(len(rows), child_type)
+    for child, (key, careful, plain, niche, alive) in zip(some, rows, strict=True):
+        child["key"], child["careful"], child["plain"] = (key, key), careful, plain
+        child["niche"], child["alive"] = niche, alive
+    return some
+
+
+def test_the_best_go_on_and_no_two_alike_and_none_that_is_over() -> None:
+    some = _children((1, 5, 5, 0, 1), (1, 6, 6, 0, 1), (2, 9, 9, 0, 0), (3, 1, 1, 0, 1))
+    assert pick(some, 8, 8).tolist() == [1, 3]
+    assert pick(some[:0], 8, 8).size == 0
+    assert pick(_children((1, 5, 5, 0, 0)), 8, 8).size == 0
+
+
+def test_one_in_four_goes_on_whatever_it_cost() -> None:
+    some = _children(*((k, 10 - k, 0, k, 1) for k in range(8)), (9, -5, 7, 9, 1))
+    assert sorted(pick(some, 4, 8).tolist()) == [0, 1, 2, 8]
+
+
+def test_no_more_of_one_kind_than_the_quota_unless_there_are_too_few() -> None:
+    some = _children(
+        *((k, 20 - k, 20 - k, 0, 1) for k in range(8)),
+        *((k + 8, 5 - k, 5 - k, 1, 1) for k in range(4)),
+    )
+    assert sorted(pick(some, 4, 2).tolist()) == [0, 1, 8, 9]
+    assert len(pick(some, 10, 1)) == 10

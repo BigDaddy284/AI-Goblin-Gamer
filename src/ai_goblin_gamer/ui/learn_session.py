@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.adapters.swift.program import Card
 from ai_goblin_gamer.core import GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.player.found import kept_foe, kept_ground
 from ai_goblin_gamer.storage.busy import is_there
@@ -202,7 +203,11 @@ class LearnSession:
         device: str | None = None,
         farm_settings: Mapping[str, Any] | None = None,
         play_settings: Mapping[str, Any] | None = None,
+        card: Callable[[], Card] | None = None,
     ) -> None:
+        """``card``: what asks the graphics card for the search (T-845); without it the search
+        is the copies' alone."""
+        self._card = card
         self._folder = folder
         self._open_game, self._make_copy, self._close_copies = open_game, make_copy, close_copies
         self._close_copy = close_copy
@@ -285,11 +290,12 @@ class LearnSession:
     def _new_farm(self) -> Farm:
         from ai_goblin_gamer.player.farm import MODES as REST  # noqa: PLC0415
         from ai_goblin_gamer.player.farm import Farm, copies_for  # noqa: PLC0415
+        from ai_goblin_gamer.player.scout import Scout  # noqa: PLC0415
 
         assert self._store is not None
         assert self._map is not None
         assert self._path is not None
-        path = self._path
+        path, card = self._path, self._card
         return Farm(
             lambda index: self._make_copy(path, index),
             copies_for(self._mode, self._cpus),
@@ -298,6 +304,7 @@ class LearnSession:
             device=self._best_device(),
             rest=REST[self._mode],
             close_copy=self._close_copy,
+            scout=None if card is None else lambda: Scout(card(), path),
             **self._farm_settings,
         )
 

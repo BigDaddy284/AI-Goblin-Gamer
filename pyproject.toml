@@ -18,6 +18,7 @@ dependencies = [
     "PySide6-Essentials>=6.7",
     "numpy>=1.26",
     "zstandard>=0.22",  # EmuHawk packs its starting points with it (T-816)
+    "pyopencl>=2024.2",  # the search asks the graphics card through its driver's OpenCL (T-843)
 ]
 
 [project.optional-dependencies]
@@ -26,6 +27,9 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.10",
     "lupa>=2.0",
+    # Stand-ins for a graphics card in the tests (T-843): OpenCL on the processor.
+    "pocl-binary-distribution>=3; sys_platform == 'linux'",
+    "intel-opencl-rt>=2024; sys_platform == 'win32'",
 ]
 # Learning (T-764): the network and its learner. Only ``player/policy.py`` and
 # ``player/learner.py`` import torch; the app starts without it.
@@ -48,7 +52,7 @@ version = { attr = "ai_goblin_gamer.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-ai_goblin_gamer = ["py.typed", "adapters/*.lua", "value_maps/*"]
+ai_goblin_gamer = ["py.typed", "adapters/*.lua", "value_maps/*", "adapters/swift/*.cl", "adapters/swift/ratnes/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -67,6 +71,7 @@ markers = [
 line-length = 100
 target-version = "py311"
 src = ["src", "practice", "tests"]
+extend-exclude = ["src/ai_goblin_gamer/adapters/swift/ratnes"]  # another project's (T-842)
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PL", "PT", "N"]
@@ -85,3 +90,17 @@ mypy_path = "src:practice:tests/contract:tests/bizhawk:tests/helpers:tests/suppo
 [[tool.mypy.overrides]]
 module = ["lupa", "lupa.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["pyopencl", "pyopencl.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]  # another project's (T-842)
+module = ["ai_goblin_gamer.adapters.swift.ratnes.*"]
+ignore_errors = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]  # what calls it
+module = ["ai_goblin_gamer.adapters.swift.swarm"]
+disallow_untyped_calls = false

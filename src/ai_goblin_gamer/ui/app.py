@@ -15,7 +15,7 @@ from ai_goblin_gamer.adapters.pc_speed import full_speed
 from ai_goblin_gamer.storage import default_folder
 from ai_goblin_gamer.ui.emuhawk import EXE_NAME, Launcher, remember_game, remembered_game
 from ai_goblin_gamer.ui.emuhawk_games import EmuHawkGames
-from ai_goblin_gamer.ui.engine_copies import PracticeCopies
+from ai_goblin_gamer.ui.engine_copies import PracticeCopies, card_program
 from ai_goblin_gamer.ui.learn_session import LearnSession
 from ai_goblin_gamer.ui.learn_window import LAYOUT_FILE as LEARN_LAYOUT_FILE
 from ai_goblin_gamer.ui.learn_window import LearnWindow
@@ -76,6 +76,7 @@ def run_window(
         copies.make_copy,
         close_copies=copies.close_copies,
         close_copy=copies.close_copy,
+        card=card_program,
     )
     window = LearnWindow(
         session,

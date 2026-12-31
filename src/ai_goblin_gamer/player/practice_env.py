@@ -589,6 +589,16 @@ class PracticeEnv:
         return self._here.sure
 
     @property
+    def value_map(self) -> ValueMap:
+        """The game's value map, less what its main memory doesn't hold."""
+        return self._map
+
+    @property
+    def hold(self) -> int:
+        """For how many frames a move is held."""
+        return self._hold
+
+    @property
     def ground(self) -> tuple[GroundCount | None, GroundCount | None]:
         """The bytes this try's ground is counted by, from side to side and up and down, as
         the lab found them; None for a way it has not found (or the map has its own)."""

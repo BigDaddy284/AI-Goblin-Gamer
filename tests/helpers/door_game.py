@@ -13,22 +13,35 @@ from ai_goblin_gamer.understanding.ground import GroundCount, GroundFinder
 
 STEP = 8
 DOOR = START_X - 80  # ten steps to the left of the start
+NUMBER = 0x24
 BLANK = 12  # frames without a picture: three steps
 
 
 class Doors(Rooms):
     """Going left past DOOR blanks the picture for BLANK frames and puts the view at the next
     of ``behind``; its picture then comes up from black over ``fade`` frames. ``flash`` frames
-    of plain picture may come at any time, the game going on."""
+    of plain picture may come at any time, the game going on. NUMBER holds the first of
+    ``numbers``, and the next of them behind each door (T-838)."""
 
-    def __init__(self, behind: tuple[int, ...] = (1807,), door: int = DOOR, fade: int = 0) -> None:
+    def __init__(
+        self,
+        behind: tuple[int, ...] = (1807,),
+        door: int = DOOR,
+        fade: int = 0,
+        numbers: tuple[int, ...] = (),
+    ) -> None:
         super().__init__()
-        self.behind = list(behind)
+        self.behind, self.numbers = list(behind), list(numbers)
+        self._number()
         self.door = door
         self.blank = self.flash = self.dim = 0
         self.fade = fade
         self.plain = (0, 0, 0) if fade else (90, 60, 200)
-        self.kept: dict[str, tuple[int, int, int, int, list[int]]] = {}
+        self.kept: dict[str, tuple[int, int, int, int, list[int], list[int]]] = {}
+
+    def _number(self) -> None:
+        if self.numbers:
+            self.ram[NUMBER] = self.numbers.pop(0)
 
     def _do_advance_frames(self, count: int) -> None:
         for _ in range(count):
@@ -44,16 +57,18 @@ class Doors(Rooms):
                 self.x, self.blank = self.behind.pop(0), BLANK
                 self.shown = (self.x, self.y)
                 self._count()
+                self._number()
 
     def _do_save_state(self) -> StateHandle:
         handle = super()._do_save_state()
-        self.kept[handle.id] = (self.blank, self.flash, self.dim, self.door, self.behind[:])
+        now = (self.blank, self.flash, self.dim, self.door)
+        self.kept[handle.id] = (*now, self.behind[:], self.numbers[:])
         return handle
 
     def _do_load_state(self, handle: StateHandle) -> None:
         super()._do_load_state(handle)
-        self.blank, self.flash, self.dim, self.door, behind = self.kept[handle.id]
-        self.behind = behind[:]
+        self.blank, self.flash, self.dim, self.door, behind, numbers = self.kept[handle.id]
+        self.behind, self.numbers = behind[:], numbers[:]
 
     def _do_screen(self) -> ScreenImage:
         if self.blank or self.flash:

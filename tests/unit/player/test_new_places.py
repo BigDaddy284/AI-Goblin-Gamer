@@ -4,11 +4,21 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from door_game import BLANK, DOOR, STEP, Doors, lose_a_life, practice, rewards, through_the_door
+from door_game import (
+    BLANK,
+    DOOR,
+    NUMBER,
+    STEP,
+    Doors,
+    lose_a_life,
+    practice,
+    rewards,
+    through_the_door,
+)
 from room_game import HIGH, LIVES, START_X, WIDE
 
 from ai_goblin_gamer.adapters import ScreenImage
-from ai_goblin_gamer.player.practice_env import LIFE_REWARD, SPOT_EVERY, PracticeEnv
+from ai_goblin_gamer.player.practice_env import LIFE_REWARD, PLACE_SURE, SPOT_EVERY, PracticeEnv
 
 
 @pytest.mark.parametrize("way", ["Right", "Left"])
@@ -216,3 +226,80 @@ def test_the_made_up_game_blanks_its_picture_and_its_door_leads_elsewhere() -> N
     game.advance_frames(4)
     assert len(np.unique(np.frombuffer(game.screen().pixels, np.uint8).reshape(-1, 3), axis=0)) == 1
     assert game.x == 1807
+
+
+# T-838: a later floor that begins like an earlier one is told from a door back.
+
+
+def floors(*numbers: int) -> tuple[PracticeEnv, Doors]:
+    """Places that all begin with the same picture, each with its number."""
+    game = Doors((START_X,) * (len(numbers) - 1), numbers=numbers)
+    return practice(game), game
+
+
+def placed(env: PracticeEnv, times: int) -> list[tuple[int, float]]:
+    """Through so many doors: how many places further each led, and the share it is paid by."""
+    found = []
+    for _ in range(times):
+        through_the_door(env)
+        found.append((env._here.passed, env._here.share))
+    return found
+
+
+def test_a_floor_that_looks_like_an_earlier_one_is_further_on_if_the_game_counts_them() -> None:
+    env, _ = floors(4, 5, 6, 7)
+    # the first rise may be anything's
+    assert placed(env, 3) == [(0, 1 / 2), (1, 1.0), (2, 1.0)]
+    assert rewards(env, 3, "Left") == [STEP / 8] * 3
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [
+        (4, 5, 4, 5, 4),  # in and out of a door
+        (4, 5, 5, 5, 5),  # it went up once, and that was all
+        (4, 5, 7, 8, 9),  # up by more
+        (4, 4, 4, 4, 5),
+        (254, 255, 0, 1, 2),  # and round
+    ],
+)
+def test_without_a_count_of_the_floors_it_is_the_place_it_looks_like(
+    numbers: tuple[int, ...],
+) -> None:
+    env, _ = floors(*numbers)
+    assert placed(env, 4) == [(0, 1 / 2), (0, 1 / 3), (0, 1 / 4), (0, 1 / 5)]
+
+
+def test_a_count_may_stand_still_from_one_place_to_the_next() -> None:
+    env, _ = floors(4, 5, 5, 6)
+    assert [further for further, _ in placed(env, 3)] == [0, 0, 1]
+
+
+def test_what_changes_within_a_place_does_not_count_the_floors() -> None:
+    env, game = floors(4, 5, 6)
+    through_the_door(env)
+    game.ram[NUMBER] = 9
+    rewards(env, PLACE_SURE)
+    game.ram[NUMBER] = 5
+    assert placed(env, 1) == [(0, 1 / 3)]
+
+
+def test_the_count_goes_with_a_try_that_begins_at_a_kept_moment() -> None:
+    game = Doors((START_X,) * 2, numbers=(4, 5, 6))
+    env = practice(game, spots=True, seed=3)
+    through_the_door(env)
+    rewards(env, 3 * SPOT_EVERY, "Right")
+    lose_a_life(env)
+    assert env.spots == 1
+    while game.behind:
+        rewards(env, 1, "Left")
+    rewards(env, 7)
+    assert (env._here.passed, env._here.share) == (1, 1.0)
+
+
+def test_every_try_counts_the_floors_anew() -> None:
+    game = Doors((START_X,) * 2, numbers=(4, 5, 6))
+    env = practice(game, max_steps=40)
+    assert placed(env, 2)[-1] == (1, 1.0)
+    rewards(env, 6)  # the try ends
+    assert placed(env, 2) == [(0, 1 / 2), (1, 1.0)]

@@ -164,6 +164,21 @@ def whole_text() -> int:
     return len(_text("swarm.cl", {"spec.h": "", "blocks.inc": ""}, set()))
 
 
+def _in_order(numbers: Array) -> Array:
+    """What ``argsort`` gives for whole numbers below 2**32, those alike in the order they came,
+    and several times as fast: numpy sorts plain numbers quickly, with their places in them."""
+    packed = numbers.astype(np.uint64) << np.uint64(32) | np.arange(numbers.size, dtype=np.uint64)
+    packed.sort()
+    return np.asarray((packed & np.uint64(0xFFFFFFFF)).astype(np.int64))
+
+
+def _best_first(worth: Array) -> Array:
+    """Numbers that put these (``float32``) in order from the highest to the lowest."""
+    bits = (-(worth + 0.0) + 0.0).astype(np.float32).view(np.uint32)
+    below = bits >> 31 == 1  # of two numbers below nothing the one with more in it is the lower
+    return np.asarray(np.where(below, ~bits, bits | np.uint32(0x80000000)))
+
+
 def pick(children: Array, width: int, quota: int) -> Array:
     """Which children go on: three quarters by their worth with care, the rest by worth without,
     no two alike, and of one kind (``niche``) no more than ``quota``, unless there are too few.
@@ -172,18 +187,23 @@ def pick(children: Array, width: int, quota: int) -> Array:
     alive = np.flatnonzero(children["alive"])
     if not alive.size:
         return alive
-    some = children[alive]
-    order = np.argsort(-some["careful"], kind="stable")
-    key = some["key"].astype(np.uint64)
-    first = np.unique((key[:, 0] << np.uint64(32) | key[:, 1])[order], return_index=True)[1]
-    order = order[np.sort(first)]  # each once, the best first
+    careful, plain = children["careful"][alive], children["plain"][alive]
+    niche, key = children["niche"][alive], children["key"][alive].astype(np.uint64)
+    order = _in_order(_best_first(careful))
+    keys = (key[:, 0] << np.uint64(32) | key[:, 1])[order]
+    by_key = np.argsort(keys)
+    keys = keys[by_key]
+    begins = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    first = np.zeros(order.size, bool)
+    first[np.minimum.reduceat(by_key, begins)] = True
+    order = order[first]  # each once, the best first
     if order.size <= width:
         return np.asarray(alive[order])
 
     def rank(order: Array) -> Array:
         """Of those in ``order``, how many of its kind come before each."""
-        kinds = some["niche"][order]
-        by_kind = np.argsort(kinds, kind="stable")
+        kinds = niche[order]
+        by_kind = _in_order(kinds)
         ordered = kinds[by_kind]
         begins = np.flatnonzero(np.r_[True, ordered[1:] != ordered[:-1]])
         ranks = np.empty(order.size, np.int64)
@@ -194,17 +214,19 @@ def pick(children: Array, width: int, quota: int) -> Array:
 
     def in_turns(order: Array, worth: Array, ranks: Array) -> Array:
         """Those within the quota, and of those worth about as much one of each kind first."""
-        about = np.floor(worth[order] / NEAR)
-        turns = np.lexsort((ranks, -about))
-        return np.asarray(order[turns[ranks[turns] < quota]])
+        within = ranks < quota
+        order, ranks = order[within], ranks[within]
+        by_rank = _in_order(ranks)
+        about = np.floor(worth[order] / NEAR)[by_rank]
+        return np.asarray(order[by_rank[_in_order(_best_first(about))]])
 
-    chosen = in_turns(order, some["careful"], rank(order))[: width * 3 // 4]
-    taken = np.zeros(some.size, bool)
+    chosen = in_turns(order, careful, rank(order))[: width * 3 // 4]
+    taken = np.zeros(careful.size, bool)
     taken[chosen] = True
     rest = order[~taken[order]]
-    by_plain = rest[np.argsort(-some["plain"][rest], kind="stable")]
+    by_plain = rest[_in_order(_best_first(plain[rest]))]
     ranks = rank(np.concatenate([chosen, by_plain]))[chosen.size :]
-    more = in_turns(by_plain, some["plain"], ranks)[: width - chosen.size]
+    more = in_turns(by_plain, plain, ranks)[: width - chosen.size]
     taken[more] = True
     chosen = np.concatenate([chosen, more])
     if chosen.size < width:

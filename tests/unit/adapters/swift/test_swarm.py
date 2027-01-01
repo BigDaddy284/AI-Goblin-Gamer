@@ -270,3 +270,56 @@ def test_of_those_worth_about_as_much_some_of_every_kind_go_on() -> None:
     some["careful"][60:] += 10 * NEAR  # and those worth more come first all the same
     kinds = some["niche"][pick(some, 8, 20)]
     assert (kinds == 3).sum() >= 6
+
+
+def _pick_as_it_was(children: np.ndarray, width: int, quota: int) -> np.ndarray:
+    """T-843's picking, with numpy's own stable sorts."""
+    alive = np.flatnonzero(children["alive"])
+    if not alive.size:
+        return alive
+    some = children[alive]
+    order = np.argsort(-some["careful"], kind="stable")
+    key = some["key"].astype(np.uint64)
+    first = np.unique((key[:, 0] << np.uint64(32) | key[:, 1])[order], return_index=True)[1]
+    order = order[np.sort(first)]
+    if order.size <= width:
+        return np.asarray(alive[order])
+
+    def rank(order: np.ndarray) -> np.ndarray:
+        seen: dict[int, int] = {}
+        ranks = []
+        for kind in some["niche"][order].tolist():
+            ranks.append(seen.get(kind, 0))
+            seen[kind] = ranks[-1] + 1
+        return np.array(ranks, np.int64)
+
+    def in_turns(order: np.ndarray, worth: np.ndarray, ranks: np.ndarray) -> np.ndarray:
+        turns = np.lexsort((ranks, -np.floor(worth[order] / NEAR)))
+        return np.asarray(order[turns[ranks[turns] < quota]])
+
+    chosen = in_turns(order, some["careful"], rank(order))[: width * 3 // 4]
+    rest = order[~np.isin(order, chosen)]
+    by_plain = rest[np.argsort(-some["plain"][rest], kind="stable")]
+    ranks = rank(np.concatenate([chosen, by_plain]))[chosen.size :]
+    more = in_turns(by_plain, some["plain"], ranks)[: width - chosen.size]
+    chosen = np.concatenate([chosen, more])
+    rest = order[~np.isin(order, chosen)]
+    return np.asarray(alive[np.concatenate([chosen, rest[: width - chosen.size]])])
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_the_quicker_picking_picks_the_same(seed: int) -> None:
+    # T-850: many alike, many worth the same, some over, worths far apart and below nothing
+    some = np.random.default_rng(seed)
+    count = int(some.integers(1, 4000))
+    children = np.zeros(count, child_type)
+    children["key"] = some.integers(0, max(2, count // 3), (count, 2)) * [[1, seed % 2]]
+    spread = float(some.choice([0.0, 1.0, 40.0, 60_000.0]))
+    children["careful"] = np.round(some.normal(0, 1, count) * spread * 8) / 8
+    children["plain"] = children["careful"] + np.round(some.normal(0, 3, count))
+    children["niche"] = some.integers(0, 2**32, 40, np.uint32)[some.integers(0, 40, count)]
+    children["alive"] = some.random(count) > 0.2
+    for width in (4, 64, 900):
+        quota = max(4, width // 100)
+        expected = _pick_as_it_was(children, width, quota)
+        assert pick(children, width, quota).tolist() == expected.tolist()

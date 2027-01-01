@@ -318,7 +318,8 @@ def test_the_last_runs_have_a_page_of_their_own(window: LearnWindow, session: Se
     assert {
         "Its last 100 runs",
         "Its best run got 240, cleared 2 levels.",
-        "Try a new run",
+        "Watch it play live",  # was: "Try a new run"
+        "Live, it makes its moves up as it goes, and mostly gets less far than its best run.",
         "Run 7: got 120, lost a life",
         # was: "Only the newest 5 are kept. ..."
         "Only the newest 100 are kept. Keep copies one to a folder that is never cleaned.",
@@ -330,12 +331,23 @@ def test_the_last_runs_have_a_page_of_their_own(window: LearnWindow, session: Se
     assert window.pages.currentIndex() == 0
 
 
+def test_with_no_runs_the_page_names_the_button_that_makes_them(
+    window: LearnWindow, session: Session
+) -> None:
+    show(window, session, replace(LEARNING, runs=()))
+    button(window, "runs").click()
+    page = window.pages.currentWidget()
+    assert page is not None
+    # was: "No runs yet. Press Play to make some.", though Play shows the best run and makes none
+    assert "No runs yet. Watch it play live to make some." in words_on(page)
+
+
 def test_try_a_new_run_becomes_stop_while_it_plays(window: LearnWindow, session: Session) -> None:
     show(window, session, OPEN)
     fresh = button(window, "try_new")
     assert not fresh.isEnabled()  # nothing learnt yet
     show(window, session, READY)
-    assert (fresh.text(), fresh.isEnabled()) == ("Try a new run", True)
+    assert (fresh.text(), fresh.isEnabled()) == ("Watch it play live", True)  # was: "Try a new run"
     fresh.click()
     assert session.calls == [("try_new",)]
     show(window, session, replace(READY, playing=True, can_play=False))

@@ -5183,3 +5183,11 @@ The user, 1 January 2027: "if the GPU side is now working can we drop the 12 Emu
 - **The whole app on a copy of last night's learning (here, the processor in the card's place):** 4 copies; the search from the best run's last floor was over after its patience, and a clean one from the starting point began by itself.
 - **Left for later:** a cleanest run that the disk refused is not written again by itself.
 - **Completion report (1 January 2027):** T-850 to T-854 are done, for 0.2.0rc28. CI green on all four machines for 2a96712 (run 53138849881): 6,578 passed on Linux (6 for Windows only passed over), 6,533 on Windows (51 for Linux only passed over). Both Windows builds pass their self-check (run 53138849876). The same reviewer read the last changes too (d74d679 to 2a96712): nothing to put right. GitHub tidied: rc28, rc27 and rc26 stay. Not known until the user's log comes: how busy their RTX 3090 is kept, what 4 copies save on their processor, and how many floors it clears without a hit.
+
+## T-855: the words on the runs page (1 January 2027)
+
+The user, with a picture of the page "Its last 100 runs": "whats the button on this page for?" The button was "Try a new run", and the page said "No runs yet. Press Play to make some", though Play shows the best run and makes none.
+
+- **Objective and scope:** the words only (`learn_window.py`). **Acceptance:** (1) the button says what it does ("Watch it play live"); (2) a line says that live play mostly gets less far than the best run; (3) an empty page names the button that fills it.
+- **Test plan:** `test_learn_window.py`: two tests changed with a "was:" note, one new; all three seen to fail first.
+- **Status:** built, for the build after 0.2.0rc28; no build is made for this alone.

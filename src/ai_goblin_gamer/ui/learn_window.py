@@ -52,7 +52,7 @@ __all__ = ["CurveView", "LearnWindow", "frames_text", "time_text"]
 TITLE = "AI Goblin Gamer"
 PLAY = "Play its best run"  # was "Play what it has learnt": a fresh try, often worse (T-796)
 PLAY_CLEAN = "Play its cleanest run"
-TRY_NEW = "Try a new run"
+TRY_NEW = "Watch it play live"
 CARD_STEP = 5  # percent, from one place of the slider to the next
 SMALLEST = (400, 280)  # the window can be made this small; the controls then scroll
 SIDE_WIDTH, SIDE_NARROWEST = 360, 220
@@ -476,13 +476,14 @@ class LearnWindow(QMainWindow):
         first = QHBoxLayout()
         first.addWidget(self._best, 1)
         first.addWidget(self._try_new)
+        live = "Live, it makes its moves up as it goes, and mostly gets less far than its best run."
         self._runs = QVBoxLayout()
         kept = (
             f"Only the newest {RUNS_KEPT} are kept. "
             "Keep copies one to a folder that is never cleaned."
         )
         page, self._runs_game = self._page(
-            f"Its last {RUNS_KEPT} runs", "runs_back", _panel(first), self._runs, kept
+            f"Its last {RUNS_KEPT} runs", "runs_back", _panel(first), live, self._runs, kept
         )
         return page
 
@@ -665,7 +666,7 @@ class LearnWindow(QMainWindow):
             line.addWidget(keep)
             self._runs.addWidget(_panel(line))
         if not view.runs:
-            self._runs.addWidget(_label("No runs yet. Press Play to make some.", role="note"))
+            self._runs.addWidget(_label(f"No runs yet. {TRY_NEW} to make some.", role="note"))
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt's name
         self._timer.stop()

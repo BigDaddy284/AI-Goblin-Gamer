@@ -691,7 +691,9 @@ class Farm:
         if way is None or way.floor is None:
             return None
         floors = (*way.came_by, way.floor)
-        at = (way.floors, way.unhurt, 0)[(self._cleans - 1) % 3]
+        turns, now = (way.floors, way.unhurt, 0), (self._cleans - 1) % 3
+        # Not where the search before has just been: the next of them has its turn then.
+        at = next(at for at in (*turns[now:], 0) if at == 0 or floors[at].passed != self._begun_on)
         return None if at == 0 else (floors[at], way.paid_by[at], floors[:at])
 
     def _no_cleaner(self, search: Search) -> bool:

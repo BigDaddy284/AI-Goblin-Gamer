@@ -502,6 +502,10 @@ def test_the_floors_of_a_run_without_a_hit_are_counted_from_the_first(
         begun.append(None if at is None else (at[0].passed, len(at[2])))
         assert at is None or at[1] > 0
     assert begun == [(3, 3), (1, 1), None, (3, 3)]
+    other._cleans, other._begun_on = 1, 3  # the search before began there
+    at = other._clean_from()
+    assert at is not None
+    assert at[0].passed == 1
     close_copies(other)
 
 

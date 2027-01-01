@@ -524,7 +524,8 @@ class LearnSession:
             status = self._farm.status()
             if status.state == "paused":
                 return "Paused. Press Learn to carry on."
-            line = f"{status.copies} hidden copies of the game are practising."
+            helps = ", and your graphics card plays it too" if self._farm.card_plays else ""
+            line = f"{status.copies} hidden copies of the game are practising{helps}."
             hint = STUCK if stuck(curve) else ""
             return f"{line} {status.message} {hint}".replace("  ", " ").strip()
         if self._farm is not None and self._farm.status().state == "failed":

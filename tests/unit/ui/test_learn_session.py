@@ -799,3 +799,22 @@ def test_the_cleanest_run_is_shown_in_words_and_played(
     session.play_clean()
     wait_for(lambda: not session.view().playing)
     assert session._note == ""
+
+
+def test_the_status_says_that_the_card_helps(
+    tmp_path: Path, maps: Path, maker: Maker, game_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_goblin_gamer.player.farm import Farm  # noqa: PLC0415
+
+    session = with_card(tmp_path, maps, maker, None)
+    try:
+        opened(session, game_file)
+        session.take_over()
+        session.learn()
+        wait_for(lambda: session.view().copies == 2)
+        assert "graphics card" not in session.view().status
+        monkeypatch.setattr(Farm, "card_plays", property(lambda _self: True))
+        assert "practising, and your graphics card plays it too." in session.view().status
+        assert session.view().card_used  # though it does not say how busy it is
+    finally:
+        session.close()

@@ -574,6 +574,8 @@ def test_a_starting_point_that_cannot_be_saved_keeps_the_best_run(
     store = session._store
     assert store is not None
     store.save_run(Run((0, 4, 2), 4, 8.0, 0, True))
+    clean = CleanRun(Run((0, 4), 4, 6.0, 0, False), 1, 1, 0.0)
+    store.save_cleanest(clean)
 
     def full(self: Line, path: Path) -> None:
         raise AdapterError("the disk is full")
@@ -582,6 +584,7 @@ def test_a_starting_point_that_cannot_be_saved_keeps_the_best_run(
     session.take_over()
     assert "could not be saved" in session.view().status
     assert store.best() == Run((0, 4, 2), 4, 8.0, 0, True)
+    assert store.cleanest() == clean
 
 
 def test_the_best_run_is_forgotten_before_a_new_starting_point_is_saved(

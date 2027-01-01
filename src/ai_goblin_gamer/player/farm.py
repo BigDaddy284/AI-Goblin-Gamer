@@ -311,7 +311,8 @@ class Farm:
         self._ways = Ways()  # the best found so far
         self._cleanest: Way | None = None  # the one with the most floors without a hit (T-852)
         self._cleans = 0  # searches for such a one begun so far
-        # When the clean search under way began: on which floor, and how many the cleanest had.
+        # When the clean search under way began: on which floor, and which was the last that any
+        # way held had come to.
         self._clean_on, self._clean_floors = 0, 0
         # The search under way, how far it had got when it last came to another floor, and
         # practice's age then.
@@ -694,9 +695,8 @@ class Farm:
         return None if at == 0 else (floors[at], way.paid_by[at], floors[:at])
 
     def _no_cleaner(self, search: Search) -> bool:
-        """Whether a clean search was hit on a floor and has nothing to add after it: the floors
-        from there on are behind the cleanest run already. The floor it was hit on is the one to
-        try again."""
+        """Whether a clean search was hit on a floor and has nothing new after it: the floors from
+        there on are known already. The floor it was hit on is the one to try again."""
         return search.spoilt and search.best.moment.passed <= self._clean_floors
 
     def _out_of_patience(self, search: Search) -> bool:
@@ -733,7 +733,9 @@ class Farm:
         self._searches += 1
         self._search_known, self._begun_on = known, on
         self._clean_on = begin[0].passed
-        self._clean_floors = 0 if self._cleanest is None else self._cleanest.floors
+        known_ways = (next(iter(self._ways.best), None), self._cleanest)
+        floors = [way.floor.passed for way in known_ways if way is not None and way.floor]
+        self._clean_floors = max(floors, default=0)
         self._search = Search(
             begin,
             seed=self._seed + self._searches,
@@ -849,11 +851,12 @@ class Farm:
         if best is not None and not best.lost_life and best.hold == self._hold:
             way = self._played_again(best.moves, 0)
             if way is not None:
-                self._keep_cleanest(way, best)
                 self._practise_along(way)
         clean = self._store.cleanest()
         same = best is not None and clean is not None and best.moves == clean.run.moves
         self._recall_cleanest(way if same else None)
+        if best is not None and way is not None:
+            self._keep_cleanest(way, best)
 
     def _recall_cleanest(self, way: Way | None = None) -> None:
         """The cleanest run kept, for searches to go on from. What is kept of it is put right
@@ -863,7 +866,7 @@ class Farm:
             return
         if way is None:  # else it has been played just now
             way = self._played_again(clean.run.moves, 0)
-        if way is None:
+        if way is None or not way.hurt_by:  # its health can't be seen now: that says nothing
             return
         now = CleanRun(clean.run, way.unhurt, way.floors, way.hurt)
         self._cleanest = way if way.unhurt else None
@@ -1301,6 +1304,7 @@ class Farm:
         now = [None if count is None else count.address for count in counts]
         if any(s is not None and s.address != a for s, a in zip(self._found, now, strict=True)):
             self._store.forget_found()  # the best run's distance was by a byte let go since
+            self._cleanest = None  # and the cleanest run's floors
         for axis, count in enumerate(counts):
             said = self._found[axis]
             if count is None:

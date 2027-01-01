@@ -281,13 +281,15 @@ class LearnSession:
             return
         try:
             adapter.take_over()
-            best = store.best()
+            best, clean = store.best(), store.cleanest()
             store.forget_best()  # made from the old starting point, so first: it must not stay
             try:
                 adapter.save_state_file(store.start_path)
             except GoblinError:
                 if best is not None:
                     store.save_best(best)
+                if clean is not None:
+                    store.replace_cleanest(clean)
                 raise
             self._note = ""
         except GoblinError as exc:

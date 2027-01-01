@@ -657,6 +657,25 @@ def test_a_clean_search_that_was_hit_ends_where_the_cleanest_run_has_been(
     assert farm._no_cleaner(search)  # two floors, and the run has three
     search.best = replace(search.best, moment=replace(second, here=replace(second.here, sure=4)))
     assert not farm._no_cleaner(search)  # further than it: on with it
+
+    farm._cleanest = None  # where the best run was hit at once, its floors are known all the same
+    farm._practise_along(way)
+    search = farm._new_search([begin], farm._search_known, clean=True)
+    search.best, search.spoilt = replace(search.best, moment=way.came_by[2]), True
+    assert farm._no_cleaner(search)
+    close_copies(farm)
+
+
+def test_a_cleanest_run_whose_health_can_not_be_seen_now_is_left_as_it_is(
+    store: LearningStore,
+) -> None:
+    kept = CleanRun(Run(FLOOR * 2 + (JUMP,) * 10, HOLD, 592.0, 2, False), 2, 2, 0.0)
+    store.save_cleanest(kept)
+    unseen = replace(SPIKES, values={n: v for n, v in SPIKES.values.items() if n != "health"})
+    farm = farm_of(store, Copies(), unseen)
+    farm._fit_copies()
+    farm._recall_cleanest()
+    assert store.cleanest() == kept
     close_copies(farm)
 
 

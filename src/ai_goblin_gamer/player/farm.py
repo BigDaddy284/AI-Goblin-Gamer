@@ -47,7 +47,7 @@ from ai_goblin_gamer.player.scout import Scout, kept
 from ai_goblin_gamer.player.search import Reached, Search, worth
 from ai_goblin_gamer.player.ways import Way, Ways
 from ai_goblin_gamer.storage.busy import is_there, patiently
-from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
+from ai_goblin_gamer.storage.learning import DISK_CAP, CleanRun, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.ground import WAYS, GroundCount, GroundFinder
 from ai_goblin_gamer.understanding.value_maps import ValueMap
@@ -72,6 +72,11 @@ COPIES_MOST = 12  # 18 were no faster on the user's PC (T-800)
 # drives them all.)
 CARD_COPIES = 4
 CARD_TURNS = 5  # times as long are the search's turns then: the card stands idle in the learner's
+# T-852: seconds of practice. Where the card plays the game a search that has come to no further
+# floor for so long is over, or lets hits if it was to go without: others have their turn. In a
+# place that looks like ones it has been in before (a game that begins again) it is as many times
+# less.
+PATIENCE = 2700.0
 # Copies beyond the first COPIES_ALWAYS are opened only while more than MEMORY_LEFT bytes are
 # free (T-793); beyond COPIES_UNSURE only where the computer says how much is free.
 COPIES_ALWAYS = 2
@@ -301,6 +306,11 @@ class Farm:
         self._begun_on = 0  # the floor the last one began on, if not from the start (T-840)
         self._search_known: tuple[int, ...] = ()  # what its ground is counted by
         self._ways = Ways()  # the best found so far
+        self._cleanest: Way | None = None  # the one with the most floors without a hit (T-852)
+        self._cleans = 0  # searches for such a one begun so far
+        # The search under way, how far it had got when it last came to another floor, and
+        # practice's age then.
+        self._got_on: tuple[Search | None, int, float] = (None, 0, 0.0)
         self._seen_to: Moment | None = None  # the last find played again, kept or not
         self._replayed = (0.0, 0.0)  # how long the last replay took, and practice's age then
         self._extra_frames, self._extra_paused = 0, 0.0  # of replays, not counted yet
@@ -621,10 +631,10 @@ class Farm:
         copy failed as it was brought there."""
         old, known = self._search, self._known()
         if old is not None and known != self._search_known:
-            self._ways = Ways()  # how good they are was counted by the old ground
+            self._ways, self._cleanest = Ways(), None  # counted by the old ground
             self._along_the_ways()
         elif old is not None:
-            if not old.over:
+            if not old.over and not self._out_of_patience(old):
                 return old
             self._keep_found(old, last=True)
         way = next(iter(self._ways.best), None)
@@ -633,6 +643,13 @@ class Farm:
         # floor further than any search has begun at is begun at first (T-840).
         if way is not None and floor is not None and not (0 < floor.passed <= self._begun_on):
             return self._new_search([floor], known, floor.passed, way.floor_paid, way.came_by)
+        if way is not None:
+            # The way on is known, so the hits on it are what there is to better (T-852).
+            self._cleans += 1
+            later = self._clean_from()
+            if later is not None:
+                moment, paid, came_by = later
+                return self._new_search([moment], known, 0, paid, came_by, clean=True)
         moments = []
         for index in sorted(self._copies):
             env = self._copies[index].env
@@ -644,7 +661,33 @@ class Farm:
                 return None
         if not moments:
             return None
-        return self._new_search(moments, known)
+        return self._new_search(moments, known, clean=way is not None)
+
+    def _clean_from(self) -> tuple[Moment, float, tuple[Moment, ...]] | None:
+        """Where a clean search begins, what was paid by then and the floors before: in turns
+        the last floor the cleanest way came to, the first it was hit on, and (None) the
+        starting point, as other ways there leave other ways on."""
+        way = self._cleanest
+        if way is None or way.floor is None:
+            return None
+        floors = (*way.came_by, way.floor)
+        at = (way.floors, way.unhurt, 0)[(self._cleans - 1) % 3]
+        return None if at == 0 else (floors[at], way.paid_by[at], floors[:at])
+
+    def _out_of_patience(self, search: Search) -> bool:
+        """Whether the search has come to no further floor for too long."""
+        at, now = search.best.moment, self._seconds
+        whose, passed, since = self._got_on
+        if search is not whose or at.passed > passed or not self._card_plays:
+            self._got_on = (search, at.passed, now)
+            return False
+        if now - since < PATIENCE * at.here.share:
+            return False
+        if search.unhurt:
+            search.let_hits()
+            self._got_on = (search, at.passed, now)
+            return False
+        return True
 
     def _new_search(
         self,
@@ -653,6 +696,8 @@ class Farm:
         on: int = 0,
         paid: float = 0.0,
         came_by: Sequence[Moment] = (),
+        *,
+        clean: bool = False,
     ) -> Search:
         if known != self._search_known:
             self._no_foe = set()  # the floors are counted another way now
@@ -670,6 +715,7 @@ class Farm:
             scout=self._the_scout(begin[0]),
             came_by=came_by,
             hunted=self._no_foe,
+            clean=clean,
         )
         return self._search
 
@@ -719,7 +765,8 @@ class Farm:
         if not last and (self._seconds - then) * REPLAY_SHARE < took:
             return
         better = self._store.is_better(run)
-        if not better and not self._ways.wants(good, self._searches):
+        cleaner = search.clean and self._may_be_cleanest(moment)
+        if not better and not cleaner and not self._ways.wants(good, self._searches):
             return
         way = self._played_again(moment.moves, self._searches, moment)
         if way is None:
@@ -729,7 +776,32 @@ class Farm:
         self._seen_to = moment
         if better:
             self._save_best(run)
+        self._keep_cleanest(way, run)
         self._practise_along(replace(way, worth=good))
+
+    def _may_be_cleanest(self, moment: Moment) -> bool:
+        """Whether a way to there may be cleaner than the one kept: it is not known before it is
+        played again how many floors of it were without a hit."""
+        kept = self._cleanest
+        return kept is None or (moment.passed, -moment.hurt) > (kept.unhurt, -kept.hurt)
+
+    def _keep_cleanest(self, way: Way, run: Run) -> None:
+        """Keep what was played again, if it got through more floors without a hit than any."""
+        clean = CleanRun(run, way.unhurt, way.floors, way.hurt)
+        if self._cleanest is None and way.unhurt and clean == self._store.cleanest():
+            self._cleanest = way  # the one kept by an earlier run of the app
+        try:
+            if self._store.save_cleanest(clean):
+                self._cleanest = way
+                _LOG.info(
+                    "The cleanest run so far: the first %d of its %d floors without a hit, "
+                    "%d%% of a full bar lost in all.",
+                    way.unhurt,
+                    way.floors,
+                    round(100 * way.hurt),
+                )
+        except StorageError as exc:
+            self._best_note = f"The cleanest run could not be saved: {exc}."
 
     def _practise_along(self, way: Way) -> None:
         """Have some of the tries begin along ``way``, in every copy."""
@@ -744,12 +816,18 @@ class Farm:
         """What was found in an earlier run of the app is practised along again: the best run
         kept, unless it ended in a lost life."""
         self._recalled = True
-        best = self._store.best()
-        if best is None or best.lost_life or best.hold != self._hold:
+        best, clean = self._store.best(), self._store.cleanest()
+        if best is not None and not best.lost_life and best.hold == self._hold:
+            way = self._played_again(best.moves, 0)
+            if way is not None:
+                self._keep_cleanest(way, best)
+                self._practise_along(way)
+        if clean is None or clean.run.hold != self._hold:
             return
-        way = self._played_again(best.moves, 0)
-        if way is not None:
-            self._practise_along(way)
+        if best is None or clean.run.moves != best.moves:
+            way = self._played_again(clean.run.moves, 0)
+            if way is not None:
+                self._keep_cleanest(way, clean.run)
 
     def _played_again(
         self, moves: tuple[int, ...], search: int, end: Moment | None = None
@@ -764,7 +842,7 @@ class Farm:
         began, paused = time.monotonic(), 0.0
         try:
             env.reset(at_start=True, idle=0)
-            floors = [env.moment()]
+            floors, paid_by, hurt_by = [env.moment()], [0.0], [0.0]
             for n, move in enumerate(moves):
                 paused += self._wait_out_pause()
                 if self._stopping.is_set():
@@ -779,6 +857,8 @@ class Farm:
                 if env.passed > (0 if floor is None else floor.passed):
                     floor, floor_paid = env.moment(), paid
                     floors.append(floor)
+                    paid_by.append(paid)
+                    hurt_by.append(env.surely_hurt)
             there = env.moment()
         except GoblinError:
             self._remake([index])
@@ -790,7 +870,15 @@ class Farm:
             _LOG.warning("What the search found did not play again the same: it is not kept.")
             return None
         return Way(
-            tuple(along), worth(Reached(there, paid)), search, floor, floor_paid, tuple(floors[:-1])
+            tuple(along),
+            worth(Reached(there, paid)),
+            search,
+            floor,
+            floor_paid,
+            tuple(floors[:-1]),
+            tuple(paid_by),
+            tuple(hurt_by),
+            there.hurt,
         )
 
     def _fit_copies(self) -> None:
@@ -1134,6 +1222,10 @@ class Farm:
         if best.health is not None:
             left, lost = round(100 * best.health), round(100 * best.hurt)
             health = f", {left}% of its health left and {lost}% of a full bar lost on the way"
+        if self._search.clean:
+            health += " (a clean run: a try that is hit is over" + (
+                ")" if self._search.unhurt else ", but on this floor no other way was found)"
+            )
         if self._search.working_back:
             health += " (working back from the end of a floor, for fewer hits)"
         if self._search.hunting:

@@ -6,6 +6,7 @@
 - ``runs/``: the last ``RUNS_KEPT`` runs, as the moves the lab made. Older ones are deleted
   as new ones come; a run the user wants is copied out with ``keep_run``;
 - ``best.json``: the run from the starting point that got furthest, in practice or in play;
+- ``cleanest.json``: the run that cleared the most floors, from the first on, without a hit;
 - ``found.json``: what the lab found of the game by itself, as ``player.found`` writes it;
 - ``before-1/``, ``before-2/`` ...: earlier learning that ``put_aside`` moved out of the way.
 
@@ -30,7 +31,7 @@ from pathlib import Path
 from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
 from ai_goblin_gamer.storage.busy import is_there, patiently
 
-__all__ = ["DISK_CAP", "RUNS_KEPT", "CurvePoint", "LearningStore", "Run"]
+__all__ = ["DISK_CAP", "RUNS_KEPT", "CleanRun", "CurvePoint", "LearningStore", "Run"]
 
 RUNS_KEPT = 100  # was 5; the user asked for 100 (20 December 2026)
 DISK_CAP = 5 * 2**30
@@ -113,6 +114,33 @@ class Run:
         _yes_or_no(self.found, "found")
 
 
+@dataclass(frozen=True)
+class CleanRun:
+    """A run that cleared floors without a hit (T-852): the first ``unhurt`` of its ``floors``
+    (places the game was got on to), and the shares of the health lost in all of it."""
+
+    run: Run
+    unhurt: int
+    floors: int
+    hurt: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.run, Run):
+            raise InvalidValueError("a clean run is a Run")
+        _whole(self.unhurt, "unhurt")
+        _whole(self.floors, "floors", self.unhurt)
+        _amount(self.hurt, "hurt")
+        if self.hurt < 0:
+            raise InvalidValueError("hurt must not be below 0")
+
+    def cleaner(self, than: CleanRun | None) -> bool:
+        """The more floors without a hit, then the further, then the fewer hits."""
+        if than is None:
+            return self.unhurt > 0
+        mine = (self.unhurt, self.floors, -self.hurt)
+        return mine > (than.unhurt, than.floors, -than.hurt)
+
+
 def _better(run: Run, than: Run | None) -> bool:
     """A level further beats any amount of ground. Ground the lab found and points are never
     set side by side: a run whose ground is known beats one that has only points (T-810)."""
@@ -147,12 +175,15 @@ class LearningStore:
         self.start_path = self.root / "start.State"
         self.curve_path = self.root / "curve.jsonl"
         self.best_path = self.root / "best.json"
+        self.cleanest_path = self.root / "cleanest.json"
         self.found_path = self.root / "found.json"
         self.foe_path = self.root / "foe.json"
         self.times_put_aside = 0  # by this store
         self._best_lock = threading.Lock()  # practice and play may both have a best run
         self._best: Run | None = None
         self._best_known = self._best_written = False  # read from the disk; on it as held
+        self._cleanest: CleanRun | None = None
+        self._cleanest_known = False
         try:
             self.runs_folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -250,6 +281,7 @@ class LearningStore:
         with self._best_lock:
             self._write_best(None)
             self._best, self._best_known = None, True
+        self._forget_cleanest()
 
     def forget_found(self) -> None:
         """The lab let go of the ground it had found, so distances by it say nothing (T-810):
@@ -260,6 +292,45 @@ class LearningStore:
                 points = self._best_kept(points_only=True)
                 self._write_best(points)
                 self._best = points
+        self._forget_cleanest()  # its floors were counted by that ground
+
+    # --- the cleanest run (T-852) --------------------------------------------------------------
+
+    def cleanest(self) -> CleanRun | None:
+        """The run that cleared the most floors without a hit; None if there is none, or if its
+        file can't be read just now. Held once it was read, as the best is."""
+        if self._cleanest_known:
+            return self._cleanest
+        try:
+            record = json.loads(self.cleanest_path.read_text(encoding="utf-8"))
+            run = record["run"]
+            self._cleanest = CleanRun(
+                **{**record, "run": Run(**{**run, "moves": tuple(run["moves"])})}
+            )
+        except (FileNotFoundError, ValueError, TypeError, KeyError):
+            self._cleanest = None
+        except OSError:
+            return None  # busy: whoever asks next tries again
+        self._cleanest_known = True
+        return self._cleanest
+
+    def is_cleaner(self, run: CleanRun) -> bool:
+        """Whether ``run`` is cleaner than the one kept. No, if that can't be read just now."""
+        kept = self.cleanest()
+        return self._cleanest_known and run.cleaner(kept)
+
+    def save_cleanest(self, run: CleanRun) -> bool:
+        """Keep ``run`` if it is the cleanest so far; whether it is."""
+        if not self.is_cleaner(run):
+            return False
+        self._keep(self.cleanest_path, asdict(run))
+        self._cleanest = run
+        return True
+
+    def _forget_cleanest(self) -> None:
+        if is_there(self.cleanest_path):
+            self._keep(self.cleanest_path, None)
+        self._cleanest, self._cleanest_known = None, True
 
     def _load_best(self) -> Run | None:
         """Read from the disk once, then held: the window asks several times a second, and on
@@ -349,6 +420,8 @@ class LearningStore:
             with self._best_lock:
                 _move(self.best_path, aside)
                 self._best, self._best_known, self._best_written = None, True, True
+            _move(self.cleanest_path, aside)
+            self._cleanest, self._cleanest_known = None, True
             _move(self.checkpoint_path, aside)
         except OSError as exc:
             raise StorageError(f"the learning so far can't be put aside: {exc}") from exc

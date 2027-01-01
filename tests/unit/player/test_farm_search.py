@@ -8,20 +8,23 @@ import logging
 import threading
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from line_game import MAP as LINE_MAP
 from line_game import Line
+from made_card import MadeCard
 from spike_farm import HOLD, ROLLOUT, Copies, farm_of, stop_every_farm, store_of, wait_for
 from spike_game import Spikes
 
 from ai_goblin_gamer.core import AdapterError
-from ai_goblin_gamer.player.farm import Farm
+from ai_goblin_gamer.player.farm import PATIENCE, Farm
 from ai_goblin_gamer.player.practice_env import SPOT_KEEP, SPOTS_MOST, Moment, moves_for
+from ai_goblin_gamer.player.scout import Scout
 from ai_goblin_gamer.player.search import Search
 from ai_goblin_gamer.player.self_imitation import Memory
-from ai_goblin_gamer.storage.learning import LearningStore, Run
+from ai_goblin_gamer.storage.learning import CleanRun, LearningStore, Run
 
 
 @pytest.fixture(autouse=True)
@@ -412,3 +415,142 @@ def test_a_search_that_has_got_nowhere_leaves_no_way(store: LearningStore) -> No
     assert len(farm._ways) == 0
     best = store.best()
     assert best is None or best.lost_life is False
+
+
+# --- T-852: clean runs ---------------------------------------------------------------------------
+
+
+def test_once_a_way_is_known_the_search_from_the_start_is_a_clean_one(
+    store: LearningStore,
+) -> None:
+    farm = farm_of(store, Copies(), search_seconds=1e9)
+    farm.start()
+    wait_for(lambda: farm._search is not None and farm._search.best.moment.passed >= 1)
+    assert farm._search is not None
+    assert not farm._search.clean  # the way on is not known yet
+    later = wait_for_another_search(farm)
+    assert begun_at(later).passed >= 1
+    assert not later.clean
+    farm._ways.wants = lambda worth, search: False  # type: ignore[method-assign]
+    farm._store.is_better = lambda run: False  # type: ignore[method-assign]
+    farm._cleanest = None
+    again = wait_for_another_search(farm)
+    assert begun_at(again).passed == 0
+    assert again.clean
+
+
+def test_the_cleanest_run_is_kept_and_plays_again_without_a_hit(store: LearningStore) -> None:
+    farm = farm_of(store, Copies(), search_seconds=3.0)
+    farm.start()
+
+    def clean() -> bool:
+        known = farm._search is not None and farm._search.best.moment.passed >= 1
+        if farm._search is not None and known and not farm._search.clean:
+            farm._search.stuck, farm._search._again = 99, 99
+            farm._begun_on = 99  # no floor is so far that it has its turn first
+        kept = store.cleanest()
+        return kept is not None and kept.unhurt >= 2
+
+    wait_for(clean)
+    farm.stop()
+    kept = store.cleanest()
+    assert kept is not None
+    game = Spikes()
+    game.connect()
+    game.load_state_file(store.start_path)
+    moves = moves_for(game.capabilities.buttons)
+    health = []
+    for move in kept.run.moves:
+        game.play_step(moves[move], kept.run.hold)
+        health.append(game.ram[0x30])
+        if game.ram[0x21] == kept.unhurt:
+            break
+    assert game.ram[0x21] == kept.unhurt
+    assert set(health) == {24}
+
+
+def test_the_floors_of_a_run_without_a_hit_are_counted_from_the_first(
+    store: LearningStore,
+) -> None:
+    farm = farm_of(store, Copies(), search_seconds=1e9)
+    farm.start()
+    wait_for(lambda: farm._search is not None and farm._search.moves > 0)
+    farm.pause()
+    env = next(iter(farm._copies.values())).env
+    walk = next(i for i, m in enumerate(env.moves) if {b.name for b in m} == {"P1 Right"})
+    farm.stop()
+    other = farm_of(store, Copies(), search_seconds=1e9)
+    other._fit_copies()
+    rough = (*FLOOR, *(JUMP,) * 3, walk, *(JUMP,) * 28, UP, *FLOOR, *(JUMP,) * 8)
+    way = other._played_again((*FLOOR, *(walk,) * 32, UP, *FLOOR, *(JUMP,) * 8), 0)
+    assert way is None  # four spikes cost a life
+    way = other._played_again(rough, 0)
+    assert way is not None
+    assert (way.unhurt, way.floors) == (1, 3)
+    assert way.hurt > 0
+    other._cleanest = way
+    begun = []
+    for other._cleans in (1, 2, 3, 4):
+        at = other._clean_from()
+        begun.append(None if at is None else (at[0].passed, len(at[2])))
+        assert at is None or at[1] > 0
+    assert begun == [(3, 3), (1, 1), None, (3, 3)]
+    for index in list(other._copies):
+        other._close(index)
+
+
+def test_the_cleanest_run_is_gone_on_from_after_the_app_is_started_again(
+    store: LearningStore,
+) -> None:
+    clean = FLOOR * 2 + (JUMP,) * 10
+    store.save_best(Run(FLOOR * 3 + (JUMP,) * 12, HOLD, 900.0, 3, False))
+    store.save_cleanest(CleanRun(Run(clean, HOLD, 592.0, 2, False), 2, 2, 0.0))
+    farm = farm_of(store, Copies(), search_seconds=1e9)
+    farm._store.save_cleanest = lambda run: False  # type: ignore[method-assign]
+    farm.start()
+    wait_for(lambda: farm._search is not None)
+    assert farm._cleanest is not None
+    assert (farm._cleanest.unhurt, farm._cleanest.floors) == (2, 2)
+    farm._ways.wants = lambda worth, search: False  # type: ignore[method-assign]
+    farm._store.is_better = lambda run: False  # type: ignore[method-assign]
+    later = wait_for_another_search(farm)
+    assert later.clean
+    assert begun_at(later).passed == 2
+
+
+def test_a_search_that_comes_to_no_further_floor_makes_room_for_another(
+    store: LearningStore,
+) -> None:
+    farm = farm_of(store, Copies())
+    farm._fit_copies()
+    env = next(iter(farm._copies.values())).env
+    env.reset(at_start=True)
+    begin = env.moment()
+    farm._scout = Scout(MadeCard(), Path("a game"))
+    farm._scout.fits = True
+    search = Search([begin])
+    assert not farm._out_of_patience(search)
+    farm._seconds += PATIENCE - 1
+    assert not farm._out_of_patience(search)
+    farm._seconds += 1
+    assert farm._out_of_patience(search)
+    farm._scout.fits = False  # the copies alone are slower: theirs has the time it needs
+    assert not farm._out_of_patience(search)
+
+    farm._scout.fits = True
+    clean = Search([begin], clean=True)
+    farm._out_of_patience(clean)
+    farm._seconds += PATIENCE
+    assert not farm._out_of_patience(clean)
+    assert not clean.unhurt  # first it lets hits
+    farm._seconds += PATIENCE
+    assert farm._out_of_patience(clean)
+
+    again = replace(begin, here=replace(begin.here, share=0.1))  # the tenth place to look so
+    seen = Search([again])
+    farm._out_of_patience(seen)
+    farm._seconds += PATIENCE / 10
+    assert farm._out_of_patience(seen)
+    farm._scout.close()
+    for index in list(farm._copies):
+        farm._close(index)

@@ -29,6 +29,7 @@ from ai_goblin_gamer.player.foe_hunt import FoeHunt
 from ai_goblin_gamer.player.practice_env import Moment, PracticeEnv
 from ai_goblin_gamer.player.rounds import HEATS, STRAYS, TRIES, Choose, Reached, Strays, share_out
 from ai_goblin_gamer.player.scout import Pair, Scout, Way
+from ai_goblin_gamer.player.ways import HIT
 from ai_goblin_gamer.understanding.foe import FoeHealth
 
 __all__ = [
@@ -94,6 +95,9 @@ ROUNDS_KEPT = 60  # to go back to, and where it began: up to 150 MB
 # then still cost more than CLEAN of all the health it is searched again from its beginning, up
 # to FLOOR_TRIES times in all, and the way that lost least is gone on from.
 CLEAN = 0.25
+# T-852: in a clean search a try that is hit is over, and to the graphics card a hit weighs this
+# many times what it is worth: a twentieth of the health then costs more than a floor's ground.
+CLEAN_CARE = 64.0
 FLOOR_TRIES = 3
 # A floor is worked over for no more moves than it took to find the way through, or this many.
 BACK_LEAST = 50_000
@@ -181,10 +185,13 @@ class Search:
         scout: Scout | None = None,  # a graphics card's ways, where it plays the game (T-845)
         came_by: Sequence[Moment] = (),
         hunted: Collection[int] = (),
+        clean: bool = False,
     ) -> None:
         """``came_by``: where the floors before the one it begins on began, first to last, on a
         way there: they show how to tell a fight that goes well before this one's has begun
-        (T-846). ``hunted``: the floors where that showed nothing before."""
+        (T-846). ``hunted``: the floors where that showed nothing before. ``clean``: every floor
+        is to be got through without a hit (T-852); one that no such way is found through is
+        searched as ever, and the next without a hit again."""
         if not begin or not all(isinstance(moment, Moment) for moment in begin):
             raise InvalidValueError("a search begins from at least one Moment")
         self._rng = np.random.default_rng(seed)
@@ -222,6 +229,8 @@ class Search:
         self.nothing_on: set[int] = set()  # the floors that a hunt found nothing on
         self._more = 0  # tries made while the scout was looking, in rounds' worth
         self._owed = self._made = 0  # tries that the round is judged by, and those made so far
+        self.clean = clean
+        self._hits_let = False  # on this floor: no way without one was found
         self._scouted_well = False  # whether a way of the last look's came out: it owes no more
 
     @property
@@ -235,8 +244,24 @@ class Search:
         return tuple(self._rounds[-1])
 
     @property
+    def unhurt(self) -> bool:
+        """Whether a try that is hit is over now."""
+        return self.clean and not self._hits_let
+
+    def let_hits(self) -> None:
+        """No way through this floor without a hit is found: begin it again, as any other."""
+        self._hits_let = True
+        self._jobs.clear()
+        self._found = []
+        self._again = 0
+        self._rounds = [*self._led_here, list(self._floor)]
+        self._begin_floor(max(self._floor, key=worth))
+
+    @property
     def care(self) -> float:
         """How many times more a hit weighs in this round than it is worth."""
+        if self.unhurt:
+            return CLEAN_CARE
         return max(1.0, WORTH_AHEAD / self.ahead)
 
     @property
@@ -447,7 +472,7 @@ class Search:
         # As in ``_judge``: without care to get on at all pays, whatever it cost.
         on = max(map(_on, self._rounds[-1])) + WORTH_GOING_ON
         seen, paid = env.go_to(job.reached.moment), job.reached.paid
-        strays = Strays(job.rng, job.stray)
+        strays, before = Strays(job.rng, job.stray), self._hurt_before(job.reached)
         for played in range(self.ahead):
             if stop():
                 return None, played
@@ -456,7 +481,7 @@ class Search:
             )
             paid += pay
             moved()
-            if over:
+            if over or self._is_hit(env, before):
                 return None, played + 1
             looked = (played + 1) % ROUND_MOVES == 0 and env.health != 0
             if looked and (
@@ -475,20 +500,28 @@ class Search:
         """Play a way of the scout's on the emulator's engine: that is what counts."""
         assert self._scout is not None
         env.go_to(way.begin.moment)
-        paid = way.begin.paid
+        paid, before = way.begin.paid, self._hurt_before(way.begin)
         for played, move in enumerate(way.moves):
             if stop():
                 return None, played
             _, pay, over = env.explore(move)
             paid += pay
             moved()
-            if over:
-                self._scout.came_out(False)
+            if over or self._is_hit(env, before):
+                self._scout.came_out(not over)
                 return None, played + 1
         self._scout.came_out(True)
         end = Reached(env.moment(), paid, next(self._numbers), way.begin.number)
         self._scout.got_to(way, end.moment)
         return end, len(way.moves)
+
+    def _is_hit(self, env: PracticeEnv, before: float) -> bool:
+        """Whether that ends the try: health that is counted off for points is no hit."""
+        return self.unhurt and env.surely_hurt > before + HIT
+
+    def _hurt_before(self, begin: Reached) -> float:
+        """The health lost before this floor, on the way to ``begin``."""
+        return (self._begun(begin) or begin).moment.hurt
 
     def _pays(self, found: list[Reached]) -> list[Reached] | None:
         """The best of what a round found, to go on from, or None if nothing of it pays."""
@@ -565,10 +598,18 @@ class Search:
             if self.stuck >= GIVE_UP and self._arrivals:
                 self._go_on()  # this floor is not got through again: as well as it was, then
                 return
-            if self.stuck >= GIVE_UP and self._again < AGAIN and self._floor[0].moment.passed:
+            if (
+                self.stuck >= GIVE_UP
+                and not self.unhurt
+                and self._again < AGAIN
+                and self._floor[0].moment.passed
+            ):
                 self._again += 1
                 self._rounds = [*self._led_here, list(self._floor)]
                 self._begin_floor(max(self._floor, key=worth))
+                return
+            if self.stuck >= GIVE_UP and self.unhurt:
+                self.let_hits()
                 return
             self._back_up(min(BACK_MOST, 2 * self.stuck))
 
@@ -643,6 +684,7 @@ class Search:
         beside = [r for r in self._before[-1] if r.moment.passed == ways[0].moment.passed]
         self._floor = [*ways, *beside]
         self._arrivals, self._before, self._again = [], [], 0
+        self._hits_let = False
         self.best = ways[0]
         self._begin_floor(ways[0])
 

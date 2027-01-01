@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.practice_env import Moment
 
-__all__ = ["WAYS_KEPT", "Way", "Ways"]
+__all__ = ["HIT", "WAYS_KEPT", "Way", "Ways"]
 
+HIT = 1e-6  # of all the health: what a sum of its shares may be out by
 WAYS_KEPT = 4  # about 15 MB each for two and a half minutes of play
 
 
@@ -30,6 +31,22 @@ class Way:
     floor_paid: float = 0.0
     # And where each floor before that one began, the starting point first (T-846).
     came_by: tuple[Moment, ...] = field(default=(), repr=False)
+    # T-852: what was paid by the beginning of each of those floors, and the health lost: on the
+    # way to each, to the last floor, and in all.
+    paid_by: tuple[float, ...] = ()
+    hurt_by: tuple[float, ...] = ()
+    hurt: float = 0.0
+
+    @property
+    def unhurt(self) -> int:
+        """How many floors, from the first on, it got through without a hit."""
+        ends = self.hurt_by[1:]
+        return next((n for n, hurt in enumerate(ends) if hurt > HIT), len(ends))
+
+    @property
+    def floors(self) -> int:
+        """How many it got through."""
+        return len(self.hurt_by[1:])
 
 
 class Ways:

@@ -11,6 +11,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from ai_goblin_gamer.adapters import EmulatorAdapter
+from ai_goblin_gamer.adapters.card_meter import CardMeter
 from ai_goblin_gamer.adapters.pc_speed import full_speed
 from ai_goblin_gamer.storage import default_folder
 from ai_goblin_gamer.ui.emuhawk import EXE_NAME, Launcher, remember_game, remembered_game
@@ -77,6 +78,7 @@ def run_window(
         close_copies=copies.close_copies,
         close_copy=copies.close_copy,
         card=card_program,
+        meter=(meter := CardMeter()),
     )
     window = LearnWindow(
         session,
@@ -89,6 +91,7 @@ def run_window(
     if close_after_ms is not None:
         QTimer.singleShot(close_after_ms, window.close)
     code = int(app.exec())
+    meter.close()
     copies.close_copies()
     games.close_all()
     return code

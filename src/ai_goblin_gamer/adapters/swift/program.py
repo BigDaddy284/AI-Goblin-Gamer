@@ -82,6 +82,10 @@ class Card(Protocol):
     def stop(self) -> None:
         """Let go of the question that is being answered: it is answered with nothing."""
 
+    def leave(self, rest: float) -> None:
+        """Leave the card to others for this share of the time, from now on in the look that it
+        is at."""
+
     def end(self) -> None:
         """Let go of the card, whatever it is doing; ``open`` begins anew."""
 
@@ -137,6 +141,10 @@ class _Served:
         swarm, states = self._held(held)
         return swarm.beam(ask, pads, states, ways, stop=self._stopped, **how)
 
+    def leave(self, rest: float) -> None:
+        if self._swarm is not None:
+            self._swarm.leave(rest)
+
     def pace(self) -> tuple[float, float]:
         swarm = self._swarm
         return (0.0, 0.0) if swarm is None else (float(swarm.speed), float(swarm.alone))
@@ -170,14 +178,16 @@ def serve(asks: BinaryIO, answers: BinaryIO, *, stand_in: bool = False) -> None:
                 name, given, how = _hear(asks)
                 if name == "stop":
                     stop.set()
+                elif name == "leave":  # as it works: it is no question, and has no answer
+                    served.leave(*given)
                 else:
                     stop.clear()
                     waiting.put((name, given, how))
         stop.set()
         waiting.put(None)
 
-    threading.Thread(target=listen, name="card questions", daemon=True).start()
     served = _Served(stand_in, stop.is_set)
+    threading.Thread(target=listen, name="card questions", daemon=True).start()
     while (asked := waiting.get()) is not None:
         name, given, how = asked
         try:
@@ -287,10 +297,17 @@ class CardProgram:
         return whole, alone
 
     def stop(self) -> None:
+        self._tell("stop")
+
+    def leave(self, rest: float) -> None:
+        self._tell("leave", rest)
+
+    def _tell(self, name: str, *given: Any) -> None:
+        """What has no answer, whatever it is busy with."""
         program = self._program
         if program is not None:
             with contextlib.suppress(OSError, ValueError), self._writing:
-                _send(program.stdin, ("stop", (), {}))
+                _send(program.stdin, (name, given, {}))
 
     def close(self) -> None:
         self._closed = True

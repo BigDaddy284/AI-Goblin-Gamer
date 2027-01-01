@@ -65,6 +65,7 @@ class MadeCard:
         self.depths: list[int] = []
         self.seconds: list[float] = []
         self.rests: list[float] = []
+        self.left: list[float] = []  # told so in the middle of something
         self.shown: list[int] = []  # how many moments, each time it was shown some
         self.go_on = threading.Event()
         self.go_on.set()
@@ -140,6 +141,9 @@ class MadeCard:
 
     def pace(self) -> tuple[float, float]:
         return 1_234_000.0, 2_345_000.0
+
+    def leave(self, rest: float) -> None:
+        self.left.append(rest)
 
     def stop(self) -> None:
         self.stopped = True

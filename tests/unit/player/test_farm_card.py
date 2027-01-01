@@ -71,12 +71,17 @@ def test_pausing_frees_the_card_and_it_is_asked_again_after(tmp_path: Path) -> N
 
 def test_how_much_of_the_card_is_left_to_the_user_is_passed_on(tmp_path: Path) -> None:
     card = MadeCard()
-    farm, _ = helped(tmp_path, card, rest=0.5)
+    # was: by ``rest`` and ``set_rest``, which the practice itself goes by; the user sets how
+    # much of the card is used apart from that (T-853)
+    farm, _ = helped(tmp_path, card, card_rest=0.5)
     farm.start()
     wait_for(lambda: card.rests)
     assert card.rests[0] == 0.5
-    farm.set_rest(0.0)
+    farm.set_card_rest(0.0)
+    assert card.left == [0.0]  # the look under way goes by it too
     wait_for(lambda: card.rests[-1] == 0.0)
+    farm.set_rest(0.5)
+    assert card.left == [0.0]
 
 
 def test_a_card_that_falls_over_does_not_stop_practice(tmp_path: Path) -> None:

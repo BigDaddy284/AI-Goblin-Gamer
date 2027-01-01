@@ -262,6 +262,7 @@ class Farm:
         rollout: int = 128,
         hold: int = 4,
         rest: float = 0.0,
+        card_rest: float = 0.0,
         checkpoint_seconds: float = 300.0,
         retry_seconds: float = 5.0,
         max_steps: int = 6000,
@@ -293,6 +294,8 @@ class Farm:
         _number(checkpoint_seconds, "checkpoint_seconds", 0.0)
         _number(retry_seconds, "retry_seconds", 0.0)
         self._rest = float(rest)
+        _number(card_rest, "card_rest", 0.0, 1.0)
+        self._card_rest = float(card_rest)
         self._every = float(checkpoint_seconds)
         self._retry = float(retry_seconds)
         self._env_settings = {"hold": hold, "max_steps": max_steps, "idle_steps": idle_steps}
@@ -384,11 +387,17 @@ class Farm:
         self._wanted = _count(copies, "copies")
 
     def set_rest(self, rest: float) -> None:
+        """Of the practice itself: what is left of the processor."""
         _number(rest, "rest", 0.0, 1.0)
         self._rest = float(rest)
+
+    def set_card_rest(self, rest: float) -> None:
+        """Of the graphics card's search (T-853); at once, also in the middle of a look."""
+        _number(rest, "card_rest", 0.0, 1.0)
+        self._card_rest = float(rest)
         scout = self._scout
         if scout is not None:
-            scout.rest = self._rest
+            scout.leave(self._card_rest)
 
     def status(self) -> FarmStatus:
         rate = self._session_frames / self._session_seconds * 3600 if self._session_seconds else 0.0
@@ -516,6 +525,11 @@ class Farm:
     def _able(self) -> bool:
         """Whether there is a search at all: these copies can hand each other their moments."""
         return bool(self._turns[True]) and all(c.env.searchable for c in self._copies.values())
+
+    @property
+    def card_plays(self) -> bool:
+        """Whether a graphics card helps with this game now, for the window."""
+        return self._card_plays
 
     @property
     def _card_plays(self) -> bool:
@@ -728,7 +742,7 @@ class Farm:
             except GoblinError:
                 return None
             self._scout = self._make_scout()
-            self._scout.rest = self._rest
+            self._scout.rest = self._card_rest
             if not self._running.is_set():
                 self._scout.pause()
                 if self._running.is_set():  # just now

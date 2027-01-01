@@ -281,6 +281,9 @@ class Swarm:
         self._lanes = GROUP  # at once: more as it shows how fast it is
         self._program = self._rom = None
         self._rest = 0.0  # the share of the time that the card is left to others
+        self._due = 0.0  # when it has been left to them for long enough since it last worked
+        self._rested = 0.0  # seconds waited for that
+        self._looking = False
         self.speed = SPEED  # frames a second, as last seen, with the picking between them
         self.alone = SPEED  # and without it
         self._worked = 0.0  # seconds, by the card
@@ -333,6 +336,10 @@ class Swarm:
         at = 0
         while at < lanes:
             some = min(self._lanes, -(-(lanes - at) // GROUP) * GROUP)
+            wait = self._due - time.perf_counter()
+            if wait > 0:
+                time.sleep(wait)
+                self._rested += wait
             began = time.perf_counter()
             self._cl.enqueue_nd_range_kernel(
                 self._queue, kernel, (some,), (LOCAL,), global_work_offset=(at,)
@@ -340,14 +347,19 @@ class Swarm:
             self._queue.finish()
             took = time.perf_counter() - began
             self._worked += took
-            if self._rest:
-                time.sleep(took * self._rest / (1 - self._rest))
+            # What the processor does before it works again is rest as well (T-853).
+            self._due = began + took + took * self._rest / (1 - self._rest)
             if some == self._lanes:
                 if took > self._at_once * 1.5 and self._lanes > GROUP:
                     self._lanes = max(GROUP, self._lanes // 2 // GROUP * GROUP)
                 elif took < self._at_once / 2:
                     self._lanes *= 2
             at += some
+
+    def leave(self, rest: float) -> None:
+        """From now on leave it to others for this share of the time, if it is looking."""
+        if self._looking:
+            self._rest = rest
 
     # --- converting ----------------------------------------------------------------------------
 
@@ -494,16 +506,46 @@ class Swarm:
         as it is: then no more is looked at than is needed to see that it did. A card that turns
         out much slower than was thought is given ``OVER`` times the ``seconds``: the ways are
         shorter then."""
+        self._rest, self._looking = rest, True
+        try:
+            return self._beam(
+                ask,
+                pads,
+                held,
+                ways,
+                depth=depth,
+                width=width,
+                seconds=seconds,
+                beyond=beyond,
+                most=most,
+                stop=stop,
+            )
+        finally:
+            self._rest, self._looking, self._due = 0.0, False, 0.0
+
+    def _beam(  # noqa: PLR0913
+        self,
+        ask: Array,
+        pads: Array,
+        held: Array,
+        ways: Array,
+        *,
+        depth: int,
+        width: int,
+        seconds: float,
+        beyond: int,
+        most: int,
+        stop: Callable[[], bool],
+    ) -> list[Found]:
         kernels, rom = self._ready()
         n = len(pads)
-        self._rest = rest
         if not width:
-            frames = self.speed * seconds * (1 - rest)
+            frames = seconds * min(self.speed, self.alone * (1 - self._rest))
             width = round(frames / (n * int(ask["hold"]) * (depth + beyond)))
             width = min(WIDEST, max(NARROWEST, width))
         self.width = width
         quota = max(4, width // 100)
-        spent, played, self._worked = 0.0, 0, 0.0
+        spent, played, self._worked, self._rested = 0.0, 0, 0.0, 0.0
         until = time.monotonic() + (OVER * seconds or float("inf"))
         asked, presses = self._give(ask), self._give(pads.astype(np.uint8))
         state, way = self.state.itemsize, way_type.itemsize
@@ -542,9 +584,8 @@ class Swarm:
                 break
             if time.monotonic() > until:
                 break
-        self._rest = 0.0
         if played > width * n:
-            self.speed, self.alone = played / spent / (1 - rest), played / self._worked
+            self.speed, self.alone = played / (spent - self._rested), played / self._worked
         # As far as those lead that lived so much longer. Where none did it is given no further.
         far = min(depth, len(layers) - beyond)
         whole = through is not None and len(layers) > through + beyond

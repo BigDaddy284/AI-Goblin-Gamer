@@ -318,6 +318,11 @@ class Scout:
         self._hand = _Hand()
         self._gone(AdapterError("it did not answer"))
 
+    def leave(self, rest: float) -> None:
+        """Leave the card to the user's other programs for this share of the time, at once."""
+        self.rest = rest
+        self._card.leave(rest)
+
     # --- looking --------------------------------------------------------------------------------
 
     @property

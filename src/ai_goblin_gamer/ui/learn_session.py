@@ -22,11 +22,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
+from ai_goblin_gamer.adapters.card_meter import CardLoad, CardMeter
+from ai_goblin_gamer.adapters.pc_speed import pc_note
 from ai_goblin_gamer.adapters.swift.program import Card
 from ai_goblin_gamer.core import GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.player.found import kept_foe, kept_ground
 from ai_goblin_gamer.storage.busy import is_there
-from ai_goblin_gamer.storage.learning import DISK_CAP, CurvePoint, LearningStore, Run
+from ai_goblin_gamer.storage.learning import DISK_CAP, CleanRun, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.foe import FoeHealth
 from ai_goblin_gamer.understanding.ground import WAYS, GroundCount
 from ai_goblin_gamer.understanding.value_maps import ValueMap, file_keys, find
@@ -35,6 +37,8 @@ if TYPE_CHECKING:
     from ai_goblin_gamer.player.farm import Farm
 
 __all__ = [
+    "CARD_LEAST",
+    "CARD_SHARES",
     "MODES",
     "SOURCE_LAB",
     "SOURCE_MAP",
@@ -48,6 +52,10 @@ __all__ = [
 SOURCE_MAP = "From a value map"
 SOURCE_LAB = "Found by the lab"
 MODES = ("pc", "away")
+# T-853: how much of the graphics card's time the app may use, in percent, in each way of working,
+# until the user sets it otherwise; and the least.
+CARD_SHARES = {"pc": 50, "away": 100}
+CARD_LEAST = 10
 NO_GAME = "Choose a game to begin."
 TIDIED = "old runs are deleted automatically"
 STEADY = 10  # curve points taken together to say which level it is working on
@@ -101,6 +109,10 @@ class SessionView:
     disk: str
     picture: ScreenImage | None
     best: str = ""
+    clean: str = ""  # the cleanest run, in words; nothing if there is none (T-852)
+    card: CardLoad | None = None  # how busy the graphics card is, if it says
+    card_share: int = 100  # percent of its time that the app may use
+    card_used: bool = False  # whether there is one that the app can use
 
 
 def _together(points: Sequence[CurvePoint]) -> list[float]:
@@ -182,6 +194,11 @@ def _got(run: Run) -> str:
     return text
 
 
+def _clean(clean: CleanRun) -> str:
+    floors = "floor" if clean.unhurt == 1 else f"{clean.unhurt} floors"
+    return f"Cleanest run: first {floors} with no hits"
+
+
 def _row(run_id: str, run: Run) -> RunRow:
     text = f"Run {int(run_id)}: {_got(run)}"
     if run.lost_life:
@@ -204,10 +221,12 @@ class LearnSession:
         farm_settings: Mapping[str, Any] | None = None,
         play_settings: Mapping[str, Any] | None = None,
         card: Callable[[], Card] | None = None,
+        meter: CardMeter | None = None,
     ) -> None:
         """``card``: what asks the graphics card for the search (T-845); without it the search
-        is the copies' alone."""
-        self._card = card
+        is the copies' alone. ``meter``: how busy that card is (T-853)."""
+        self._card, self._meter = card, meter
+        self._card_shares = dict(CARD_SHARES)
         self._folder = folder
         self._open_game, self._make_copy, self._close_copies = open_game, make_copy, close_copies
         self._close_copy = close_copy
@@ -303,10 +322,36 @@ class LearnSession:
             self._map,
             device=self._best_device(),
             rest=REST[self._mode],
+            card_rest=self._card_rest(),
             close_copy=self._close_copy,
             scout=None if card is None else lambda: Scout(card(), path),
-            **self._farm_settings,
+            **{"pc_note": self._pc_note, **self._farm_settings},
         )
+
+    def _pc_note(self) -> str:
+        """For the log: how busy the PC was, and its graphics card."""
+        load = None if self._meter is None else self._meter.read()
+        return " ".join(str(note) for note in (pc_note(), load) if note)
+
+    def _card_rest(self) -> float:
+        return 1.0 - self._card_shares[self._mode] / 100
+
+    @property
+    def card_shares(self) -> dict[str, int]:
+        """What the user set for each way of working, to be kept for the next time."""
+        return dict(self._card_shares)
+
+    def set_card_share(self, percent: int, mode: str | None = None) -> None:
+        """Use the graphics card for at most this share of its time from now on, in the way of
+        working chosen (or in ``mode``)."""
+        mode = self._mode if mode is None else mode
+        if mode not in MODES:
+            raise InvalidValueError(f"the way of working is one of {MODES}")
+        if isinstance(percent, bool) or not isinstance(percent, int):
+            raise InvalidValueError("the share is a whole number, in percent")
+        self._card_shares[mode] = min(100, max(CARD_LEAST, percent))
+        if self._farm is not None and mode == self._mode:
+            self._farm.set_card_rest(self._card_rest())
 
     def _best_device(self) -> str:
         if self._device is None:
@@ -333,6 +378,7 @@ class LearnSession:
 
             self._farm.set_copies(copies_for(mode, self._cpus))
             self._farm.set_rest(REST[mode])
+            self._farm.set_card_rest(self._card_rest())
 
     def play(self) -> None:
         """Show the best run so far; with none yet, make a try (T-796)."""
@@ -344,6 +390,13 @@ class LearnSession:
             self.try_new()
             return
         self._show(f"Showing its best run in EmuHawk: {_got(best)}.", lambda: self._again(best))
+
+    def play_clean(self) -> None:
+        """Show the run that cleared the most floors without a hit (T-852)."""
+        clean = None if self._store is None else self._store.cleanest()
+        if clean is not None and self._can_play():
+            text = f"Showing its cleanest run in EmuHawk: {_clean(clean).split(': ')[1]}."
+            self._show(text, lambda: self._again(clean.run))
 
     def try_new(self) -> None:
         """Play fresh tries, one after another, from the latest learning."""
@@ -515,6 +568,9 @@ class LearnSession:
         size = store.size_bytes() if store is not None and ready else 0
         runs = tuple(_row(*kept) for kept in store.runs()) if store is not None and ready else ()
         best = store.best() if store is not None and ready else None
+        clean = store.cleanest() if store is not None and ready else None
+        load = self._meter.read() if self._meter is not None else None
+        helps = farm is not None and farm.card_plays
         return SessionView(
             game=f"{game.system} game {game.digest[:8]}" if game is not None and ready else "",
             status=self._status(curve),
@@ -545,4 +601,8 @@ class LearnSession:
             disk=f"Disk used: {_size(size)} of {DISK_CAP // 2**30} GB · {TIDIED}",
             picture=picture,
             best=f"Its best run {_got(best)}." if best is not None else "",
+            clean=_clean(clean) if clean is not None else "",
+            card=load,
+            card_share=self._card_shares[self._mode],
+            card_used=self._card is not None and (load is not None or helps),
         )

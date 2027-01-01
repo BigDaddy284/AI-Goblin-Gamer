@@ -30,24 +30,29 @@ from PySide6.QtWidgets import (
     QLabel,
     QLayout,
     QMainWindow,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from ai_goblin_gamer.core import GoblinError
 from ai_goblin_gamer.storage.learning import RUNS_KEPT, CurvePoint
 from ai_goblin_gamer.ui.game_view import to_qimage
-from ai_goblin_gamer.ui.learn_session import LearnSession, SessionView
+from ai_goblin_gamer.ui.learn_session import CARD_LEAST, LearnSession, SessionView
 
 __all__ = ["CurveView", "LearnWindow", "frames_text", "time_text"]
 
 TITLE = "AI Goblin Gamer"
 PLAY = "Play its best run"  # was "Play what it has learnt": a fresh try, often worse (T-796)
+PLAY_CLEAN = "Play its cleanest run"
 TRY_NEW = "Try a new run"
+CARD_STEP = 5  # percent, from one place of the slider to the next
 SMALLEST = (400, 280)  # the window can be made this small; the controls then scroll
 SIDE_WIDTH, SIDE_NARROWEST = 360, 220
 LAYOUT_FILE = "learn_window.json"
@@ -74,6 +79,13 @@ QLabel[role="source"] {{ color: {GREEN}; font-size: 11px; }}
 QLabel#time, QLabel#headline {{ font-size: 16px; font-weight: 600; }}
 QLabel#status {{ color: {TEXT}; }}
 QLabel#picture {{ background: #000000; border: 1px solid {EDGE}; border-radius: 10px; }}
+QProgressBar {{ background: {EDGE}; border: none; border-radius: 3px; }}
+QProgressBar::chunk {{ background: {GREEN}; border-radius: 3px; }}
+QSlider::groove:horizontal {{ background: {LINE}; height: 4px; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {GREEN}; height: 4px; border-radius: 2px; }}
+QSlider::handle:horizontal {{
+  background: {TEXT}; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px;
+}}
 QPushButton, QFrame#panel QPushButton {{
   background: {EDGE}; border: 1px solid {LINE}; border-radius: 6px; padding: 4px 10px;
   min-height: 16px;
@@ -315,8 +327,14 @@ class LearnWindow(QMainWindow):
         except (OSError, ValueError, TypeError, KeyError):
             return  # a file that can't be read is written afresh at the close
         self.resize(max(width, SMALLEST[0]), max(height, SMALLEST[1]))
+        self._restore_shares(kept.get("gpu"))
         if len(sizes) == self.divider.count() and all(n > 0 for n in sizes):
             self._kept_sizes = sizes
+
+    def _restore_shares(self, kept: object) -> None:
+        for mode, percent in kept.items() if isinstance(kept, dict) else ():
+            with contextlib.suppress(GoblinError):  # one that can't be is as if not set
+                self._session.set_card_share(percent, mode)
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt's name
         super().showEvent(event)
@@ -327,7 +345,11 @@ class LearnWindow(QMainWindow):
     def _save_layout(self) -> None:
         if self._layout_file is None:
             return
-        kept = {"size": [self.width(), self.height()], "divider": self.divider.sizes()}
+        kept = {
+            "size": [self.width(), self.height()],
+            "divider": self.divider.sizes(),
+            "gpu": self._session.card_shares,
+        }
         with contextlib.suppress(OSError):
             self._layout_file.parent.mkdir(parents=True, exist_ok=True)
             self._layout_file.write_text(json.dumps(kept), encoding="utf-8")
@@ -356,7 +378,9 @@ class LearnWindow(QMainWindow):
             made.clicked.connect(lambda _checked=False, m=mode: self._session.set_mode(m))
             mode_row.addWidget(made)
         self._mode_note = _label("", "mode_note", "note")
-        step2 = _panel(_label("2 · LEARN", role="heading"), learn_row, mode_row, self._mode_note)
+        step2 = _panel(
+            _label("2 · LEARN", role="heading"), learn_row, mode_row, self._mode_note, self._card()
+        )
 
         self._play = _button(PLAY, "play")
         self._play.clicked.connect(self._on_play)
@@ -365,8 +389,39 @@ class LearnWindow(QMainWindow):
             "speed. Works any time, even mid-learning."
         )
         self._play.setToolTip(play_note)
-        step3 = _panel(_label("3 · PLAY", role="heading"), self._play)
+        self._play_clean = _button(PLAY_CLEAN, "play_clean")
+        self._play_clean.setToolTip("Shows the run that got through the most floors with no hits.")
+        self._play_clean.clicked.connect(self._on_play_clean)
+        step3 = _panel(_label("3 · PLAY", role="heading"), self._play, self._play_clean)
         return step1, step2, step3
+
+    def _card(self) -> QWidget:
+        """How much of the graphics card the app may use, and how busy it is now (T-853)."""
+        self._share = QSlider(Qt.Orientation.Horizontal)
+        self._share.setObjectName("card_share")
+        self._share.setRange(CARD_LEAST, 100)
+        self._share.setSingleStep(CARD_STEP)
+        self._share.setPageStep(CARD_STEP)
+        self._share.setToolTip(
+            "How much of the graphics card's time the search may take. Each of the two ways of "
+            "working has its own. Lower it if videos or games stutter."
+        )
+        self._share.valueChanged.connect(self._on_share)
+        self._share_text = _label("", "card_share_text", "note")
+        self._busy_bar = QProgressBar()
+        self._busy_bar.setObjectName("card_busy")
+        self._busy_bar.setRange(0, 100)
+        self._busy_bar.setTextVisible(False)
+        self._busy_bar.setFixedHeight(6)
+        self._busy_text = _label("", "card_busy_text", "note")
+        self._card_part = QWidget()
+        self._card_part.setObjectName("card_part")
+        box = QVBoxLayout(self._card_part)
+        box.setContentsMargins(0, 2, 0, 0)
+        box.setSpacing(3)
+        for part in (self._share_text, self._share, self._busy_text, self._busy_bar):
+            box.addWidget(part)
+        return self._card_part
 
     def _so_far(self) -> tuple[QFrame, QFrame, QHBoxLayout]:
         self._time = _label("0 min", "time")
@@ -381,7 +436,8 @@ class LearnWindow(QMainWindow):
         got.addWidget(self._headline, 1)
         for label in (self._time, self._lead):
             label.setWordWrap(False)
-        so_far = _panel(_label("SO FAR", role="heading"), practised, got)
+        self._clean = _label("", "clean", "note")
+        so_far = _panel(_label("SO FAR", role="heading"), practised, got, self._clean)
 
         self.curve = CurveView()
         curve = _panel(_label("How far it gets", role="heading"), self.curve)
@@ -475,6 +531,14 @@ class LearnWindow(QMainWindow):
     def _on_play(self) -> None:
         self._play_or_stop(self._session.play)
 
+    def _on_play_clean(self) -> None:
+        self._play_or_stop(self._session.play_clean)
+
+    def _on_share(self, percent: int) -> None:
+        whole = round(percent / CARD_STEP) * CARD_STEP  # a drag stops at any place
+        self._session.set_card_share(whole)
+        self._share_text.setText(f"GPU it may use: {whole}%")
+
     def _on_try_new(self) -> None:
         self._play_or_stop(self._session.try_new)
 
@@ -515,6 +579,11 @@ class LearnWindow(QMainWindow):
         for made, text in ((self._play, PLAY), (self._try_new, TRY_NEW)):
             made.setText("Stop" if view.playing else text)
             made.setEnabled(view.playing or view.can_play)
+        self._play_clean.setVisible(bool(view.clean))
+        self._play_clean.setEnabled(view.can_play and not view.playing)
+        self._clean.setVisible(bool(view.clean))
+        self._clean.setText(view.clean)
+        self._show_card(view)
         self._time.setText(frames_text(view.frames))
         self._frames.setText(f"of play, practised in {time_text(view.seconds)}")
         self._lead.setText(view.headline[0])
@@ -523,6 +592,21 @@ class LearnWindow(QMainWindow):
         self.curve.show_points(view.curve)
         self._show_picture(view)
         self._show_lists(view)
+
+    def _show_card(self, view: SessionView) -> None:
+        self._card_part.setVisible(view.card_used)
+        if not self._share.isSliderDown():  # it is the user's while they drag it
+            self._share.blockSignals(True)
+            self._share.setValue(view.card_share)
+            self._share.blockSignals(False)
+            self._share_text.setText(f"GPU it may use: {view.card_share}%")
+        load = view.card
+        self._busy_text.setVisible(load is not None)
+        self._busy_bar.setVisible(load is not None)
+        if load is not None:
+            hot = "" if load.degrees is None else f", {load.degrees} °C"
+            self._busy_text.setText(f"GPU now: {load.busy}% busy{hot}")
+            self._busy_bar.setValue(load.busy)
 
     def _show_picture(self, view: SessionView) -> None:
         if view.picture is None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -11,9 +12,11 @@ import pytest
 from cartridge import A_PRESSES, FRAMES, POSITION, cartridge_bytes
 from stand_in import LEFT, RIGHT, A, any_device, ask, needs_opencl, waiting, way
 
+from ai_goblin_gamer.adapters.swift import swarm as swarm_module
 from ai_goblin_gamer.adapters.swift.cartridge import read
 from ai_goblin_gamer.adapters.swift.swarm import (
     FRAMES_AT_ONCE,
+    GROUP,
     NEAR,
     OVER,
     Swarm,
@@ -323,3 +326,72 @@ def test_the_quicker_picking_picks_the_same(seed: int) -> None:
         quota = max(4, width // 100)
         expected = _pick_as_it_was(children, width, quota)
         assert pick(children, width, quota).tolist() == expected.tolist()
+
+
+# --- T-853: how much of the card's time it may take -----------------------------------------------
+
+
+class Clock:
+    """Time that goes by only where the card works, or somebody waits."""
+
+    def __init__(self) -> None:
+        self.now, self.worked = 100.0, 0.0
+
+    def perf_counter(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        assert seconds >= 0
+        self.now += seconds
+
+    def work(self) -> None:
+        self.now += 0.02
+        self.worked += 0.02
+
+
+def resting(monkeypatch: pytest.MonkeyPatch, rest: float) -> tuple[Swarm, Clock]:
+    clock = Clock()
+    monkeypatch.setattr(swarm_module, "time", clock)
+    swarm = Swarm.__new__(Swarm)
+    swarm._cl = SimpleNamespace(enqueue_nd_range_kernel=lambda *_a, **_k: None)
+    swarm._queue = SimpleNamespace(finish=clock.work)
+    swarm._at_once, swarm._lanes = 0.02, GROUP
+    swarm._worked = swarm._rested = swarm._due = 0.0
+    swarm._rest = rest
+    return swarm, clock
+
+
+@pytest.mark.parametrize("rest", [0.0, 0.25, 0.5, 0.9])
+def test_the_card_is_left_to_others_for_the_share_asked_for(
+    monkeypatch: pytest.MonkeyPatch, rest: float
+) -> None:
+    swarm, clock = resting(monkeypatch, rest)
+    kernel = SimpleNamespace(set_args=lambda *_a: None)
+    for _ in range(50):
+        swarm._run(kernel, GROUP)
+    assert clock.worked / (clock.now - 100.0) == pytest.approx(1 - rest, abs=0.02)
+
+
+def test_what_the_processor_does_between_counts_as_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    swarm, clock = resting(monkeypatch, 0.5)
+    kernel = SimpleNamespace(set_args=lambda *_a: None)
+    for _ in range(50):
+        swarm._run(kernel, GROUP)
+        clock.now += 0.015  # the best are picked
+    assert clock.worked / (clock.now - 100.0) == pytest.approx(0.5, abs=0.02)
+    assert swarm._rested == pytest.approx(49 * 0.005, abs=0.001)
+
+
+def test_the_share_can_be_changed_while_it_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    swarm, clock = resting(monkeypatch, 0.5)
+    swarm._looking = True
+    swarm.leave(0.0)
+    began = clock.now
+    kernel = SimpleNamespace(set_args=lambda *_a: None)
+    for _ in range(10):
+        swarm._run(kernel, GROUP)
+    assert clock.now - began == pytest.approx(0.2)
+    swarm._looking = False  # converting is no look: it is soon over, and nobody waits for it
+    swarm._rest = 0.0
+    swarm.leave(0.9)
+    assert swarm._rest == 0.0

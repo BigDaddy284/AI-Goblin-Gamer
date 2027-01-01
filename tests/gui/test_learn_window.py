@@ -14,13 +14,16 @@ from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QLabel,
+    QProgressBar,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSplitter,
     QWidget,
 )
 
 from ai_goblin_gamer.adapters import ScreenImage
+from ai_goblin_gamer.adapters.card_meter import CardLoad
 from ai_goblin_gamer.storage.learning import CurvePoint
 from ai_goblin_gamer.ui.learn_session import Fact, RunRow, SessionView
 from ai_goblin_gamer.ui.learn_window import CurveView, LearnWindow, frames_text, time_text
@@ -68,6 +71,7 @@ class Session:
     def __init__(self) -> None:
         self.now = EMPTY
         self.calls: list[tuple[object, ...]] = []
+        self.card_shares = {"pc": 50, "away": 100}
 
     def view(self) -> SessionView:
         return self.now
@@ -579,3 +583,93 @@ def test_learn_goes_green_once_pressed_like_the_way_of_working_buttons(
 
     show(window, session, ready)
     assert not learn.isChecked()
+
+
+# --- T-853: the graphics card, and T-852: the cleanest run ----------------------------------------
+
+CARD = replace(LEARNING, card=CardLoad(63, 71), card_share=80, card_used=True)
+
+
+def part(window: LearnWindow, kind: type[QWidget], name: str) -> QWidget:
+    found = window.findChild(kind, name)
+    assert found is not None, name
+    return found
+
+
+def test_the_window_shows_how_busy_the_card_is(window: LearnWindow, session: Session) -> None:
+    show(window, session, CARD)
+    assert part(window, QWidget, "card_part").isVisible()
+    assert label(window, "card_busy_text").text() == "GPU now: 63% busy, 71 °C"
+    bar = part(window, QProgressBar, "card_busy")
+    assert isinstance(bar, QProgressBar)
+    assert bar.value() == 63
+    show(window, session, replace(CARD, card=CardLoad(5, None)))
+    assert label(window, "card_busy_text").text() == "GPU now: 5% busy"
+    show(window, session, replace(CARD, card=None))  # it helps, but does not say how busy it is
+    assert not bar.isVisible()
+    assert part(window, QWidget, "card_part").isVisible()
+
+
+def test_without_a_card_there_is_no_slider(window: LearnWindow, session: Session) -> None:
+    show(window, session, LEARNING)
+    assert not part(window, QWidget, "card_part").isVisible()
+
+
+def test_the_slider_sets_how_much_of_the_card_is_used(
+    window: LearnWindow, session: Session
+) -> None:
+    show(window, session, CARD)
+    slider = part(window, QSlider, "card_share")
+    assert isinstance(slider, QSlider)
+    assert (slider.value(), slider.minimum(), slider.maximum()) == (80, 10, 100)
+    assert session.calls == []  # to show it is not to set it
+    slider.setValue(43)
+    assert session.calls == [("set_card_share", 45)]
+    assert label(window, "card_share_text").text() == "GPU it may use: 45%"
+    slider.setSliderDown(True)  # the user is at it: what the session says meanwhile waits
+    window.refresh()
+    assert slider.value() == 43
+    slider.setSliderDown(False)
+    window.refresh()
+    assert slider.value() == 80
+
+
+def test_the_share_of_the_card_is_kept_for_the_next_time(
+    qapp: QApplication, session: Session, tmp_path: Path
+) -> None:
+    file = tmp_path / "learn_window.json"
+
+    def opened_and_closed() -> None:
+        made = LearnWindow(
+            session,  # type: ignore[arg-type]
+            choose_file=lambda: None,
+            choose_folder=lambda: None,
+            layout_file=file,
+        )
+        made.show()
+        made.close()
+
+    opened_and_closed()  # a file from before there was a slider says nothing of it
+    session.card_shares = {"pc": 30, "away": 90}
+    opened_and_closed()
+    session.calls.clear()
+    opened_and_closed()
+    asked = [call for call in session.calls if call[0] == "set_card_share"]
+    assert asked == [("set_card_share", 30, "pc"), ("set_card_share", 90, "away")]
+
+
+def test_the_cleanest_run_has_a_button_once_there_is_one(
+    window: LearnWindow, session: Session
+) -> None:
+    show(window, session, LEARNING)
+    made = button(window, "play_clean")
+    assert not made.isVisible()
+    assert not label(window, "clean").isVisible()
+    text = "Cleanest run: first 3 floors with no hits"
+    show(window, session, replace(LEARNING, clean=text))
+    assert made.isVisible()
+    assert label(window, "clean").text() == text
+    made.click()
+    assert session.calls == [("play_clean",)]
+    show(window, session, replace(LEARNING, clean=text, playing=True))
+    assert not made.isEnabled()

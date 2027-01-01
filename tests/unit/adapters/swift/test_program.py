@@ -248,3 +248,34 @@ def test_a_copy_without_its_files_says_so() -> None:
     broken += "from ai_goblin_gamer.adapters.swift.program import main; main()"
     with pytest.raises(AdapterError, match="pyopencl"):
         card_line([sys.executable, "-c", broken])
+
+
+def test_how_much_is_left_to_others_is_told_while_it_works_and_has_no_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # T-853: in the middle of a look, and the questions after it have their own answers
+    told: list[float] = []
+    at_it = threading.Event()
+
+    def leave(self: object, rest: float) -> None:
+        told.append(rest)
+        at_it.set()
+
+    def beam(self: object, *_given: object) -> float:
+        assert at_it.wait(10)
+        return told[-1]
+
+    monkeypatch.setattr(module._Served, "leave", leave)
+    monkeypatch.setattr(module._Served, "beam", beam)
+    asks, answers = io.BytesIO(), io.BytesIO()
+    _send(asks, ("beam", (), {}))
+    _send(asks, ("leave", (0.25,), {}))
+    _send(asks, ("pace", (), {}))
+    asks.seek(0)
+    serve(asks, answers)
+    answers.seek(0)
+    assert [_hear(answers), _hear(answers)] == [(True, 0.25), (True, (0.0, 0.0))]
+
+
+def test_a_program_that_is_not_there_is_told_nothing() -> None:
+    CardProgram(command=["nothing"]).leave(0.5)

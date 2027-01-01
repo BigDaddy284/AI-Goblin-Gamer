@@ -15,9 +15,12 @@ import pytest
 from line_game import LIVES, MAP, Line, X
 from made_card import MadeCard
 
-from ai_goblin_gamer.core import AdapterError, Button, StorageError
-from ai_goblin_gamer.storage.learning import RUNS_KEPT, CurvePoint, Run
+from ai_goblin_gamer.adapters.card_meter import CardLoad
+from ai_goblin_gamer.core import AdapterError, Button, InvalidValueError, StorageError
+from ai_goblin_gamer.storage.learning import RUNS_KEPT, CleanRun, CurvePoint, Run
 from ai_goblin_gamer.ui.learn_session import (
+    CARD_LEAST,
+    CARD_SHARES,
     SOURCE_MAP,
     STUCK,
     LearnSession,
@@ -690,3 +693,109 @@ def test_practice_is_given_the_card_with_the_games_file(
             assert (scout._game, scout._card) == (game_file, cards[0])
             scout.close()
         session.close()
+
+
+# --- T-852, T-853: the cleanest run, and how much of the graphics card is used --------------------
+
+
+class Meter:
+    def __init__(self, load: CardLoad | None) -> None:
+        self.load = load
+
+    def read(self) -> CardLoad | None:
+        return self.load
+
+
+def with_card(tmp_path: Path, maps: Path, maker: Maker, load: CardLoad | None) -> LearnSession:
+    return LearnSession(
+        tmp_path / "data",
+        maker.open_game,
+        maker.make_copy,
+        close_copies=maker.close_copies,
+        maps_folder=maps,
+        cpus=8,
+        device="cpu",
+        farm_settings=FARM,
+        play_settings={"pace": 0.0},
+        card=MadeCard,
+        meter=Meter(load),  # type: ignore[arg-type]
+    )
+
+
+def test_the_share_of_the_card_goes_to_the_farm_at_once_for_each_way_of_working(
+    tmp_path: Path, maps: Path, maker: Maker, game_file: Path
+) -> None:
+    session = with_card(tmp_path, maps, maker, CardLoad(63, 71))
+    try:
+        assert session.view().card_share == CARD_SHARES["pc"]
+        session.set_card_share(30)
+        opened(session, game_file)
+        session.take_over()
+        session.learn()
+        farm = session._farm
+        assert farm is not None
+        assert farm._card_rest == pytest.approx(0.7)
+        session.set_card_share(80)
+        assert farm._card_rest == pytest.approx(0.2)
+        assert farm._rest == 0.5  # the processor is another matter
+        session.set_mode("away")
+        assert (farm._card_rest, session.view().card_share) == (0.0, 100)
+        session.set_card_share(60)
+        session.set_card_share(40, "pc")
+        assert farm._card_rest == pytest.approx(0.4)
+        assert session.card_shares == {"pc": 40, "away": 60}
+        session.set_mode("pc")
+        assert farm._card_rest == pytest.approx(0.6)
+    finally:
+        session.close()
+
+
+def test_the_share_stays_within_what_can_be(session: LearnSession) -> None:
+    session.set_card_share(3)
+    assert session.view().card_share == CARD_LEAST
+    session.set_card_share(400)
+    assert session.view().card_share == 100
+    for wrong in (True, 0.5, "60"):
+        with pytest.raises(InvalidValueError):
+            session.set_card_share(wrong)  # type: ignore[arg-type]
+    with pytest.raises(InvalidValueError):
+        session.set_card_share(50, "asleep")
+
+
+def test_how_busy_the_card_is_is_shown_and_goes_to_the_log(
+    tmp_path: Path, maps: Path, maker: Maker
+) -> None:
+    session = with_card(tmp_path, maps, maker, CardLoad(63, 71))
+    assert session.view().card == CardLoad(63, 71)
+    assert session.view().card_used
+    assert "The graphics card is 63% busy, at 71 °C." in session._pc_note()
+    session.close()
+
+
+def test_without_a_card_there_is_nothing_to_show(
+    session: LearnSession, tmp_path: Path, maps: Path, maker: Maker
+) -> None:
+    assert (session.view().card, session.view().card_used) == (None, False)
+    other = with_card(tmp_path, maps, maker, None)  # it may have one, but nobody knows yet
+    assert (other.view().card, other.view().card_used) == (None, False)
+    other.close()
+
+
+def test_the_cleanest_run_is_shown_in_words_and_played(
+    session: LearnSession, game_file: Path, maker: Maker
+) -> None:
+    opened(session, game_file)
+    session.play_clean()  # there is none
+    assert session.view().clean == ""
+    session.take_over()
+    session.learn()
+    wait_for(lambda: session.view().can_play)
+    store = session._store
+    assert store is not None
+    store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 1, 1, 0.0))
+    assert session.view().clean == "Cleanest run: first floor with no hits"
+    store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 3, 4, 0.0))
+    assert session.view().clean == "Cleanest run: first 3 floors with no hits"
+    session.play_clean()
+    wait_for(lambda: not session.view().playing)
+    assert session._note == ""

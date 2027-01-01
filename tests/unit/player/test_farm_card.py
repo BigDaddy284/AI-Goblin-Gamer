@@ -13,7 +13,7 @@ from made_card import EngineSpikes, MadeCard
 from spike_farm import Copies, farm_of, stop_every_farm, store_of, wait_for
 from spike_game import MAP
 
-from ai_goblin_gamer.player.farm import Farm
+from ai_goblin_gamer.player.farm import CARD_COPIES, CARD_TURNS, Farm
 from ai_goblin_gamer.player.practice_env import PracticeEnv
 from ai_goblin_gamer.player.rounds import Reached
 from ai_goblin_gamer.player.scout import Scout, Way
@@ -117,3 +117,32 @@ def test_places_counted_another_way_are_new_to_the_card_again(tmp_path: Path) ->
     farm._new_search([moment], (*farm._search_known, 7))
     assert scout._seen == set()
     scout.close()
+
+
+# --- T-851: where the card plays the game it is asked most of the time, with fewer copies ------
+
+
+def test_a_few_copies_are_enough_where_the_card_plays_the_game(tmp_path: Path) -> None:
+    farm, scouts = helped(tmp_path, MadeCard())
+    farm.set_copies(CARD_COPIES + 2)
+    farm.start()
+    wait_for(lambda: scouts and scouts[0].fits and farm.status().copies == CARD_COPIES)
+    farm.set_copies(2)  # the user is at the PC
+    wait_for(lambda: farm.status().copies == 2)
+
+
+def test_all_the_copies_practise_where_the_card_does_not_play_the_game(tmp_path: Path) -> None:
+    farm, scouts = helped(tmp_path, MadeCard(broken="beam"))
+    farm.set_copies(CARD_COPIES + 2)
+    farm.start()
+    wait_for(lambda: scouts and scouts[0].fits is False)
+    wait_for(lambda: farm.status().copies == CARD_COPIES + 2)
+
+
+def test_the_search_has_longer_turns_where_the_card_helps_it(tmp_path: Path) -> None:
+    farm, scouts = helped(tmp_path, MadeCard(), search_seconds=0.5, learn_seconds=0.5)
+    assert farm._turn(True) == farm._turn(False) == 0.5
+    farm.start()
+    wait_for(lambda: scouts and scouts[0].fits)
+    assert farm._turn(True) == 0.5 * CARD_TURNS
+    assert farm._turn(False) == 0.5

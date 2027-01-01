@@ -55,6 +55,8 @@ from ai_goblin_gamer.understanding.value_maps import ValueMap
 _LOG = logging.getLogger(__name__)
 
 __all__ = [
+    "CARD_COPIES",
+    "CARD_TURNS",
     "COPIES_MOST",
     "Farm",
     "FarmError",
@@ -65,6 +67,11 @@ __all__ = [
 ]
 
 COPIES_MOST = 12  # 18 were no faster on the user's PC (T-800)
+# T-851: and where a graphics card plays the game. What the copies do there is play its ways again
+# and give it something to go by. (Here 4 made as many moves a second as 6 and 12: one program
+# drives them all.)
+CARD_COPIES = 4
+CARD_TURNS = 5  # times as long are the search's turns then: the card stands idle in the learner's
 # Copies beyond the first COPIES_ALWAYS are opened only while more than MEMORY_LEFT bytes are
 # free (T-793); beyond COPIES_UNSURE only where the computer says how much is free.
 COPIES_ALWAYS = 2
@@ -500,6 +507,15 @@ class Farm:
         """Whether there is a search at all: these copies can hand each other their moments."""
         return bool(self._turns[True]) and all(c.env.searchable for c in self._copies.values())
 
+    @property
+    def _card_plays(self) -> bool:
+        """Whether a graphics card plays this game for the search."""
+        return self._scout is not None and self._scout.fits is True
+
+    def _turn(self, searching: bool) -> float:
+        """How long the next turn is."""
+        return self._turns[searching] * (CARD_TURNS if searching and self._card_plays else 1)
+
     def _takes_turns(self) -> bool:
         """Whether it is the search's turn now. As a turn ends the copies change over; what it
         ran over is made up for in the other's."""
@@ -512,7 +528,7 @@ class Farm:
             self._recall_way()
         if self._turn_left <= 0:
             self._searching = not self._searching
-            self._turn_left = self._turns[self._searching] - self._turn_left
+            self._turn_left = self._turn(self._searching) - self._turn_left
             if self._searching:
                 self._every_copy(lambda copy: copy.env.put_by())
             else:
@@ -778,7 +794,7 @@ class Farm:
         )
 
     def _fit_copies(self) -> None:
-        wanted = self._wanted
+        wanted = min(self._wanted, CARD_COPIES) if self._card_plays else self._wanted
         for index in [i for i in self._copies if i >= wanted]:
             self._close(index)
         problems = []

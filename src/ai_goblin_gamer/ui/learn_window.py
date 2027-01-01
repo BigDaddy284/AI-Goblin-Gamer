@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
     QShowEvent,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -163,6 +164,13 @@ def _panel(*parts: QWidget | QLayout) -> QFrame:
         else:
             box.addWidget(part)
     return frame
+
+
+class _Share(QSlider):
+    """A slider that the mouse wheel passes over: who scrolls the controls sets nothing."""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802 - Qt's name
+        event.ignore()
 
 
 class CurveView(QWidget):
@@ -397,7 +405,7 @@ class LearnWindow(QMainWindow):
 
     def _card(self) -> QWidget:
         """How much of the graphics card the app may use, and how busy it is now (T-853)."""
-        self._share = QSlider(Qt.Orientation.Horizontal)
+        self._share = _Share(Qt.Orientation.Horizontal)
         self._share.setObjectName("card_share")
         self._share.setRange(CARD_LEAST, 100)
         self._share.setSingleStep(CARD_STEP)
@@ -537,7 +545,7 @@ class LearnWindow(QMainWindow):
     def _on_share(self, percent: int) -> None:
         whole = round(percent / CARD_STEP) * CARD_STEP  # a drag stops at any place
         self._session.set_card_share(whole)
-        self._share_text.setText(f"GPU it may use: {whole}%")
+        self._share_text.setText(f"GPU the search may use: {whole}%")
 
     def _on_try_new(self) -> None:
         self._play_or_stop(self._session.try_new)
@@ -599,7 +607,7 @@ class LearnWindow(QMainWindow):
             self._share.blockSignals(True)
             self._share.setValue(view.card_share)
             self._share.blockSignals(False)
-            self._share_text.setText(f"GPU it may use: {view.card_share}%")
+            self._share_text.setText(f"GPU the search may use: {view.card_share}%")
         load = view.card
         self._busy_text.setVisible(load is not None)
         self._busy_bar.setVisible(load is not None)

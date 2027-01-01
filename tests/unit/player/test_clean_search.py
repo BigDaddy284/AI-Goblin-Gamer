@@ -68,6 +68,7 @@ def test_it_gets_through_floors_without_a_hit(pool: ThreadPoolExecutor) -> None:
     assert search.best.moment.passed >= 3
     assert search.best.moment.hurt == 0
     assert search.unhurt
+    assert not search.spoilt
 
 
 def test_a_try_that_is_hit_is_over(pool: ThreadPoolExecutor) -> None:
@@ -103,6 +104,7 @@ def test_where_there_is_no_other_way_a_hit_is_let_on_that_floor_alone(
         search.round(envs, chooser(envs), pool)  # type: ignore[arg-type]
     assert search.best.moment.passed >= 3
     assert search.unhurt  # the floors after it
+    assert search.spoilt  # but it is no longer clean from the start
     assert search.best.moment.hurt == first
 
 
@@ -133,3 +135,23 @@ def test_health_lost_before_the_floor_is_no_hit_on_it() -> None:
 def test_another_search_lets_hits_as_ever(pool: ThreadPoolExecutor) -> None:
     search, _ = searched(pool, Spikes, 1)
     assert not search.unhurt
+
+
+def test_what_was_asked_of_the_card_before_hits_were_let_is_dropped() -> None:
+    class Looking:
+        looking, dropped = True, 0
+
+        def drop(self) -> None:
+            self.dropped += 1
+
+    scout = Looking()
+    search = Search(
+        [copy_of().moment()],
+        foe=NOBODY,
+        clean=True,
+        scout=scout,  # type: ignore[arg-type]
+    )
+    search._made, search._owed = 5, 72
+    search.let_hits()
+    assert scout.dropped == 1
+    assert search._made == search._owed == 0

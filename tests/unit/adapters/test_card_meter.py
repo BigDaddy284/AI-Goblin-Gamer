@@ -121,6 +121,20 @@ def test_nothing_is_asked_before_somebody_looks_and_nothing_after_the_end() -> N
     meter.close()
 
 
+def test_a_driver_that_failed_is_asked_again_later() -> None:
+    said = chain([10, -1], repeat(90))
+
+    def says() -> tuple[int, int | None]:
+        now = next(said)
+        if now < 0:
+            raise OSError("the PC slept")
+        return now, None
+
+    meter = CardMeter(lambda: says, every=0.001, again=0.01)
+    wait_for(lambda: meter.read() == CardLoad(90, None))
+    meter.close()
+
+
 def test_a_driver_that_fails_is_no_reading_and_no_error() -> None:
     def fails() -> tuple[int, int | None]:
         raise OSError("the driver is gone")

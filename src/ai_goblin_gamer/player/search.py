@@ -231,6 +231,7 @@ class Search:
         self._owed = self._made = 0  # tries that the round is judged by, and those made so far
         self.clean = clean
         self._hits_let = False  # on this floor: no way without one was found
+        self.spoilt = False  # a floor was then got through with a hit: no more can be clean
         self._scouted_well = False  # whether a way of the last look's came out: it owes no more
 
     @property
@@ -251,6 +252,9 @@ class Search:
     def let_hits(self) -> None:
         """No way through this floor without a hit is found: begin it again, as any other."""
         self._hits_let = True
+        if self._scout is not None:
+            self._scout.drop()  # it looks on from where the search no longer is
+        self._made = self._owed = 0
         self._jobs.clear()
         self._found = []
         self._again = 0
@@ -679,12 +683,15 @@ class Search:
             return (-end.moment.passed, end.moment.hurt_at_most, len(end.moment.moves))
 
         ways = sorted(self._arrivals, key=good)
+        before = self._hurt_before(ways[0])
         self._led_here = [*self._before[:1], *self._before[1:][-ROUNDS_KEPT + 2 :]]
         self._rounds = [*self._led_here, ways]
         beside = [r for r in self._before[-1] if r.moment.passed == ways[0].moment.passed]
         self._floor = [*ways, *beside]
         self._arrivals, self._before, self._again = [], [], 0
-        self._hits_let = False
+        if self._hits_let:
+            self._hits_let = False
+            self.spoilt |= ways[0].moment.hurt_at_most > before + HIT
         self.best = ways[0]
         self._begin_floor(ways[0])
 

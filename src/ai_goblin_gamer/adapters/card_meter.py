@@ -23,6 +23,7 @@ from typing import Any
 __all__ = ["CardLoad", "CardMeter", "driver_says", "load_driver"]
 
 EVERY = 0.5  # seconds from one reading to the next
+AGAIN = 60.0  # seconds until the driver is asked again after it failed
 LATEST = 20  # readings taken together: a look at the card's work comes and goes
 Says = Callable[[], tuple[int, int | None]]  # how busy, in percent, and how hot
 
@@ -106,8 +107,9 @@ class CardMeter:
         *,
         every: float = EVERY,
         latest: int = LATEST,
+        again: float = AGAIN,
     ) -> None:
-        self._find, self._every = find, every
+        self._find, self._every, self._again = find, every, again
         self._lately: deque[tuple[int, int | None]] = deque(maxlen=latest)
         self._ended = threading.Event()
         self._thread: threading.Thread | None = None
@@ -123,12 +125,16 @@ class CardMeter:
         return CardLoad(round(fmean(busy for busy, _ in lately)), lately[-1][1])
 
     def _run(self) -> None:
-        with contextlib.suppress(Exception):  # a reading is a nicety: never a reason to stop
-            says = self._find()
-            while says is not None and not self._ended.wait(self._every):
-                self._lately.append(says())
-            return
-        self._lately.clear()
+        while not self._ended.is_set():
+            with contextlib.suppress(Exception):  # a reading is a nicety: never a reason to stop
+                says = self._find()
+                if says is None:
+                    return
+                while not self._ended.wait(self._every):
+                    self._lately.append(says())
+                return
+            self._lately.clear()  # the PC slept, or the driver was begun anew
+            self._ended.wait(self._again)
 
     def close(self) -> None:
         self._ended.set()

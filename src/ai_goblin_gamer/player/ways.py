@@ -32,7 +32,8 @@ class Way:
     # And where each floor before that one began, the starting point first (T-846).
     came_by: tuple[Moment, ...] = field(default=(), repr=False)
     # T-852: what was paid by the beginning of each of those floors, and the health lost: on the
-    # way to each, to the last floor, and in all.
+    # way to each, to the last floor, and in all. ``hurt_by`` is empty where the game's map does
+    # not say where the health is: then nobody knows of any hit, or of none.
     paid_by: tuple[float, ...] = ()
     hurt_by: tuple[float, ...] = ()
     hurt: float = 0.0

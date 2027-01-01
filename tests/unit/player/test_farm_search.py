@@ -16,6 +16,7 @@ from line_game import MAP as LINE_MAP
 from line_game import Line
 from made_card import MadeCard
 from spike_farm import HOLD, ROLLOUT, Copies, farm_of, stop_every_farm, store_of, wait_for
+from spike_game import MAP as SPIKES
 from spike_game import Spikes
 
 from ai_goblin_gamer.core import AdapterError
@@ -420,6 +421,12 @@ def test_a_search_that_has_got_nowhere_leaves_no_way(store: LearningStore) -> No
 # --- T-852: clean runs ---------------------------------------------------------------------------
 
 
+def close_copies(farm: Farm) -> None:
+    """Of a farm that was not started."""
+    for index in list(farm._copies):
+        farm._close(index)
+
+
 def test_once_a_way_is_known_the_search_from_the_start_is_a_clean_one(
     store: LearningStore,
 ) -> None:
@@ -495,8 +502,7 @@ def test_the_floors_of_a_run_without_a_hit_are_counted_from_the_first(
         begun.append(None if at is None else (at[0].passed, len(at[2])))
         assert at is None or at[1] > 0
     assert begun == [(3, 3), (1, 1), None, (3, 3)]
-    for index in list(other._copies):
-        other._close(index)
+    close_copies(other)
 
 
 def test_the_cleanest_run_is_gone_on_from_after_the_app_is_started_again(
@@ -552,5 +558,119 @@ def test_a_search_that_comes_to_no_further_floor_makes_room_for_another(
     farm._seconds += PATIENCE / 10
     assert farm._out_of_patience(seen)
     farm._scout.close()
-    for index in list(farm._copies):
-        farm._close(index)
+    close_copies(farm)
+
+
+def test_where_no_health_can_be_seen_no_run_is_said_to_be_clean(store: LearningStore) -> None:
+    unseen = replace(SPIKES, values={n: v for n, v in SPIKES.values.items() if n != "health"})
+    farm = farm_of(store, Copies(), unseen, search_seconds=1e9)
+    farm._fit_copies()
+    way = farm._played_again(FLOOR * 2 + (JUMP,) * 10, 0)
+    assert way is not None
+    assert way.floor is not None
+    assert (way.unhurt, way.floors) == (0, 0)
+    run = Run(FLOOR, HOLD, 1.0, 2, False)
+    farm._keep_cleanest(way, run)
+    assert store.cleanest() is None
+    farm._practise_along(way)
+    farm._begun_on = way.floor.passed
+    search = farm._the_search()
+    assert search is not None
+    assert not search.clean
+    close_copies(farm)
+
+
+def test_before_a_way_past_the_first_floor_is_known_no_search_is_a_clean_one(
+    store: LearningStore,
+) -> None:
+    farm = farm_of(store, Copies(), search_seconds=1e9)
+    farm._fit_copies()
+    way = farm._played_again((JUMP,) * 10, 0)
+    assert way is not None
+    assert way.floor is None
+    farm._practise_along(way)
+    search = farm._the_search()
+    assert search is not None
+    assert not search.clean
+    close_copies(farm)
+
+
+def test_runs_that_can_not_be_played_again_do_not_end_practice(store: LearningStore) -> None:
+    clean = Run(FLOOR * 2 + (JUMP,) * 10, HOLD, 592.0, 2, False)
+    store.save_best(Run(FLOOR * 3, HOLD, 900.0, 3, False))
+    store.save_cleanest(CleanRun(clean, 2, 2, 0.0))
+
+    class Broken(Spikes):
+        """Its first copy breaks as soon as it is played."""
+
+        made = 0
+
+        def __init__(self) -> None:
+            super().__init__()
+            Broken.made += 1
+            self.fails = Broken.made == 1
+
+        def _do_advance_frames(self, count: int) -> None:
+            if self.fails and self.frame > 100:
+                raise AdapterError("this copy broke")
+            super()._do_advance_frames(count)
+
+    farm = farm_of(store, Copies(Broken), search_seconds=1e9, retry_seconds=0.1)
+    farm.set_copies(1)
+
+    def close(failed: list[int]) -> None:  # and can't be made again at once
+        for index in failed:
+            farm._close(index)
+
+    farm._remake = close  # type: ignore[method-assign]
+    farm.start()
+    wait_for(lambda: farm.status().state == "failed" or farm.status().frames > 0)
+    assert farm.status().state == "learning"
+
+
+def test_a_cleanest_run_that_plays_otherwise_now_is_put_right(store: LearningStore) -> None:
+    run = Run(FLOOR * 2 + (JUMP,) * 10, HOLD, 592.0, 2, False)
+    store.save_cleanest(CleanRun(run, 5, 6, 0.5))
+    farm = farm_of(store, Copies(), search_seconds=1e9)
+    farm._fit_copies()
+    farm._recall_cleanest()
+    assert store.cleanest() == CleanRun(run, 2, 2, 0.0)
+    assert farm._cleanest is not None
+    assert farm._cleanest.unhurt == 2
+    close_copies(farm)
+
+
+def test_a_clean_search_that_was_hit_ends_where_the_cleanest_run_has_been(
+    store: LearningStore,
+) -> None:
+    farm = farm_of(store, Copies())
+    farm._fit_copies()
+    way = farm._played_again(FLOOR * 3 + (JUMP,) * 10, 0)
+    assert way is not None
+    farm._cleanest = way  # three floors
+    begin, *_, second = [*way.came_by, way.floor]
+    assert second is not None
+    search = farm._new_search([begin], farm._search_known, clean=True)
+    search.best = replace(search.best, moment=way.came_by[2])
+    assert not farm._no_cleaner(search)  # nothing has hit it
+    search.spoilt = True
+    assert farm._no_cleaner(search)  # two floors, and the run has three
+    search.best = replace(search.best, moment=replace(second, here=replace(second.here, sure=4)))
+    assert not farm._no_cleaner(search)  # further than it: on with it
+    close_copies(farm)
+
+
+def test_a_run_that_can_not_be_the_cleanest_is_not_played_again(store: LearningStore) -> None:
+    farm = farm_of(store, Copies())
+    farm._fit_copies()
+    way = farm._played_again(FLOOR * 3 + (JUMP,) * 10, 0)
+    assert way is not None
+    assert way.floor is not None
+    farm._cleanest = replace(way, hurt_by=(0.0, 0.0, 0.5, 0.5), hurt=0.5)  # one, of three
+    at = replace(way.floor, hurt=0.6)
+    farm._clean_on = 3
+    assert not farm._may_be_cleanest(at)  # as far, with more hits
+    assert farm._may_be_cleanest(replace(at, hurt=0.4))
+    farm._clean_on = 1
+    assert farm._may_be_cleanest(at)  # it may have got past the first hit without one
+    close_copies(farm)

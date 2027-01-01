@@ -9,6 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -625,7 +627,7 @@ def test_the_slider_sets_how_much_of_the_card_is_used(
     assert session.calls == []  # to show it is not to set it
     slider.setValue(43)
     assert session.calls == [("set_card_share", 45)]
-    assert label(window, "card_share_text").text() == "GPU it may use: 45%"
+    assert label(window, "card_share_text").text() == "GPU the search may use: 45%"
     slider.setSliderDown(True)  # the user is at it: what the session says meanwhile waits
     window.refresh()
     assert slider.value() == 43
@@ -673,3 +675,19 @@ def test_the_cleanest_run_has_a_button_once_there_is_one(
     assert session.calls == [("play_clean",)]
     show(window, session, replace(LEARNING, clean=text, playing=True))
     assert not made.isEnabled()
+
+
+def test_the_mouse_wheel_scrolls_past_the_slider(
+    window: LearnWindow, session: Session, qapp: QApplication
+) -> None:
+    show(window, session, CARD)
+    slider = part(window, QSlider, "card_share")
+    assert isinstance(slider, QSlider)
+    at = QPointF(slider.rect().center())
+    wheel = QWheelEvent(
+        at, slider.mapToGlobal(at), QPoint(), QPoint(0, -120), Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+    )  # fmt: skip
+    qapp.sendEvent(slider, wheel)
+    assert slider.value() == 80
+    assert session.calls == []

@@ -184,6 +184,7 @@ class LearningStore:
         self._best_known = self._best_written = False  # read from the disk; on it as held
         self._cleanest: CleanRun | None = None
         self._cleanest_known = False
+        self._cleanest_lock = threading.Lock()
         try:
             self.runs_folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -281,7 +282,7 @@ class LearningStore:
         with self._best_lock:
             self._write_best(None)
             self._best, self._best_known = None, True
-        self._forget_cleanest()
+        self.replace_cleanest(None)
 
     def forget_found(self) -> None:
         """The lab let go of the ground it had found, so distances by it say nothing (T-810):
@@ -292,13 +293,19 @@ class LearningStore:
                 points = self._best_kept(points_only=True)
                 self._write_best(points)
                 self._best = points
-        self._forget_cleanest()  # its floors were counted by that ground
+        self.replace_cleanest(None)  # its floors were counted by that ground
 
     # --- the cleanest run (T-852) --------------------------------------------------------------
 
     def cleanest(self) -> CleanRun | None:
         """The run that cleared the most floors without a hit; None if there is none, or if its
         file can't be read just now. Held once it was read, as the best is."""
+        if self._cleanest_known:  # without the lock: a write of it may be waiting for the disk
+            return self._cleanest
+        with self._cleanest_lock:
+            return self._load_cleanest()
+
+    def _load_cleanest(self) -> CleanRun | None:
         if self._cleanest_known:
             return self._cleanest
         try:
@@ -323,14 +330,15 @@ class LearningStore:
         """Keep ``run`` if it is the cleanest so far; whether it is."""
         if not self.is_cleaner(run):
             return False
-        self._keep(self.cleanest_path, asdict(run))
-        self._cleanest = run
+        self.replace_cleanest(run)
         return True
 
-    def _forget_cleanest(self) -> None:
-        if is_there(self.cleanest_path):
-            self._keep(self.cleanest_path, None)
-        self._cleanest, self._cleanest_known = None, True
+    def replace_cleanest(self, run: CleanRun | None) -> None:
+        """Keep ``run`` in place of the one there is, whichever is cleaner; None: keep none."""
+        with self._cleanest_lock:
+            if run is not None or is_there(self.cleanest_path):
+                self._keep(self.cleanest_path, None if run is None else asdict(run))
+            self._cleanest, self._cleanest_known = run, True
 
     def _load_best(self) -> Run | None:
         """Read from the disk once, then held: the window asks several times a second, and on

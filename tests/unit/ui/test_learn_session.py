@@ -16,7 +16,13 @@ from line_game import LIVES, MAP, Line, X
 from made_card import MadeCard
 
 from ai_goblin_gamer.adapters.card_meter import CardLoad
-from ai_goblin_gamer.core import AdapterError, Button, InvalidValueError, StorageError
+from ai_goblin_gamer.core import (
+    AdapterError,
+    Button,
+    GameId,
+    InvalidValueError,
+    StorageError,
+)
 from ai_goblin_gamer.storage.learning import RUNS_KEPT, CleanRun, CurvePoint, Run
 from ai_goblin_gamer.ui.learn_session import (
     CARD_LEAST,
@@ -723,7 +729,7 @@ def with_card(tmp_path: Path, maps: Path, maker: Maker, load: CardLoad | None) -
 
 
 def test_the_share_of_the_card_goes_to_the_farm_at_once_for_each_way_of_working(
-    tmp_path: Path, maps: Path, maker: Maker, game_file: Path
+    tmp_path: Path, maps: Path, maker: Maker, game_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session = with_card(tmp_path, maps, maker, CardLoad(63, 71))
     try:
@@ -738,6 +744,11 @@ def test_the_share_of_the_card_goes_to_the_farm_at_once_for_each_way_of_working(
         session.set_card_share(80)
         assert farm._card_rest == pytest.approx(0.2)
         assert farm._rest == 0.5  # the processor is another matter
+        told: list[float] = []
+        monkeypatch.setattr(farm, "set_card_rest", told.append)
+        session.set_card_share(80)  # as it was: a drag says so many times
+        assert told == []
+        monkeypatch.undo()
         session.set_mode("away")
         assert (farm._card_rest, session.view().card_share) == (0.0, 100)
         session.set_card_share(60)
@@ -768,6 +779,9 @@ def test_how_busy_the_card_is_is_shown_and_goes_to_the_log(
     session = with_card(tmp_path, maps, maker, CardLoad(63, 71))
     assert session.view().card == CardLoad(63, 71)
     assert session.view().card_used
+    session._game = GameId("SNES", "sha1", "00" * 20)  # its games can't go to the card
+    assert not session.view().card_used
+    session._game = None
     assert "The graphics card is 63% busy, at 71 °C." in session._pc_note()
     session.close()
 

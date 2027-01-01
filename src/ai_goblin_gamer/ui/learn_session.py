@@ -349,7 +349,10 @@ class LearnSession:
             raise InvalidValueError(f"the way of working is one of {MODES}")
         if isinstance(percent, bool) or not isinstance(percent, int):
             raise InvalidValueError("the share is a whole number, in percent")
-        self._card_shares[mode] = min(100, max(CARD_LEAST, percent))
+        percent = min(100, max(CARD_LEAST, percent))
+        if percent == self._card_shares[mode]:
+            return
+        self._card_shares[mode] = percent
         if self._farm is not None and mode == self._mode:
             self._farm.set_card_rest(self._card_rest())
 
@@ -605,5 +608,7 @@ class LearnSession:
             clean=_clean(clean) if clean is not None else "",
             card=load,
             card_share=self._card_shares[self._mode],
-            card_used=self._card is not None and (load is not None or helps),
+            # Only an NES game's program can go to the card so far.
+            card_used=self._card is not None
+            and (helps or (load is not None and (game is None or game.system == "NES"))),
         )

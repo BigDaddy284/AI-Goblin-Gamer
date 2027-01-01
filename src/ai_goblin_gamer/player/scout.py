@@ -355,7 +355,7 @@ class Scout:
         ways = np.array([way_of(reached, env, foe) for reached in held])
         ways["seen"] = [reached.moment.passed in self._seen - self._led_on for reached in held]
         begins, pads = [kept(reached.moment) for reached in held], pads_of(env)
-        seconds, rest = self._seconds * (LONGER if hard else 1), self.rest
+        seconds = self._seconds * (LONGER if hard else 1)
 
         dropped = self._dropped = threading.Event()
 
@@ -382,7 +382,7 @@ class Scout:
                 depth=depth,
                 beyond=BEYOND,
                 most=WAYS,
-                rest=rest,
+                rest=self.rest,  # as it is by now
             )
             pace = self._card.pace()
             self._fails = 0

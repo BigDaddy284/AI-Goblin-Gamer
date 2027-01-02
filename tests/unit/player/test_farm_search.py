@@ -586,7 +586,20 @@ def test_a_search_that_comes_to_no_further_floor_makes_room_for_another(
     assert not farm._out_of_patience(going)
     farm._seconds += 1
     assert farm._out_of_patience(going)
-    # One that lets hits by itself is measured from there too, with all its time again.
+    farm._scout.close()
+    close_copies(farm)
+
+
+def test_a_search_that_lets_hits_by_itself_is_measured_from_there(store: LearningStore) -> None:
+    """T-856: with all its time again, and not by what it had got on the floor it gave up on."""
+    farm = farm_of(store, Copies())
+    farm._fit_copies()
+    env = next(iter(farm._copies.values())).env
+    env.reset(at_start=True)
+    begin = env.moment()
+    again = replace(begin, here=replace(begin.here, share=0.1))
+    farm._scout = Scout(MadeCard(), Path("a game"))
+    farm._scout.fits = True
     barred = Search([again], clean=True)
     farm._out_of_patience(barred)
     barred._most += 50.0

@@ -921,7 +921,7 @@ def test_the_cleanest_run_is_shown_in_words_and_played(
     assert store is not None
     store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 1, 1, 0.0))
     assert session.view().clean == "Cleanest run: first floor with no hits, got 5"
-    store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 3, 4, 0.0))
+    store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 3, 4, 0.2))  # hit on the fourth
     assert session.view().clean == "Cleanest run: first 3 floors with no hits"
     # T-857: scenes between the floors are none to the user
     store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 4, 4, 0.0, 2))

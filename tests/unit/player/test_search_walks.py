@@ -135,6 +135,18 @@ def test_a_walk_that_is_hit_is_over_where_no_hit_is_let() -> None:
     assert played < WALK
 
 
+def test_it_walks_again_once_hits_are_let() -> None:
+    env = spikes()
+    search = Search([env.moment()], foe=NOBODY, clean=True)
+    search._see_what_there_is(env)
+    search.many = True
+    right = next(job for job in search._plan(TRIES) if job.walk == move(env, "Right"))
+    search._try(env, right, waits, lambda: False, lambda: None)  # a hit ends it
+    search.let_hits()
+    search.many = True
+    assert [job for job in search._plan(TRIES) if job.walk is not None]
+
+
 def test_a_walk_gives_the_best_place_it_came_by_though_it_ends_badly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -152,11 +152,16 @@ def test_what_gained_nothing_does_not_say_that_points_came_sooner() -> None:
 
 
 def test_a_hit_is_not_taken_lightly_after_a_long_look_paid() -> None:
-    # At WORTH_AHEAD any points would pay for a hit, in every round from then on.
+    # It looks as far again, as points are far apart here. But with that came that any points
+    # pay for a hit: in every round from then on. Now only a longer look than that lets them.
     search = points_search(ahead=2 * WORTH_AHEAD)
     search._judge([after(search.now[0], 2 * WORTH_AHEAD, 0.5)])
-    assert search.ahead < WORTH_AHEAD
+    assert search.ahead == WORTH_AHEAD
     assert search.care > 1
+    begin = search.now[0]
+    assert search._pays([after(begin, 24, 0.5, hurt=0.1, number=50)]) is None
+    search._judge([after(begin, WORTH_AHEAD, 0.0, number=51)])
+    assert (search.ahead, search.care) == (2 * WORTH_AHEAD, 1)
 
 
 def test_the_best_moment_goes_along_where_points_cost_a_hit() -> None:
@@ -172,3 +177,13 @@ def test_what_it_takes_to_get_on_is_told() -> None:
     assert search.further == ANY_POINTS
     search._see_what_there_is(copy_of(MAP))
     assert search.further == FURTHER_ON
+
+
+def test_more_points_on_an_earlier_floor_are_not_further() -> None:
+    search = points_search(ahead=WORTH_AHEAD)
+    begin = search.now[0]
+    there = replace(begin.moment.here, passed=1, sure=1)
+    search.best = Reached(replace(begin.moment, here=there), 5.0, 60)
+    further = search.best
+    search._judge([after(begin, 24, 5.5)])
+    assert search.best is further

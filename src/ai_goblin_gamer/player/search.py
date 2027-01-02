@@ -259,6 +259,7 @@ class Search:
         self._walks: list[int] = []  # the moves that go one way
         self._walked: set[int] = set()  # the moments, by their numbers, walked on from
         self._seeks = False  # whether no ground is known, and the lab looks for it
+        self._first_look = False  # whether the last round paid, in points: this is the first since
         self._sooner = 0  # rounds in a row whose points came in half the time looked ahead
         self._scouted_well = False  # whether a way of the last look's came out: it owes no more
 
@@ -294,6 +295,7 @@ class Search:
         again, it is the last of them that is begun again: those before it were got through
         without a hit (T-856)."""
         self._hits_let = True
+        self._walked = set()  # those that a hit ended may go on now
         if self._there:
             self._led_here, self._floor = self._led_there, self._there
         if self._scout is not None:
@@ -310,7 +312,9 @@ class Search:
         """How many times more a hit weighs in this round than it is worth."""
         if self.unhurt:
             return CLEAN_CARE
-        return max(1.0, WORTH_AHEAD / self.ahead)
+        # A first look that is long only as points are far apart is no reason to take one (T-862).
+        ahead = min(self.ahead, WORTH_AHEAD // 2) if self._first_look else self.ahead
+        return max(1.0, WORTH_AHEAD / ahead)
 
     @property
     def working_back(self) -> bool:
@@ -652,7 +656,7 @@ class Search:
         """Go on from the best of what a round found, or see what bars the way."""
         kept = self._pays(found)
         if kept is not None:
-            self.ahead = self._next_ahead(kept)
+            self.ahead, self._first_look = self._next_ahead(kept), self._pay == ANY_POINTS
             self._rounds.append(kept)
             if len(self._rounds) > ROUNDS_KEPT:
                 del self._rounds[1]
@@ -668,7 +672,8 @@ class Search:
                 self._most, self.stuck = most, 0
             if most >= self._place + self._further:
                 self._place, self._other_ways, self.many = most, 0, False
-            points = self._pay == ANY_POINTS and _on(best) >= _on(self.best) + self._pay
+            points = self._pay == ANY_POINTS and best.moment.passed >= self.best.moment.passed
+            points = points and _on(best) >= _on(self.best) + self._pay
             if points or worth(best) >= worth(self.best) + self._pay:
                 self.best = best  # no foe is worth a hit, but points are all there is (T-862)
             self._see_place(best, alive)
@@ -683,8 +688,7 @@ class Search:
     def _next_ahead(self, kept: Sequence[Reached]) -> int:
         """How far the round after one that paid looks: as near as can be where there is ground.
         Points come seconds apart: where there is nothing else it goes on looking as far as it
-        took to get some, and half as far once they came sooner SOONER times in a row. But it
-        never begins with a look that takes a hit for any points (T-862)."""
+        took to get some, and half as far once they came sooner SOONER times in a row (T-862)."""
         if self._pay != ANY_POINTS:
             return ROUND_MOVES
         held = {reached.number: reached for reached in self._rounds[-1]}
@@ -698,7 +702,7 @@ class Search:
         ahead = self.ahead
         if self._sooner >= SOONER:
             self._sooner, ahead = 0, ahead // 2
-        return max(ROUND_MOVES, min(ahead, WORTH_AHEAD // 2))
+        return max(ROUND_MOVES, min(ahead, WORTH_AHEAD))
 
     def _see_place(self, best: Reached, alive: Sequence[Reached]) -> None:
         """Hold where the place began that the best of a round has come to."""
@@ -712,6 +716,7 @@ class Search:
     def _barred(self, found: list[Reached]) -> None:
         """Nothing of what a round found pays: come at the place another way, look further
         ahead, or go back."""
+        self._first_look = False
         held = self._rounds[-1]
         got = max(map(_got, found), default=-math.inf)
         hits = got >= max(map(_got, held)) + self._pay  # are all that bars the way

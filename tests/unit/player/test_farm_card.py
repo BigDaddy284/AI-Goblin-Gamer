@@ -162,3 +162,26 @@ def test_the_card_looks_on_while_the_learner_has_its_turn(tmp_path: Path) -> Non
     wait_for(lambda: farm.status().state == "failed" or max(card.seconds, default=0.0) > long)
     assert farm.status().state != "failed"
     assert not farm._searching
+
+
+def test_the_card_looks_on_again_after_a_pause_in_the_learners_turn(tmp_path: Path) -> None:
+    card = MadeCard()
+    farm, scouts = helped(tmp_path, card, search_seconds=0.5, learn_seconds=600.0)
+    long = SECONDS * LONGER
+    farm.start()
+    wait_for(lambda: any(seconds > long for seconds in card.seconds))
+    before = len(card.seconds)
+    farm.pause()
+    wait_for(lambda: farm.status().state == "paused")
+    assert not scouts[0].looking
+    farm.resume()
+    wait_for(lambda: len(card.seconds) > before)
+    assert card.seconds[-1] > long
+    assert not farm._searching
+
+
+def test_the_long_look_has_the_time_that_the_learner_rests_too(tmp_path: Path) -> None:
+    card = MadeCard()
+    farm, _ = helped(tmp_path, card, search_seconds=0.5, learn_seconds=100.0, rest=0.5)
+    farm.start()
+    wait_for(lambda: any(seconds > 150 for seconds in card.seconds))

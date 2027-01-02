@@ -44,7 +44,7 @@ from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Moment, Picture, PracticeEnv, gained
 from ai_goblin_gamer.player.scout import SECONDS, Scout, kept
-from ai_goblin_gamer.player.search import FURTHER_ON, Reached, Search, worth
+from ai_goblin_gamer.player.search import Reached, Search, worth
 from ai_goblin_gamer.player.ways import Way, Ways
 from ai_goblin_gamer.storage.busy import is_there, patiently
 from ai_goblin_gamer.storage.learning import DISK_CAP, CleanRun, CurvePoint, LearningStore, Run
@@ -71,7 +71,9 @@ COPIES_MOST = 12  # 18 were no faster on the user's PC (T-800)
 # and give it something to go by. (Here 4 made as many moves a second as 6 and 12: one program
 # drives them all.)
 CARD_COPIES = 4
-CARD_TURNS = 5  # times as long are the search's turns then: the card stands idle in the learner's
+CARD_TURNS = (
+    5  # times as long are the search's turns then; in the learner's it has one look (T-861)
+)
 # T-852: seconds of practice. Where the card plays the game a search that has come to no further
 # floor for so long is over, or lets hits if it was to go without: others have their turn. In a
 # place that looks like ones it has been in before (a game that begins again) it is as many times
@@ -569,7 +571,8 @@ class Farm:
         """It is the learner's turn: the card need not wait for the end of it (T-861)."""
         if self._search is not None and self._copies and self._turn_left >= SECONDS:
             copy = next(iter(self._copies.values()))
-            self._search.look_meanwhile(copy.env, self._turn_left)
+            # The turn is as long as the learner works; while it rests the card need not.
+            self._search.look_meanwhile(copy.env, self._turn_left / (1 - self._rest))
 
     def _every_copy(self, does: Callable[[_Copy], object]) -> None:
         """Have every copy do this; those that fail are made again."""
@@ -717,7 +720,7 @@ class Farm:
         share, now = search.best.moment.here.share, self._seconds
         whose, unhurt, got, since = self._got_on
         another = search is not whose or search.unhurt != unhurt  # it let hits by itself: afresh
-        if another or search.got >= got + FURTHER_ON * share or not self._card_plays:
+        if another or search.got >= got + search.further * share or not self._card_plays:
             self._got_on = (search, search.unhurt, search.got, now)
             return False
         if now - since < PATIENCE * share:

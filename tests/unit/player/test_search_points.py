@@ -6,12 +6,23 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 from spike_game import LIVES, MAP, NOBODY, Spikes
 
 from ai_goblin_gamer.player.practice_env import PracticeEnv
-from ai_goblin_gamer.player.search import ROUND_MOVES, TRIES, WORTH_GOING_ON, Search
+from ai_goblin_gamer.player.search import (
+    ANY_POINTS,
+    FURTHER_ON,
+    ROUND_MOVES,
+    SOONER,
+    TRIES,
+    WORTH_AHEAD,
+    WORTH_GOING_ON,
+    Reached,
+    Search,
+)
 from ai_goblin_gamer.understanding.value_maps import ValueMap, ValueSpec
 
 SCORE, HITS_EVERY, POINTS = 0x24, 120, 50
@@ -103,3 +114,61 @@ def test_where_there_is_ground_to_gain_a_few_points_are_not_getting_on(
 def test_what_only_gives_points() -> None:
     assert copy_of().points_only
     assert not copy_of(MAP).points_only
+
+
+def after(begin: Reached, moves: int, paid: float, hurt: float = 0.0, number: int = 99) -> Reached:
+    """A moment come to from ``begin`` in so many moves, with so much more paid."""
+    made = (*begin.moment.moves, *[number % 7] * moves)
+    now = replace(begin.moment, moves=made, hurt=begin.moment.hurt + hurt, memory=bytes([number]))
+    return Reached(now, begin.paid + paid, number, begin.number)
+
+
+def points_search(ahead: int = ROUND_MOVES) -> Search:
+    env = copy_of()
+    search = Search([env.moment()], foe=NOBODY)
+    search._see_what_there_is(env)
+    search.ahead = ahead
+    return search
+
+
+def test_it_looks_half_as_far_once_points_came_sooner_a_few_times_in_a_row() -> None:
+    search = points_search(ahead=96)
+    looked = []
+    for n in range(SOONER):
+        search._judge([after(search.now[0], 48, 0.5, number=20 + n)])
+        looked.append(search.ahead)
+    assert looked == [*[96] * (SOONER - 1), 48]
+    search._judge([after(search.now[0], 48, 0.5, number=40)])
+    assert search.ahead == 48  # that was no sooner than it looks now
+
+
+def test_what_gained_nothing_does_not_say_that_points_came_sooner() -> None:
+    search = points_search(ahead=96)
+    for n in range(SOONER):
+        begin = search.now[0]
+        idle = after(begin, 24, 0.0, number=20 + 2 * n)
+        search._judge([after(begin, 96, 0.5, number=21 + 2 * n), idle])
+    assert search.ahead == 96
+
+
+def test_a_hit_is_not_taken_lightly_after_a_long_look_paid() -> None:
+    # At WORTH_AHEAD any points would pay for a hit, in every round from then on.
+    search = points_search(ahead=2 * WORTH_AHEAD)
+    search._judge([after(search.now[0], 2 * WORTH_AHEAD, 0.5)])
+    assert search.ahead < WORTH_AHEAD
+    assert search.care > 1
+
+
+def test_the_best_moment_goes_along_where_points_cost_a_hit() -> None:
+    # A foe beaten never makes up for a hit by its worth, so the best stayed behind for good.
+    search = points_search(ahead=WORTH_AHEAD)
+    hit = after(search.now[0], 24, 0.5, hurt=0.1)
+    search._judge([hit])
+    assert search.best is hit
+
+
+def test_what_it_takes_to_get_on_is_told() -> None:
+    search = points_search()
+    assert search.further == ANY_POINTS
+    search._see_what_there_is(copy_of(MAP))
+    assert search.further == FURTHER_ON

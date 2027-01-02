@@ -29,7 +29,7 @@ from ai_goblin_gamer.player.practice_env import (
     moves_for,
 )
 from ai_goblin_gamer.player.scout import Scout
-from ai_goblin_gamer.player.search import FURTHER_ON, Search
+from ai_goblin_gamer.player.search import ANY_POINTS, FURTHER_ON, Search
 from ai_goblin_gamer.player.self_imitation import Memory
 from ai_goblin_gamer.storage.learning import CleanRun, LearningStore, Run
 
@@ -551,6 +551,23 @@ def test_the_cleanest_run_is_gone_on_from_after_the_app_is_started_again(
     later = wait_for_another_search(farm)
     assert later.clean
     assert begun_at(later).passed == 2
+
+
+def test_a_search_for_points_gets_on_with_every_foe(store: LearningStore) -> None:
+    # T-862: it was over after 45 minutes with a foe beaten every three of them
+    farm = farm_of(store, Copies())
+    farm._fit_copies()
+    farm._scout = Scout(MadeCard(), Path("a game"))
+    farm._scout.fits = True
+    search = Search([farm._copies[0].env.moment()])
+    search._further = ANY_POINTS
+    for _ in range(3):
+        assert not farm._out_of_patience(search)
+        farm._seconds += PATIENCE * 0.9
+        search._most += 2 * ANY_POINTS
+    assert not farm._out_of_patience(search)
+    farm._seconds += PATIENCE
+    assert farm._out_of_patience(search)
 
 
 def test_a_search_that_comes_to_no_further_floor_makes_room_for_another(

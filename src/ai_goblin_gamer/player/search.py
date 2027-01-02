@@ -257,6 +257,7 @@ class Search:
         self._there: list[Reached] = []
         self._pay, self._further = WORTH_GOING_ON, FURTHER_ON  # what it takes to get on (T-862)
         self._walks: list[int] = []  # the moves that go one way
+        self._walked: set[int] = set()  # the moments, by their numbers, walked on from
         self._seeks = False  # whether no ground is known, and the lab looks for it
         self._sooner = 0  # rounds in a row whose points came in half the time looked ahead
         self._scouted_well = False  # whether a way of the last look's came out: it owes no more
@@ -276,6 +277,11 @@ class Search:
         """How far it has come since this floor was last begun, by what pays and whatever it
         cost: what it was worth."""
         return self._most
+
+    @property
+    def further(self) -> float:
+        """How much more than that is getting on, in this game."""
+        return self._further
 
     @property
     def unhurt(self) -> bool:
@@ -512,17 +518,20 @@ class Search:
 
     def _plan(self, count: int) -> list[_Job]:
         """The round's tries, from each moment held in turn: first from each of them as the
-        policy would play, then ever more ways of its own. While no ground is known the round
-        begins with a walk each way, and at a hard place it has them too."""
+        policy would play, then ever more ways of its own. While no ground is known its first
+        are a walk each way, and at a hard place there is one each way from each moment held."""
         held, rng = self._rounds[-1], self._rng
         ground = self._pay != ANY_POINTS  # else there is none to walk over
-        walking = (self.many and ground) or (self._seeks and not self._made)
-        walks = self._walks[:count] if walking else []
+        walks: list[tuple[Reached, int]] = []
+        if self._seeks and not self._made:
+            walks = [(held[int(rng.integers(len(held)))], move) for move in self._walks]
+        elif self.many and ground:  # from one of them after another, as it goes the same each time
+            fresh = next((r for r in held if r.number not in self._walked), None)
+            walks = [] if fresh is None else [(fresh, move) for move in self._walks]
         jobs = [
-            _Job(held[int(rng.integers(len(held)))], np.random.default_rng(0), walk=move)
-            for move in walks
+            _Job(reached, np.random.default_rng(0), walk=move) for reached, move in walks[:count]
         ]
-        for n in range(count - len(walks)):
+        for n in range(count - len(jobs)):
             reached, own = held[n % len(held)], np.random.default_rng(int(rng.integers(2**63)))
             if n < len(held):
                 jobs.append(_Job(reached, own))
@@ -551,6 +560,8 @@ class Search:
         on = max(map(_on, self._rounds[-1])) + self._pay
         seen, paid = env.go_to(job.reached.moment), job.reached.paid
         strays, before = Strays(job.rng, job.stray), self._hurt_before(job.reached)
+        if job.walk is not None:
+            self._walked.add(job.reached.number)
         got_on: Reached | None = None  # the best place that a walk came by
         env.watch_closely = WALK if self._seeks and job.walk is not None else 0
         for played in range(self.ahead if job.walk is None else WALK):
@@ -657,8 +668,9 @@ class Search:
                 self._most, self.stuck = most, 0
             if most >= self._place + self._further:
                 self._place, self._other_ways, self.many = most, 0, False
-            if worth(best) >= worth(self.best) + self._pay:
-                self.best = best
+            points = self._pay == ANY_POINTS and _on(best) >= _on(self.best) + self._pay
+            if points or worth(best) >= worth(self.best) + self._pay:
+                self.best = best  # no foe is worth a hit, but points are all there is (T-862)
             self._see_place(best, alive)
             through = [r for r in alive if r.moment.passed > self._floor[0].moment.passed]
             if through:
@@ -671,16 +683,22 @@ class Search:
     def _next_ahead(self, kept: Sequence[Reached]) -> int:
         """How far the round after one that paid looks: as near as can be where there is ground.
         Points come seconds apart: where there is nothing else it goes on looking as far as it
-        took to get some, and half as far once they came sooner SOONER times in a row (T-862)."""
+        took to get some, and half as far once they came sooner SOONER times in a row. But it
+        never begins with a look that takes a hit for any points (T-862)."""
         if self._pay != ANY_POINTS:
             return ROUND_MOVES
-        begun = {held.number: len(held.moment.moves) for held in self._rounds[-1]}
-        took = [len(r.moment.moves) - begun[r.parent] for r in kept if r.parent in begun]
+        held = {reached.number: reached for reached in self._rounds[-1]}
+        gained = max(map(_on, held.values())) + self._pay
+        took = [
+            len(reached.moment.moves) - len(held[reached.parent].moment.moves)
+            for reached in kept
+            if reached.parent in held and reached.number not in held and _on(reached) >= gained
+        ]
         self._sooner = self._sooner + 1 if took and min(took) <= self.ahead // 2 else 0
-        if self._sooner < SOONER:
-            return self.ahead
-        self._sooner = 0
-        return max(ROUND_MOVES, self.ahead // 2)
+        ahead = self.ahead
+        if self._sooner >= SOONER:
+            self._sooner, ahead = 0, ahead // 2
+        return max(ROUND_MOVES, min(ahead, WORTH_AHEAD // 2))
 
     def _see_place(self, best: Reached, alive: Sequence[Reached]) -> None:
         """Hold where the place began that the best of a round has come to."""

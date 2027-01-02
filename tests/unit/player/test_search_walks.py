@@ -151,6 +151,19 @@ def test_a_walk_gives_the_best_place_it_came_by_though_it_ends_badly(
     assert reached.moment.health
 
 
+def test_a_hard_place_is_walked_from_once_each_way(pool: ThreadPoolExecutor) -> None:
+    # The emulator does the same every time: another walk the same way shows nothing more.
+    env = copy_of(GroundFinder(SIZE), xscrollLo=ValueSpec(VIEW_X, "|u1"))
+    search = Search([env.moment()], foe=NOBODY)
+    search._see_what_there_is(env)
+    search.many = True
+    jobs = [job for job in search._plan(TRIES) if job.walk is not None]
+    assert len(jobs) == 4
+    for job in jobs:
+        search._try(env, job, waits, lambda: False, lambda: None)
+    assert [job for job in search._plan(TRIES) if job.walk is not None] == []
+
+
 def test_a_lab_that_has_long_looked_walks_no_more(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("ai_goblin_gamer.player.practice_env.GROUND_SEARCH", 0)
     env = copy_of(GroundFinder(SIZE))

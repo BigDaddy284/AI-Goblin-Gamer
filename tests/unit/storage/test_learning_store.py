@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,7 @@ import pytest
 
 from ai_goblin_gamer.core import GameId, InvalidValueError, StorageError
 from ai_goblin_gamer.storage import busy
-from ai_goblin_gamer.storage.learning import RUNS_KEPT, CurvePoint, LearningStore, Run
+from ai_goblin_gamer.storage.learning import RUNS_KEPT, CleanRun, CurvePoint, LearningStore, Run
 
 GAME = GameId("NES", "sha1", "a" * 40)
 OTHER = GameId("NES", "sha1", "b" * 40)
@@ -345,6 +346,45 @@ def test_a_best_that_cannot_be_read_now_is_not_replaced_by_a_worse_run(
         store.save_best(a_run(1.0))
     monkeypatch.setattr(Path, "read_text", real)
     assert store.best() == a_run(50.0)
+
+
+def test_a_starting_point_and_its_best_runs_are_copied_before_another_takes_its_place(
+    tmp_path: Path,
+) -> None:
+    """T-859: a game may have a harder way to be begun, and the runs of the other are kept."""
+    store = LearningStore(tmp_path, GAME)
+    assert store.keep_start() is None  # there is none
+    store.start_path.write_bytes(b"one")
+    assert store.keep_start() is None  # nothing was made from it
+    store.save_best(a_run(50.0))
+    first = store.keep_start()
+    assert first == store.root / "start-1"
+    assert sorted(path.name for path in first.iterdir()) == ["best.json", "start.State"]
+    assert (first / "start.State").read_bytes() == b"one"
+    store.save_cleanest(CleanRun(a_run(50.0), 1, 1, 0.0))
+    second = store.keep_start()
+    assert second == store.root / "start-2"
+    assert (second / "cleanest.json").read_bytes() == store.cleanest_path.read_bytes()
+    assert store.best() == a_run(50.0)  # copied, not moved
+    store.forget_best()
+    assert store.keep_start() is None
+    assert (first / "best.json").is_file()
+
+
+def test_a_starting_point_that_cannot_be_copied_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.start_path.write_bytes(b"one")
+    store.save_best(a_run(50.0))
+
+    def full(*args: object) -> None:
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(shutil, "copy2", full)
+    with pytest.raises(StorageError, match="the disk is full"):
+        store.keep_start()
+    assert not (store.root / "start-1").exists()
 
 
 def test_a_best_that_cannot_be_forgotten_stays(

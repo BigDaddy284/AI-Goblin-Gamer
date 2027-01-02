@@ -450,6 +450,12 @@ while emu.getsystemid() == "NULL" do
 end
 learn_buttons()
 
+-- A movie that the user plays here (T-858) loads the game again, and EmuHawk starts this script
+-- again with it. It is theirs to watch: the bridge keeps its hands off until they stop it.
+while movie and movie.mode() ~= "INACTIVE" do
+  emu.yield()
+end
+
 client.pause()
 comm.socketServerSetTimeout(10)
 send("HELLO goblin-bridge " .. PROTOCOL)

@@ -319,7 +319,7 @@ def test_the_last_runs_have_a_page_of_their_own(window: LearnWindow, session: Se
         "Its last 100 runs",
         "Its best run got 240, cleared 2 levels.",
         "Watch it play live",  # was: "Try a new run"
-        "Live, it makes its moves up as it goes, and mostly gets less far than its best run.",
+        "Live, it makes its moves up as it goes, and mostly gets less far.",
         "Run 7: got 120, lost a life",
         # was: "Only the newest 5 are kept. ..."
         "Only the newest 100 are kept. Keep copies one to a folder that is never cleaned.",
@@ -340,6 +340,49 @@ def test_with_no_runs_the_page_names_the_button_that_makes_them(
     assert page is not None
     # was: "No runs yet. Press Play to make some.", though Play shows the best run and makes none
     assert "No runs yet. Watch it play live to make some." in words_on(page)
+
+
+def test_the_best_and_the_cleanest_run_can_be_saved_as_movies(
+    qapp: QApplication, session: Session, tmp_path: Path
+) -> None:
+    """T-858: the user, 2 January 2027: "Is there a way i can get/export the best run to rename
+    and playback in emuhawk at a later date?\""""
+    asked: list[str] = []
+    answers = [None, tmp_path / "mine.bk2", tmp_path / "clean.bk2"]
+
+    def choose(name: str) -> Path | None:
+        asked.append(name)
+        return answers.pop(0)
+
+    window = LearnWindow(
+        session,  # type: ignore[arg-type]
+        choose_file=lambda: None,
+        choose_folder=lambda: None,
+        choose_movie=choose,
+    )
+    session.movie_name = lambda which: f"a game - {which} run.bk2"  # type: ignore[attr-defined]
+    window.show()
+    show(window, session, READY)
+    button(window, "runs").click()
+    assert not button(window, "best_movie").isEnabled()  # there is none yet
+    assert not button(window, "cleanest_movie").isVisible()
+    now = replace(READY, best="Its best run got 240.", clean="Cleanest run: first floor")
+    show(window, session, now)
+    assert button(window, "cleanest_movie").isVisible()
+    assert label(window, "cleanest").text() == "Cleanest run: first floor"
+    for name in ("best_movie", "best_movie", "cleanest_movie"):
+        button(window, name).click()
+    assert asked == [f"a game - {which} run.bk2" for which in ("best", "best", "cleanest")]
+    assert session.calls == [  # nothing where the user cancelled
+        ("save_movie", "best", tmp_path / "mine.bk2"),
+        ("save_movie", "cleanest", tmp_path / "clean.bk2"),
+    ]
+    show(window, session, replace(now, status="Saved as mine.bk2."))
+    assert label(window, "runs_status").text() == "Saved as mine.bk2."
+    assert label(window, "runs_status").isVisible()
+    window.close()
+    window.deleteLater()
+    qapp.processEvents()
 
 
 def test_try_a_new_run_becomes_stop_while_it_plays(window: LearnWindow, session: Session) -> None:

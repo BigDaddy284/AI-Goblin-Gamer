@@ -44,7 +44,7 @@ from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Moment, Picture, PracticeEnv, gained
 from ai_goblin_gamer.player.scout import Scout, kept
-from ai_goblin_gamer.player.search import Reached, Search, worth
+from ai_goblin_gamer.player.search import FURTHER_ON, Reached, Search, worth
 from ai_goblin_gamer.player.ways import Way, Ways
 from ai_goblin_gamer.storage.busy import is_there, patiently
 from ai_goblin_gamer.storage.learning import DISK_CAP, CleanRun, CurvePoint, LearningStore, Run
@@ -316,7 +316,7 @@ class Farm:
         self._clean_on, self._clean_floors = 0, 0
         # The search under way, how far it had got when it last came to another floor, and
         # practice's age then.
-        self._got_on: tuple[Search | None, int, float] = (None, 0, 0.0)
+        self._got_on: tuple[Search | None, float, float] = (None, 0.0, 0.0)
         self._seen_to: Moment | None = None  # the last find played again, kept or not
         self._replayed = (0.0, 0.0)  # how long the last replay took, and practice's age then
         self._extra_frames, self._extra_paused = 0, 0.0  # of replays, not counted yet
@@ -702,17 +702,19 @@ class Farm:
         return search.spoilt and search.best.moment.passed <= self._clean_floors
 
     def _out_of_patience(self, search: Search) -> bool:
-        """Whether the search has come to no further floor for too long."""
-        at, now = search.best.moment, self._seconds
-        whose, passed, since = self._got_on
-        if search is not whose or at.passed > passed or not self._card_plays:
-            self._got_on = (search, at.passed, now)
+        """Whether the search has not got on for too long. To get on is to win new ground or a
+        part of a fight, on a floor that only looks like an earlier one too: a game that begins
+        again is no further floor for all of a round (T-856)."""
+        share, now = search.best.moment.here.share, self._seconds
+        whose, got, since = self._got_on
+        if search is not whose or search.got >= got + FURTHER_ON * share or not self._card_plays:
+            self._got_on = (search, search.got, now)
             return False
-        if now - since < PATIENCE * at.here.share:
+        if now - since < PATIENCE * share:
             return False
         if search.unhurt:
             search.let_hits()
-            self._got_on = (search, at.passed, now)
+            self._got_on = (search, search.got, now)
             return False
         return True
 
@@ -822,7 +824,7 @@ class Farm:
 
     def _keep_cleanest(self, way: Way, run: Run) -> None:
         """Keep what was played again, if it got through more floors without a hit than any."""
-        clean = CleanRun(run, way.unhurt, way.floors, way.hurt)
+        clean = CleanRun(run, way.unhurt, way.floors, way.hurt, way.walked)
         try:
             if self._store.save_cleanest(clean):
                 self._cleanest = way
@@ -870,7 +872,7 @@ class Farm:
             way = self._played_again(clean.run.moves, 0)
         if way is None or not way.hurt_by:  # its health can't be seen now: that says nothing
             return
-        now = CleanRun(clean.run, way.unhurt, way.floors, way.hurt)
+        now = CleanRun(clean.run, way.unhurt, way.floors, way.hurt, way.walked)
         self._cleanest = way if way.unhurt else None
         if now != clean:
             try:

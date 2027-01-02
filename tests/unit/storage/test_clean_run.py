@@ -50,6 +50,21 @@ def test_floors_without_a_hit_come_first_then_how_far_then_the_hits(
     assert store.cleanest() == (other if better else ONE)
 
 
+def test_how_many_of_its_floors_were_walked_is_kept_but_makes_it_no_cleaner(
+    tmp_path: Path,
+) -> None:
+    """T-857. One that an earlier version kept does not say."""
+    store = store_in(tmp_path)
+    assert ONE.walked is None
+    store.save_cleanest(replace(ONE, walked=1))
+    assert store_in(tmp_path).cleanest() == replace(ONE, walked=1)
+    assert not store.is_cleaner(replace(ONE, walked=2))
+    record = json.loads(store.cleanest_path.read_text(encoding="utf-8"))
+    del record["walked"]
+    store.cleanest_path.write_text(json.dumps(record), encoding="utf-8")
+    assert store_in(tmp_path).cleanest() == ONE
+
+
 def test_one_with_a_hit_on_the_first_floor_is_none(tmp_path: Path) -> None:
     store = store_in(tmp_path)
     assert not store.save_cleanest(replace(ONE, unhurt=0))
@@ -57,7 +72,17 @@ def test_one_with_a_hit_on_the_first_floor_is_none(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "wrong", [{"unhurt": -1}, {"unhurt": 4}, {"floors": 1.5}, {"hurt": -0.1}, {"run": None}]
+    "wrong",
+    [
+        {"walked": -1},
+        {"walked": 3},
+        {"walked": 1.5},
+        {"unhurt": -1},
+        {"unhurt": 4},
+        {"floors": 1.5},
+        {"hurt": -0.1},
+        {"run": None},
+    ],
 )
 def test_a_record_that_can_not_be_is_refused(wrong: dict[str, object]) -> None:
     with pytest.raises(InvalidValueError):

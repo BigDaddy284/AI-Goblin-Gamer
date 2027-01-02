@@ -88,6 +88,7 @@ class MockEmuHawk:
         self.states: dict[str, bytes] = {}
         self.saved = 0
         self.system = "PRACTICE"  # "NULL" until a game is open, as in EmuHawk
+        self.movie = "INACTIVE"  # "PLAY" while the user plays a movie of theirs, then "FINISHED"
         self.console_controls: tuple[str, ...] = ()  # e.g. Power, Reset, as on a console
         self.axes: dict[str, int] = {}  # analog controls, as on some systems' controllers
         self.errors: list[str] = []
@@ -412,6 +413,7 @@ class MockEmuHawk:
                 "loadcorestate": lambda i: self.game.restore(self.states[i]),
                 "removestate": self.states.pop,
             },
+            "movie": {"mode": lambda: self.movie},
             "savestate": {"save": self._save_file, "load": self._load_file},
             "event": {"onexit": lambda fn, name=None: None},
         }

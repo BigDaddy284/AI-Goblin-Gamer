@@ -12,7 +12,8 @@ import pytest
 from spike_game import DOOR_EVERY, MAP, NOBODY, Spikes
 
 from ai_goblin_gamer.player.practice_env import PracticeEnv
-from ai_goblin_gamer.player.search import GIVE_UP, Search
+from ai_goblin_gamer.player.rounds import Reached
+from ai_goblin_gamer.player.search import BACK_MOST, GIVE_UP, Search
 
 
 @pytest.fixture
@@ -120,6 +121,44 @@ def test_hits_are_let_once_it_has_given_the_floor_up_without() -> None:
     assert search.stuck == 0
     assert [reached.moment for reached in search.now] == [begin]
     assert search.care < 64
+
+
+def test_hits_are_let_from_where_the_place_it_is_in_began_even_if_that_is_no_new_one() -> None:
+    """T-856: a game that begins again shows the floors it showed before, and they are no further
+    places. What was got through of them without a hit is not done again."""
+    begin = copy_of().moment()
+    picture = begin.frames[-1]
+
+    def at(times: int, steps: int) -> Reached:
+        moves = (*begin.moves, *range(steps))
+        here = replace(begin.here, begun=[(picture, times)])
+        memory = bytes([steps]) * len(begin.memory)
+        return Reached(replace(begin, here=here, moves=moves, memory=memory), 100.0 * steps, steps)
+
+    search = Search([begin], foe=NOBODY, clean=True)
+    there = at(3, 4)
+    for reached in (at(1, 1), at(2, 2), at(2, 3), there, at(3, 5), at(3, 6)):
+        search._judge([reached])
+    search.let_hits()
+    assert search.now == (there,)
+    assert search.got == pytest.approx(400)
+    assert not search.unhurt
+    # It may be lost there already: what led to it is still held, to go back to.
+    led = [max(reached.number for reached in kept) for kept in search._led_here]
+    assert led == [0, 1, 2, 3]
+    assert search._rounds == [*search._led_here, [there]]
+
+
+def test_the_rounds_that_led_to_a_place_are_held_for_no_longer_than_it_takes() -> None:
+    begin = copy_of().moment()
+    search = Search([begin], foe=NOBODY, clean=True)
+    for n in range(1, 60):
+        here = replace(begin.here, begun=[(begin.frames[-1], 1 + n // 50)])
+        memory = bytes([n]) * len(begin.memory)
+        search._judge([Reached(replace(begin, here=here, memory=memory), 100.0 * n, n)])
+    search.let_hits()
+    assert [reached.number for reached in search.now] == [50]
+    assert len(search._led_here) == 1 + BACK_MOST
 
 
 def test_health_lost_before_the_floor_is_no_hit_on_it() -> None:

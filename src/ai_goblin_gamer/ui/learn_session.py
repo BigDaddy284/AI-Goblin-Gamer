@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import itertools
 import os
+import shutil
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -23,10 +24,12 @@ from typing import TYPE_CHECKING, Any
 
 from ai_goblin_gamer.adapters import EmulatorAdapter, ScreenImage
 from ai_goblin_gamer.adapters.card_meter import CardLoad, CardMeter
+from ai_goblin_gamer.adapters.emuhawk_movie import save_movie
 from ai_goblin_gamer.adapters.pc_speed import pc_note
 from ai_goblin_gamer.adapters.swift.program import Card
-from ai_goblin_gamer.core import GameId, GoblinError, InvalidValueError
+from ai_goblin_gamer.core import AdapterError, GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.player.found import kept_foe, kept_ground
+from ai_goblin_gamer.player.practice_env import moves_for
 from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import DISK_CAP, CleanRun, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.foe import FoeHealth
@@ -68,6 +71,8 @@ NO_MAP = (
     "This game has no value map, so the lab can't learn it yet. "
     "Games without one come in a later version."
 )
+# A movie that the user plays, or a restart of the game, in the EmuHawk they watch ends the link.
+LET_GO = "Choose the game again to open it afresh: nothing that was learnt is lost."
 NO_ENGINE = "This copy of the app has no learning engine (PyTorch), so it can't learn or play."
 
 
@@ -195,7 +200,8 @@ def _got(run: Run) -> str:
 
 
 def _clean(clean: CleanRun) -> str:
-    floors = "floor" if clean.unhurt == 1 else f"{clean.unhurt} floors"
+    count = clean.walked or clean.unhurt
+    floors = "floor" if count == 1 else f"{count} floors"
     return f"Cleanest run: first {floors} with no hits"
 
 
@@ -222,10 +228,12 @@ class LearnSession:
         play_settings: Mapping[str, Any] | None = None,
         card: Callable[[], Card] | None = None,
         meter: CardMeter | None = None,
+        core: Callable[[str], str] = lambda system: "",
     ) -> None:
-        """``card``: what asks the graphics card for the search (T-845); without it the search
-        is the copies' alone. ``meter``: how busy that card is (T-853)."""
-        self._card, self._meter = card, meter
+        """``core``: the engine that the user's EmuHawk plays a console with, for the movies it
+        is to play (T-858). ``card``: what asks the graphics card for the search (T-845);
+        without it the search is the copies' alone. ``meter``: how busy that card is (T-853)."""
+        self._card, self._meter, self._core = card, meter, core
         self._card_shares = dict(CARD_SHARES)
         self._folder = folder
         self._open_game, self._make_copy, self._close_copies = open_game, make_copy, close_copies
@@ -282,6 +290,7 @@ class LearnSession:
         try:
             adapter.take_over()
             best, clean = store.best(), store.cleanest()
+            aside = store.keep_start()
             store.forget_best()  # made from the old starting point, so first: it must not stay
             try:
                 adapter.save_state_file(store.start_path)
@@ -290,8 +299,15 @@ class LearnSession:
                     store.save_best(best)
                 if clean is not None:
                     store.replace_cleanest(clean)
+                if aside is not None:
+                    shutil.rmtree(aside, ignore_errors=True)  # it is still the starting point
                 raise
-            self._note = ""
+            self._note = (
+                ""
+                if aside is None
+                else "New starting point. The one before and its best runs are kept in "
+                f"{aside.name}, in this game's learning folder."
+            )
         except GoblinError as exc:
             self._note = f"The starting point could not be saved: {exc}"
 
@@ -455,6 +471,38 @@ class LearnSession:
         self._note = f"Kept as {kept.name} in {to}."
         return kept
 
+    def movie_name(self, which: str) -> str:
+        """A name for the movie of the "best" or the "cleanest" run: the game file's, and that."""
+        return f"{'game' if self._path is None else self._path.stem} - {which} run.bk2"
+
+    def save_movie(self, which: str, to: Path) -> bool:
+        """Write the "best" or the "cleanest" run as a movie that EmuHawk plays (T-858); whether
+        it was written, or else the reason is in the status line."""
+        adapter, store, game = self._adapter, self._store, self._game
+        if adapter is None or store is None or game is None:
+            return False
+        best, clean = store.best(), store.cleanest()
+        run = best if which == "best" else None if clean is None else clean.run
+        if run is None:
+            self._note = f"There is no {which} run yet."
+            return False
+        buttons = adapter.capabilities.buttons
+        known = moves_for(buttons)
+        try:
+            if any(move >= len(known) for move in run.moves):
+                raise AdapterError("the run has a move this pad has not")
+            moves = [known[move] for move in run.moves]
+            core = self._core(game.system)
+            save_movie(to, store.start_path, game, buttons, moves, run.hold, core)
+        except GoblinError as exc:
+            self._note = f"The movie could not be saved: {exc}"
+            return False
+        self._note = (
+            f"Saved as {to.name}. In EmuHawk: load this game, then File > Movie > Play Movie, "
+            "click the movie's line, OK."
+        )
+        return True
+
     def close(self) -> None:
         """Stop playing and learning, close the copies and let go of the shown game."""
         self._stop_play.set()
@@ -479,6 +527,8 @@ class LearnSession:
                 self._note = NO_ENGINE
             except GoblinError as exc:
                 self._note = f"Play stopped: {exc}"
+                if self._adapter is not None and not self._adapter.is_connected:
+                    self._note += f". {LET_GO}"
             except Exception as exc:  # nothing may end this thread without a word
                 self._note = f"Play stopped: {type(exc).__name__}: {exc}"
             finally:

@@ -70,6 +70,21 @@ def test_the_game_dialog_starts_where_the_last_game_was(
     assert asked == ["", str(game.parent)]
 
 
+def test_a_movie_is_saved_where_and_as_the_user_says(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    answers = ["/here/a name", "/here/Another.BK2", ""]
+
+    def dialog(_parent: object, _title: str, name: str, _filter: str) -> tuple[str, str]:
+        asked.append(name)
+        return answers.pop(0), ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", dialog)
+    assert app.ask_for_movie("a game - best run.bk2") == Path("/here/a name.bk2")
+    assert app.ask_for_movie("x.bk2") == Path("/here/Another.BK2")
+    assert app.ask_for_movie("x.bk2") is None
+    assert asked == ["a game - best run.bk2", "x.bk2", "x.bk2"]
+
+
 def test_a_cancelled_game_dialog_is_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: ("", ""))
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: "")

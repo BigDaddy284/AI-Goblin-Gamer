@@ -409,6 +409,12 @@ class Moment:
         return self.here.sure
 
     @property
+    def places(self) -> int:
+        """How many places had begun, with those that only look like an earlier one: they are no
+        further places (``passed``), but the way has gone on all the same (T-856)."""
+        return sum(times for _, times in self.here.begun)
+
+    @property
     def taken(self) -> float:
         """What was taken off whoever bars the way in this place, in full healths (T-833)."""
         return 0.0 if self.foe is None else self.foe.taken

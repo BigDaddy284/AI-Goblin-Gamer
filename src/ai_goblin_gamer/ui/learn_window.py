@@ -53,6 +53,7 @@ TITLE = "AI Goblin Gamer"
 PLAY = "Play its best run"  # was "Play what it has learnt": a fresh try, often worse (T-796)
 PLAY_CLEAN = "Play its cleanest run"
 TRY_NEW = "Watch it play live"
+MOVIE = "Save as movie"
 CARD_STEP = 5  # percent, from one place of the slider to the next
 SMALLEST = (400, 280)  # the window can be made this small; the controls then scroll
 SIDE_WIDTH, SIDE_NARROWEST = 360, 220
@@ -221,6 +222,7 @@ class LearnWindow(QMainWindow):
         *,
         choose_file: Callable[[], Path | None],
         choose_folder: Callable[[], Path | None],
+        choose_movie: Callable[[str], Path | None] = lambda name: None,
         before_open: Callable[[], bool] = lambda: True,
         poll_ms: int = 500,
         layout_file: Path | None = None,
@@ -234,6 +236,7 @@ class LearnWindow(QMainWindow):
             choose_folder,
             before_open,
         )
+        self._choose_movie = choose_movie
         self._view: SessionView | None = None
         self._listed: tuple[object, ...] = ()
         self.setWindowTitle(TITLE)
@@ -473,19 +476,47 @@ class LearnWindow(QMainWindow):
             "may get further than its best run, or not so far."
         )
         self._try_new.clicked.connect(self._on_try_new)
+        self._best_movie = self._movie_button("best")
         first = QHBoxLayout()
         first.addWidget(self._best, 1)
-        first.addWidget(self._try_new)
-        live = "Live, it makes its moves up as it goes, and mostly gets less far than its best run."
+        first.addWidget(self._best_movie)
+        self._cleanest = _label("", "cleanest")
+        self._clean_movie = self._movie_button("cleanest")
+        second = QHBoxLayout()
+        second.addWidget(self._cleanest, 1)
+        second.addWidget(self._clean_movie)
+        self._clean_row = _panel(second)
+        live = QHBoxLayout()
+        live.addWidget(
+            _label("Live, it makes its moves up as it goes, and mostly gets less far."), 1
+        )
+        live.addWidget(self._try_new)
+        self._said = _label("", "runs_status", role="note")
         self._runs = QVBoxLayout()
         kept = (
             f"Only the newest {RUNS_KEPT} are kept. "
             "Keep copies one to a folder that is never cleaned."
         )
         page, self._runs_game = self._page(
-            f"Its last {RUNS_KEPT} runs", "runs_back", _panel(first), live, self._runs, kept
+            f"Its last {RUNS_KEPT} runs",
+            "runs_back",
+            _panel(first),
+            self._clean_row,
+            _panel(live),
+            self._said,
+            self._runs,
+            kept,
         )
         return page
+
+    def _movie_button(self, which: str) -> QPushButton:
+        made = _button(MOVIE, f"{which}_movie")
+        made.setToolTip(
+            "Saves this run as a movie file (.bk2) that EmuHawk plays by itself, without this "
+            "app. It needs the same game file."
+        )
+        made.clicked.connect(lambda: self._on_movie(which))
+        return made
 
     def _page(
         self, title: str, back_name: str, *parts: QVBoxLayout | QWidget | str
@@ -564,6 +595,12 @@ class LearnWindow(QMainWindow):
             self._session.keep(run_id, folder)
             self.refresh()
 
+    def _on_movie(self, which: str) -> None:
+        to = self._choose_movie(self._session.movie_name(which))
+        if to is not None:
+            self._session.save_movie(which, to)
+            self.refresh()
+
     # --- showing ------------------------------------------------------------------------------
 
     def refresh(self) -> None:
@@ -574,6 +611,7 @@ class LearnWindow(QMainWindow):
         self._runs_game.setText(view.game)
         self._best.setText(view.best or "No best run yet.")
         self._status.setText(view.status)
+        self._said.setText(view.status)  # what came of a button on that page
         self._choose.setEnabled(not view.busy)
         self._take_over.setEnabled(view.can_take_over)
         self._saved.setVisible(view.has_start)
@@ -592,6 +630,9 @@ class LearnWindow(QMainWindow):
         self._play_clean.setEnabled(view.can_play and not view.playing)
         self._clean.setVisible(bool(view.clean))
         self._clean.setText(view.clean)
+        self._best_movie.setEnabled(bool(view.best))
+        self._clean_row.setVisible(bool(view.clean))
+        self._cleanest.setText(view.clean)
         self._show_card(view)
         self._time.setText(frames_text(view.frames))
         self._frames.setText(f"of play, practised in {time_text(view.seconds)}")

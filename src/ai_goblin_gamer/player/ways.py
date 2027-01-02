@@ -5,6 +5,7 @@ kept in memory only. Nothing here knows anything about a game.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -43,6 +44,15 @@ class Way:
         """How many floors, from the first on, it got through without a hit."""
         ends = self.hurt_by[1:]
         return next((n for n, hurt in enumerate(ends) if hurt > HIT), len(ends))
+
+    @property
+    def walked(self) -> int:
+        """On how many of those anything was gained: a game may show a scene between two floors,
+        which is a place as well, and not one that the user would count (T-857)."""
+        if self.floor is None:
+            return 0
+        far = [at.progress for at in (*self.came_by, self.floor)][: self.unhurt + 1]
+        return sum(end != begin for begin, end in itertools.pairwise(far))
 
     @property
     def floors(self) -> int:

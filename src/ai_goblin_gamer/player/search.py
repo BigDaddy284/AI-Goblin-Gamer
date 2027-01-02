@@ -232,6 +232,11 @@ class Search:
         self.clean = clean
         self._hits_let = False  # on this floor: no way without one was found
         self.spoilt = False  # a floor was then got through with a hit: no more can be clean
+        # The last place on this floor that only looks like an earlier one: how many had begun by
+        # then, the rounds that led there, and the moments it began at (T-856).
+        self._places = self.best.moment.places
+        self._led_there: list[list[Reached]] = []
+        self._there: list[Reached] = []
         self._scouted_well = False  # whether a way of the last look's came out: it owes no more
 
     @property
@@ -245,13 +250,24 @@ class Search:
         return tuple(self._rounds[-1])
 
     @property
+    def got(self) -> float:
+        """How far it has come since this floor was last begun, by what pays and whatever it
+        cost: what it was worth."""
+        return self._most
+
+    @property
     def unhurt(self) -> bool:
         """Whether a try that is hit is over now."""
         return self.clean and not self._hits_let
 
     def let_hits(self) -> None:
-        """No way through this floor without a hit is found: begin it again, as any other."""
+        """No way through this floor without a hit is found: begin it again, as any other. Where
+        places have begun on it that only look like earlier ones, as all do once a game begins
+        again, it is the last of them that is begun again: those before it were got through
+        without a hit (T-856)."""
         self._hits_let = True
+        if self._there:
+            self._led_here, self._floor = self._led_there, self._there
         if self._scout is not None:
             self._scout.drop()  # it looks on from where the search no longer is
         self._made = self._owed = 0
@@ -575,6 +591,7 @@ class Search:
                 self._place, self._other_ways, self.many = most, 0, False
             if worth(best) >= worth(self.best) + WORTH_GOING_ON:
                 self.best = best
+            self._see_place(best, alive)
             through = [r for r in alive if r.moment.passed > self._floor[0].moment.passed]
             if through:
                 self._through(max(through, key=worth))
@@ -582,6 +599,15 @@ class Search:
                 self._go_on()
             return
         self._barred(found)
+
+    def _see_place(self, best: Reached, alive: Sequence[Reached]) -> None:
+        """Hold where the place began that the best of a round has come to."""
+        places = best.moment.places
+        if places > self._places:
+            before = self._rounds[:-1]
+            self._led_there = [*before[:1], *before[1:][-BACK_MOST:]]
+            self._there = [r for r in alive if r.moment.places == places]
+            self._places = places
 
     def _barred(self, found: list[Reached]) -> None:
         """Nothing of what a round found pays: come at the place another way, look further
@@ -699,3 +725,4 @@ class Search:
         self.ahead, self.stuck, self._far, self._since = ROUND_MOVES, 0, far, self.moves
         self._most = self._place = _got(far)
         self._other_ways, self.many = 0, False
+        self._places, self._led_there, self._there = far.moment.places, [], []

@@ -23,7 +23,7 @@ from ai_goblin_gamer.core import AdapterError
 from ai_goblin_gamer.player.farm import PATIENCE, Farm
 from ai_goblin_gamer.player.practice_env import SPOT_KEEP, SPOTS_MOST, Moment, moves_for
 from ai_goblin_gamer.player.scout import Scout
-from ai_goblin_gamer.player.search import Search
+from ai_goblin_gamer.player.search import FURTHER_ON, Search
 from ai_goblin_gamer.player.self_imitation import Memory
 from ai_goblin_gamer.storage.learning import CleanRun, LearningStore, Run
 
@@ -561,6 +561,31 @@ def test_a_search_that_comes_to_no_further_floor_makes_room_for_another(
     farm._out_of_patience(seen)
     farm._seconds += PATIENCE / 10
     assert farm._out_of_patience(seen)
+
+    # T-856: it has all that time again whenever it gets on, in a place that is not new too. A
+    # round of a game that begins again is one such place after another, and no further floor.
+    for care in (False, True):
+        going = Search([again], clean=care)
+        farm._out_of_patience(going)
+        for _ in range(5):
+            farm._seconds += PATIENCE / 10 - 1
+            going._most += FURTHER_ON / 10 + 0.1  # twenty of its ground, which pays a tenth
+            assert not farm._out_of_patience(going)
+            assert going.unhurt is care
+        going._most += FURTHER_ON / 10 - 0.1  # too little to count
+        farm._seconds += PATIENCE / 10
+        far = going.got
+        assert farm._out_of_patience(going) is not care
+        assert not going.unhurt
+    # Begun again on a floor where hits are let it is measured from there.
+    farm._seconds += PATIENCE / 10 - 1
+    going._most += FURTHER_ON / 10 + 0.1
+    assert going.got < far
+    assert not farm._out_of_patience(going)
+    farm._seconds += PATIENCE / 10 - 1
+    assert not farm._out_of_patience(going)
+    farm._seconds += 1
+    assert farm._out_of_patience(going)
     farm._scout.close()
     close_copies(farm)
 
@@ -638,7 +663,8 @@ def test_a_cleanest_run_that_plays_otherwise_now_is_put_right(store: LearningSto
     farm = farm_of(store, Copies(), search_seconds=1e9)
     farm._fit_copies()
     farm._recall_cleanest()
-    assert store.cleanest() == CleanRun(run, 2, 2, 0.0)
+    # was: without the floors walked, which an earlier version did not count (T-857)
+    assert store.cleanest() == CleanRun(run, 2, 2, 0.0, 2)
     assert farm._cleanest is not None
     assert farm._cleanest.unhurt == 2
     close_copies(farm)

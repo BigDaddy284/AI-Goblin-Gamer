@@ -141,6 +141,33 @@ def test_started_before_a_game_the_bridge_waits_for_one() -> None:
     assert emuhawk.errors == []
 
 
+def test_a_movie_the_user_plays_is_left_alone_until_they_stop_it() -> None:
+    """T-858: EmuHawk starts the script again with a movie, and the script paused it there: the
+    user's movies never played in the EmuHawk that the app had opened (2 January 2027)."""
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=0.3)
+    emuhawk = MockEmuHawk(adapter.start_listening())
+    emuhawk.movie = "PLAY"
+    emuhawk.start()
+    try:
+        deadline = time.monotonic() + 5
+        while emuhawk.free_frames < 5 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert emuhawk.free_frames >= 5  # it plays
+        emuhawk.movie = "FINISHED"  # it came to its end, and is still loaded
+        ran = emuhawk.free_frames
+        while emuhawk.free_frames < ran + 5 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert emuhawk.free_frames >= ran + 5
+        assert not emuhawk.paused
+        emuhawk.movie = "INACTIVE"
+        adapter.connect()
+        assert emuhawk.paused
+    finally:
+        adapter.close()
+        emuhawk.stop()
+    assert emuhawk.errors == []
+
+
 def test_analog_controls_are_not_reported_as_buttons() -> None:
     adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=1)
     emuhawk = MockEmuHawk(adapter.start_listening())

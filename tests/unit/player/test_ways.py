@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from spike_game import MAP, Spikes
 
@@ -34,6 +36,20 @@ def test_the_best_few_are_held_one_of_each_search() -> None:
     assert ways.add(further)
     assert list(ways.best) == [best, further]
     assert len(ways) == 2
+
+
+def test_floors_on_which_nothing_was_gained_are_not_counted_to_the_user() -> None:
+    """T-857: a game may show a scene between two floors, which is a place to the lab too."""
+    at = [replace(moment(), progress=far) for far in (0.0, 50.0, 90.0, 90.0, 140.0, 180.0)]
+
+    def way(hurt_by: tuple[float, ...]) -> Way:
+        return Way((), 1.0, floor=at[-1], came_by=tuple(at[:-1]), hurt_by=hurt_by)
+
+    assert (way((0.0,) * 6).unhurt, way((0.0,) * 6).walked) == (5, 4)
+    hit_on_the_fourth = way((0.0, 0.0, 0.0, 0.0, 0.5, 0.5))
+    assert (hit_on_the_fourth.unhurt, hit_on_the_fourth.walked) == (3, 2)
+    assert way(()).walked == 0  # its health is not known
+    assert Way((), 1.0).walked == 0
 
 
 def test_the_moments_are_those_of_every_way() -> None:

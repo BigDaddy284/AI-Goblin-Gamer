@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import time
+import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -472,6 +473,29 @@ def test_play_that_breaks_in_a_way_nobody_foresaw_says_so(
     assert session.view().status == "Play stopped: KeyError: 'score'"
 
 
+def test_play_says_what_to_do_when_emuhawk_has_let_go(
+    session: LearnSession, game_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A movie that the user plays in the shown EmuHawk ends the app's link to it (T-858)."""
+    from ai_goblin_gamer.player import live_play  # noqa: PLC0415
+
+    def lost(self: object, should_stop: object) -> None:
+        adapter = session._adapter
+        assert adapter is not None
+        adapter.disconnect()
+        raise AdapterError("the link to EmuHawk was lost")
+
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: session.view().can_play)
+    session.pause()
+    monkeypatch.setattr(live_play.LivePlayer, "play", lost)
+    session.try_new()
+    wait_for(lambda: not session.view().playing and "Play stopped" in session.view().status)
+    assert "lost. Choose the game again" in session.view().status
+
+
 # --- T-776: the headline moves on level by level ------------------------------------------
 
 from ai_goblin_gamer.ui.learn_session import level_headline  # noqa: E402
@@ -585,6 +609,61 @@ def test_a_starting_point_that_cannot_be_saved_keeps_the_best_run(
     assert "could not be saved" in session.view().status
     assert store.best() == Run((0, 4, 2), 4, 8.0, 0, True)
     assert store.cleanest() == clean
+    assert not (store.root / "start-1").exists()  # it is the starting point still
+
+
+def test_another_starting_point_keeps_the_one_before_and_its_best_runs(
+    session: LearnSession, game_file: Path
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    store = session._store
+    assert store is not None
+    was = store.start_path.read_bytes()
+    store.save_best(Run((0, 4, 2), 4, 8.0, 0, True))
+    game = session._adapter
+    assert isinstance(game, Line)
+    game.ram[X] = 99
+    session.take_over()
+    assert store.start_path.read_bytes() != was
+    assert store.best() is None
+    assert (store.root / "start-1" / "start.State").read_bytes() == was
+    assert (store.root / "start-1" / "best.json").is_file()
+    assert "start-1" in session.view().status
+
+
+def test_the_best_and_the_cleanest_run_are_saved_as_movies(
+    session: LearnSession, game_file: Path, tmp_path: Path
+) -> None:
+    to = tmp_path / "mine.bk2"
+    session.save_movie("best", to)  # no game is open
+    assert session.movie_name("best") == "game - best run.bk2"
+    opened(session, game_file)
+    assert session.movie_name("cleanest") == f"{game_file.stem} - cleanest run.bk2"
+    session.take_over()
+    session.save_movie("best", to)
+    assert "no best run" in session.view().status
+    store = session._store
+    assert store is not None
+    store.save_best(Run((0, 1, 2), 4, 8.0, 0, True))
+    store.save_cleanest(CleanRun(Run((1, 1), 4, 6.0, 0, False), 1, 1, 0.0))
+    session.save_movie("best", to)  # this made-up game's file is not EmuHawk's
+    assert "could not be saved" in session.view().status
+    assert not to.exists()
+    with zipfile.ZipFile(store.start_path, "w") as start:
+        start.writestr("BizVersion.txt", "Version 2.11.1")
+        start.writestr("Core.bin", b"state")
+    session._core = lambda system: f"an engine for {system}"
+    for which, steps in (("best", 3), ("cleanest", 2)):
+        session.save_movie(which, to)
+        assert "mine.bk2" in session.view().status
+        with zipfile.ZipFile(to) as movie:
+            lines = movie.read("Input Log.txt").decode().splitlines()
+            assert len(lines) == 3 + 4 * steps
+            assert b"Core an engine for" in movie.read("Header.txt")
+    store.replace_cleanest(CleanRun(Run((99,), 4, 6.0, 0, False), 1, 1, 0.0))
+    session.save_movie("cleanest", to)
+    assert "could not be saved" in session.view().status
 
 
 def test_the_best_run_is_forgotten_before_a_new_starting_point_is_saved(
@@ -813,6 +892,11 @@ def test_the_cleanest_run_is_shown_in_words_and_played(
     assert session.view().clean == "Cleanest run: first floor with no hits"
     store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 3, 4, 0.0))
     assert session.view().clean == "Cleanest run: first 3 floors with no hits"
+    # T-857: scenes between the floors are none to the user
+    store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 4, 4, 0.0, 2))
+    assert session.view().clean == "Cleanest run: first 2 floors with no hits"
+    store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 5, 5, 0.0, 0))
+    assert session.view().clean == "Cleanest run: first 5 floors with no hits"  # nothing known
     session.play_clean()
     wait_for(lambda: not session.view().playing)
     assert session._note == ""

@@ -8,6 +8,7 @@
 - ``best.json``: the run from the starting point that got furthest, in practice or in play;
 - ``cleanest.json``: the run that cleared the most floors, from the first on, without a hit;
 - ``found.json``: what the lab found of the game by itself, as ``player.found`` writes it;
+- ``start-1/``, ``start-2/`` ...: an earlier starting point with its best and its cleanest run;
 - ``before-1/``, ``before-2/`` ...: earlier learning that ``put_aside`` moved out of the way.
 
 ``trim`` holds the folder under a cap by deleting what can be made again (a cut-off save,
@@ -123,6 +124,7 @@ class CleanRun:
     unhurt: int
     floors: int
     hurt: float
+    walked: int | None = None  # of the unhurt ones, those with any way to go on them (T-857)
 
     def __post_init__(self) -> None:
         if not isinstance(self.run, Run):
@@ -130,6 +132,10 @@ class CleanRun:
         _whole(self.unhurt, "unhurt")
         _whole(self.floors, "floors", self.unhurt)
         _amount(self.hurt, "hurt")
+        if self.walked is not None:
+            _whole(self.walked, "walked")
+            if self.walked > self.unhurt:
+                raise InvalidValueError("no more floors can be walked than were got through unhurt")
         if self.hurt < 0:
             raise InvalidValueError("hurt must not be below 0")
 
@@ -275,6 +281,26 @@ class LearningStore:
         with self._best_lock, contextlib.suppress(StorageError):
             return _better(run, self._load_best())
         return False
+
+    def keep_start(self) -> Path | None:
+        """For a new starting point, before it takes the place of this one: copy this one and
+        the best and the cleanest run from it into a folder of their own (T-859); that folder,
+        or None where no such run was made."""
+        made = [path for path in (self.best_path, self.cleanest_path) if is_there(path)]
+        if not is_there(self.start_path) or (self.best(), self.cleanest()) == (None, None):
+            return None
+        n = 1
+        while (self.root / f"start-{n}").exists():
+            n += 1
+        aside = self.root / f"start-{n}"
+        try:
+            aside.mkdir()
+            for path in (self.start_path, *made):
+                shutil.copy2(path, aside / path.name)
+        except OSError as exc:
+            shutil.rmtree(aside, ignore_errors=True)
+            raise StorageError(f"the runs so far can't be put aside: {exc}") from exc
+        return aside
 
     def forget_best(self) -> None:
         """For a new starting point: moves made from the old one do not play from it, nor do

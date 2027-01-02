@@ -16,7 +16,7 @@ from spike_game import MAP
 from ai_goblin_gamer.player.farm import CARD_COPIES, CARD_TURNS, Farm
 from ai_goblin_gamer.player.practice_env import PracticeEnv
 from ai_goblin_gamer.player.rounds import Reached
-from ai_goblin_gamer.player.scout import Scout, Way
+from ai_goblin_gamer.player.scout import LONGER, SECONDS, Scout, Way
 
 
 @pytest.fixture(autouse=True)
@@ -151,3 +151,14 @@ def test_the_search_has_longer_turns_where_the_card_helps_it(tmp_path: Path) -> 
     wait_for(lambda: scouts and scouts[0].fits)
     assert farm._turn(True) == 0.5 * CARD_TURNS
     assert farm._turn(False) == 0.5
+
+
+def test_the_card_looks_on_while_the_learner_has_its_turn(tmp_path: Path) -> None:
+    # T-861: it stood idle in the learner's minute, one in every six
+    card = MadeCard()
+    farm, _ = helped(tmp_path, card, search_seconds=0.5, learn_seconds=77.0)
+    farm.start()
+    long = SECONDS * LONGER  # no look of the search's own turn has more time than this
+    wait_for(lambda: farm.status().state == "failed" or max(card.seconds, default=0.0) > long)
+    assert farm.status().state != "failed"
+    assert not farm._searching

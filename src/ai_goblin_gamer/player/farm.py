@@ -43,7 +43,7 @@ from ai_goblin_gamer.player.free_memory import free_memory
 from ai_goblin_gamer.player.learner import STEP_AIM, Learner, Rollout
 from ai_goblin_gamer.player.policy import Policy, PolicyError, read_file
 from ai_goblin_gamer.player.practice_env import Attempt, Moment, Picture, PracticeEnv, gained
-from ai_goblin_gamer.player.scout import Scout, kept
+from ai_goblin_gamer.player.scout import SECONDS, Scout, kept
 from ai_goblin_gamer.player.search import FURTHER_ON, Reached, Search, worth
 from ai_goblin_gamer.player.ways import Way, Ways
 from ai_goblin_gamer.storage.busy import is_there, patiently
@@ -560,7 +560,16 @@ class Farm:
                 self._every_copy(lambda copy: copy.env.put_by())
             else:
                 self._after_search()
+                self._look_on()
+        elif not self._searching and self._scout is not None and not self._scout.looking:
+            self._look_on()  # it was made ready, or went on after a pause, only now
         return self._searching
+
+    def _look_on(self) -> None:
+        """It is the learner's turn: the card need not wait for the end of it (T-861)."""
+        if self._search is not None and self._copies and self._turn_left >= SECONDS:
+            copy = next(iter(self._copies.values()))
+            self._search.look_meanwhile(copy.env, self._turn_left)
 
     def _every_copy(self, does: Callable[[_Copy], object]) -> None:
         """Have every copy do this; those that fail are made again."""
@@ -1277,10 +1286,10 @@ class Farm:
         if self._search is None:
             return
         best = self._search.best.moment
-        health = ""
+        health = f", {best.score:,.0f} points" if best.score else ""
         if best.health is not None:
             left, lost = round(100 * best.health), round(100 * best.hurt)
-            health = f", {left}% of its health left and {lost}% of a full bar lost on the way"
+            health += f", {left}% of its health left and {lost}% of a full bar lost on the way"
         if self._search.clean:
             health += " (a clean run: a try that is hit is over" + (
                 ")" if self._search.unhurt else ", but on this floor no other way was found)"

@@ -577,6 +577,7 @@ class PracticeEnv:
         self._ram = b""  # the main memory as last read
         self._was: ScreenImage | None = None  # the screen before the latest
         self._all_steps = 0
+        self.watch_closely = 0  # for so many steps the finder is shown every one (T-863)
 
     @property
     def spots(self) -> int:
@@ -609,6 +610,18 @@ class PracticeEnv:
         """The bytes this try's ground is counted by, from side to side and up and down, as
         the lab found them; None for a way it has not found (or the map has its own)."""
         return self._counts
+
+    @property
+    def points_only(self) -> bool:
+        """Whether there is no ground to gain, by the value map or found by the lab: points are
+        all that shows how far a try has got (T-862)."""
+        return not self._map.progress_names and self._counts == (None, None)
+
+    @property
+    def seeks_ground(self) -> bool:
+        """Whether the lab still looks for how this game counts its ground, and has found none
+        of it: to walk one way for a while may show it (T-863)."""
+        return self.points_only and self.finder is not None and self.finder.watched < GROUND_SEARCH
 
     def let_go(self) -> None:
         """Free every moment and spot this practice kept (not the starting point)."""
@@ -936,7 +949,7 @@ class PracticeEnv:
         idling nor a try's length ends it: that is for the search to judge. Where there is
         ground to gain points pay only so much until more of it is gained (T-830)."""
         reward, lost, ended = self._go(move)
-        if self._map.progress_names or self._counts != (None, None):
+        if not self.points_only:
             before, ground = self._stretch
             ground += max(0.0, reward - self._points - (LIFE_REWARD if lost else 0.0))
             counted = min(self._points, max(0.0, POINTS_MOST - before))
@@ -1088,6 +1101,9 @@ class PracticeEnv:
     def _watching(self) -> bool:
         if self.finder is None:
             return False
+        if self.watch_closely:
+            self.watch_closely -= 1
+            return True
         # Seldom once both ways are found (T-807; it was never: a find that stopped keeping
         # step could not be let go), or once the copies have long looked.
         looking = None in self._counts and self.finder.watched < GROUND_SEARCH

@@ -39,6 +39,7 @@ from ai_goblin_gamer.player.scout import (
     kept,
 )
 from ai_goblin_gamer.player.search import (
+    GIVE_UP,
     MANY,
     ROUND_MOVES,
     SCOUT_MORE,
@@ -205,6 +206,13 @@ class Empty(MadeCard):
         return []
 
 
+@pytest.fixture
+def no_walks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """was: nothing. At a hard place some of the tries walk one way, into every spike (T-863)."""
+    monkeypatch.setattr("ai_goblin_gamer.player.search.one_ways", lambda env: [])
+
+
+@pytest.mark.usefixtures("no_walks")
 @pytest.mark.parametrize("many", [False, True])
 @pytest.mark.parametrize("useless", [False, True])
 def test_with_no_way_that_comes_out_the_copies_make_all_their_tries(
@@ -221,6 +229,7 @@ def test_with_no_way_that_comes_out_the_copies_make_all_their_tries(
     scout.close()
 
 
+@pytest.mark.usefixtures("no_walks")
 def test_a_look_that_is_dropped_leaves_the_round_its_tries(pool: ThreadPoolExecutor) -> None:
     card, envs = MadeCard(), [copy_of() for _ in range(4)]
     scout, _ = got_ready(card, Clock())
@@ -698,4 +707,99 @@ def test_what_it_was_made_ready_for_before_is_part_of_it_again() -> None:
     assert card.shown[:3] == [1, 40 + 1, 40 + 1 + 20]  # every second
     assert card.shown[-1] <= 40 + PLACES * EARLIER
     assert scout.wants_of(0)  # and what is too long ago is forgotten
+    scout.close()
+
+
+# --- T-861: the card looks on while the learner has its turn -----------------------------------
+
+
+def waiting(card: MadeCard, pool: ThreadPoolExecutor) -> tuple[Search, Scout, list[PracticeEnv]]:
+    """A search whose card is at a look that is not over."""
+    envs = [copy_of() for _ in range(2)]
+    scout, _ = got_ready(card, Clock())
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    card.go_on.clear()
+    search.round(envs, nothing, pool)
+    assert scout.looking
+    return search, scout, envs
+
+
+def test_while_the_search_waits_the_card_has_all_that_time_for_one_look(
+    pool: ThreadPoolExecutor,
+) -> None:
+    card = MadeCard()
+    search, scout, envs = waiting(card, pool)
+    search.look_meanwhile(envs[0], 60.0)
+    assert scout.looking
+    assert card.stopped  # the look it was at is given up for the longer one
+    card.go_on.set()
+    while scout.looking or search._jobs:
+        search.round(envs, nothing, pool)
+    assert card.seconds[-1] == 60.0
+    assert search.best.moment.progress > 300  # and its ways are gone on from
+    scout.close()
+
+
+def test_a_look_that_would_take_longer_anyway_is_no_shorter_for_it(
+    pool: ThreadPoolExecutor,
+) -> None:
+    card = MadeCard()
+    search, scout, envs = waiting(card, pool)
+    search.many = True
+    search.look_meanwhile(envs[0], 20.0)
+    card.go_on.set()
+    while not scout.answered:
+        time.sleep(0.005)
+    assert card.seconds[-1] == SECONDS * LONGER
+    scout.close()
+
+
+def test_ways_that_wait_to_be_played_are_played_beside_those_of_the_long_look(
+    pool: ThreadPoolExecutor,
+) -> None:
+    card = MadeCard()
+    search, scout, envs = waiting(card, pool)
+    card.go_on.set()
+    while not scout.answered:
+        time.sleep(0.005)
+    search.look_meanwhile(envs[0], 60.0)
+    while not scout.answered:
+        time.sleep(0.005)
+    assert card.seconds[-1] == 60.0
+    found_in_one(search, envs, pool)
+    assert "2 of the 2 played" in scout.tell()  # the made-up card gives one for each look
+    scout.close()
+
+
+def test_a_round_begun_by_the_long_look_has_its_tries_where_nothing_comes_of_it(
+    pool: ThreadPoolExecutor,
+) -> None:
+    envs = [copy_of() for _ in range(2)]
+    scout, _ = got_ready(Empty(), Clock())
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    search.ahead = 19  # short of the third spike
+    search.look_meanwhile(envs[0], 60.0)  # no round is under way
+    assert found_in_one(search, envs, pool) >= TRIES
+    assert not search.many  # what it found pays: the place is not a hard one
+    scout.close()
+
+
+def test_nothing_is_looked_for_meanwhile_by_a_search_that_goes_by_no_card(
+    pool: ThreadPoolExecutor,
+) -> None:
+    envs = [copy_of()]
+    Search([envs[0].moment()], foe=NOBODY).look_meanwhile(envs[0], 60.0)  # it has none
+    card = MadeCard()
+    scout, _ = got_ready(card, Clock())
+    search = Search([envs[0].moment()], foe=NOBODY, scout=scout)
+    search.stuck = GIVE_UP  # it is over: the next one begins elsewhere
+    search.look_meanwhile(envs[0], 60.0)
+    search.stuck = 0
+    search._back = object()  # type: ignore[assignment]  # a floor is worked over, without the card
+    search.look_meanwhile(envs[0], 60.0)
+    assert not scout.looking
+    scout.pause()
+    search._back = None
+    search.look_meanwhile(envs[0], 60.0)
+    assert "beam" not in card.asked
     scout.close()

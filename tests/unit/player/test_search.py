@@ -121,6 +121,14 @@ def test_one_with_no_health_left_is_gone_on_from_only_if_there_is_no_better() ->
     assert dying in best_of([dying, *alive[:3]])
 
 
+@pytest.fixture
+def no_walks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """was: nothing. At a hard place some of the tries walk one way, as far as a walk goes
+    (T-863): that is counted in ``test_search_walks.py``."""
+    monkeypatch.setattr(search_module, "one_ways", lambda env: [])
+
+
+@pytest.mark.usefixtures("no_walks")
 def test_it_looks_further_ahead_when_nothing_pays_then_goes_back_and_gives_up(
     pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -142,6 +150,7 @@ def test_it_looks_further_ahead_when_nothing_pays_then_goes_back_and_gives_up(
     assert len(search.now) == 1  # it never goes back beyond where it began
 
 
+@pytest.mark.usefixtures("no_walks")
 def test_where_nothing_pays_more_tries_are_made_before_it_is_judged(
     pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch
 ) -> None:

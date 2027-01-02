@@ -346,16 +346,17 @@ class Scout:
         worths: tuple[float, float, float],
         foe: FoeHealth | None,
         hard: bool = False,
+        least: float = 0.0,
     ) -> None:
         """Ask for ways on from the moments held, ``depth`` moves long; not while it is
-        paused."""
+        paused. ``least``: seconds that it has for this look, if that is more than usual."""
         full = max(reached.moment.full for reached in held)
         ask = asked(env, full=full, care=care, worths=worths, foe=foe)
         moves = _held_for(env)
         ways = np.array([way_of(reached, env, foe) for reached in held])
         ways["seen"] = [reached.moment.passed in self._seen - self._led_on for reached in held]
         begins, pads = [kept(reached.moment) for reached in held], pads_of(env)
-        seconds = self._seconds * (LONGER if hard else 1)
+        seconds = max(least, self._seconds * (LONGER if hard else 1))
 
         dropped = self._dropped = threading.Event()
 

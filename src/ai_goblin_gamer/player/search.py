@@ -54,7 +54,8 @@ ROUND_MOVES = 24  # how far a round plays on: 1.6 seconds of play
 AHEAD_MOST = 384  # and how far at most, when nothing nearer pays
 KEPT = 8  # moments gone on from
 STAYING = 2  # of those gone on from, how many stay in the running with what a round finds
-WORTH_GOING_ON = 1.5  # pay: a round that gains less has gained nothing (12 pixels of ground)
+# Pay: a round that gains less has gained nothing (12 pixels of ground). See ANY_POINTS too.
+WORTH_GOING_ON = 1.5
 PLACE_WORTH = 1000.0  # one place further is worth more than all that can be got in one
 # All of the health, in pay: as much as 1,200 pixels of ground. (With 300 the search kept to its
 # healthiest moments and hardly got on in 10 minutes; with 150 it got to the same place with 42
@@ -77,6 +78,15 @@ MANY = 4
 # a foe, and has hardly any health to go on with, is what the search goes on from.)
 DEAR = 0.125
 FURTHER_ON = 20.0  # pay: only so much further is it another place, with other ways to it
+# T-862: where points are all there is to gain any are getting on, be it one, and the next are
+# another place. A foe beaten pays 1 at most, and there may be seconds between two.
+ANY_POINTS = 0.1
+SOONER = 3
+# T-863: where no ground is known a round has a try for each way that holds it for so many moves.
+# In many games the view moves along only once the player has walked to the middle of it, and
+# only a view that moves shows how the game counts its ground. Once it is known a hard place has
+# them too: else the first screen of such a game is one, as nothing pays until that is done.
+WALK = 96
 # All of the health of a foe that bars the way (T-833): as much as the player's own, so that blow
 # for blow gains nothing. (With twice as much a trial's search swapped 47 of 48 for a win.)
 FOE_WORTH = 150.0
@@ -116,6 +126,13 @@ def _worth(at: Moment | PracticeEnv, paid: float, care: float) -> float:
     # Ground given up is still to be won back, and pays nothing then (T-836). Else a few points
     # got on the way back are worth more than the way on.
     return PLACE_WORTH * care * at.passed + paid - at.behind + FOE_WORTH * at.taken - lost
+
+
+def one_ways(env: PracticeEnv) -> list[int]:
+    """The moves that only go one way: Up, Down, Left and Right alone."""
+    ways = ({"Up"}, {"Down"}, {"Left"}, {"Right"})
+    words = [{button.name.split()[-1] for button in move} for move in env.moves]
+    return [k for k, held in enumerate(words) if held in ways]
 
 
 def _got(reached: Reached) -> float:
@@ -168,6 +185,7 @@ class _Job:
     heat: float = 1.0
     stray: float = 0.0
     way: Way | None = None  # the scout's, to be played as it is (T-845)
+    walk: int | None = None  # the move that it holds all along (T-863)
 
 
 class Search:
@@ -237,6 +255,10 @@ class Search:
         self._places = self.best.moment.places
         self._led_there: list[list[Reached]] = []
         self._there: list[Reached] = []
+        self._pay, self._further = WORTH_GOING_ON, FURTHER_ON  # what it takes to get on (T-862)
+        self._walks: list[int] = []  # the moves that go one way
+        self._seeks = False  # whether no ground is known, and the lab looks for it
+        self._sooner = 0  # rounds in a row whose points came in half the time looked ahead
         self._scouted_well = False  # whether a way of the last look's came out: it owes no more
 
     @property
@@ -310,6 +332,8 @@ class Search:
         which of ``envs`` has made a move."""
         for env in envs:
             env.foe = self.foe
+        if envs:
+            self._see_what_there_is(envs[0])
         self._hunt_before()
         aside = self._hunt or self._back
         if aside is not None:
@@ -357,6 +381,13 @@ class Search:
             self._found = []
             self._judge(found)
         return failed
+
+    def _see_what_there_is(self, env: PracticeEnv) -> None:
+        """What it takes to get on in this game, as far as is known by now (T-862, T-863)."""
+        points = env.points_only
+        self._pay = ANY_POINTS if points else WORTH_GOING_ON
+        self._further = ANY_POINTS if points else FURTHER_ON
+        self._walks, self._seeks = one_ways(env), env.seeks_ground
 
     def _done_aside(self) -> None:
         """What a hunt, or working a floor over, has come to by now."""
@@ -414,25 +445,44 @@ class Search:
         ways = self._scout.found(wait)
         if ways is None:
             return None
-        if ways:
-            self._jobs.clear()
+        if ways:  # those of a look before that still wait stay (T-861)
+            self._jobs = deque(job for job in self._jobs if job.way is not None)
         for way in ways:
             rng = np.random.default_rng(0)  # not asked for anything
             self._jobs.append(_Job(way.begin, rng, way=way))
         return bool(ways)
 
+    def look_meanwhile(self, env: PracticeEnv, seconds: float) -> None:
+        """The search has to wait for so long: the card has all that time for one look, whose ways
+        are played when it goes on (T-861; it stood idle). Not where the next round is none of
+        the card's, or the search is over."""
+        scout = self._scout
+        if scout is None or not scout.ready or self._hunt or self._back or self.over:
+            return
+        if scout.answered:
+            self._take_ways()
+        elif not self._jobs and not self._found:  # no round is under way: this begins one
+            self._made, self._owed = 0, TRIES * (MANY if self.many else 1)
+            self._more, self._scouted_well = 0, False
+        scout.drop()
+        self._look(env, seconds)
+
     def _send_scout(self, envs: Sequence[PracticeEnv]) -> None:
         """Have it look for ways on from the moments held, further than the tries do."""
         self._more, self._scouted_well = 0, False
+        self._look(envs[0])
+
+    def _look(self, env: PracticeEnv, seconds: float = 0.0) -> None:
         if self._scout is not None and self._scout.ready:
             self._scout.look(
                 self._rounds[-1],
-                envs[0],
+                env,
                 care=self.care,
                 depth=min(AHEAD_MOST, SCOUTED * self.ahead),
                 worths=(PLACE_WORTH, HEALTH_WORTH, FOE_WORTH),
                 foe=self.foe,
                 hard=self.many,
+                least=seconds,
             )
 
     def _scouted(self) -> bool:
@@ -462,10 +512,17 @@ class Search:
 
     def _plan(self, count: int) -> list[_Job]:
         """The round's tries, from each moment held in turn: first from each of them as the
-        policy would play, then ever more ways of its own."""
+        policy would play, then ever more ways of its own. While no ground is known the round
+        begins with a walk each way, and at a hard place it has them too."""
         held, rng = self._rounds[-1], self._rng
-        jobs = []
-        for n in range(count):
+        ground = self._pay != ANY_POINTS  # else there is none to walk over
+        walking = (self.many and ground) or (self._seeks and not self._made)
+        walks = self._walks[:count] if walking else []
+        jobs = [
+            _Job(held[int(rng.integers(len(held)))], np.random.default_rng(0), walk=move)
+            for move in walks
+        ]
+        for n in range(count - len(walks)):
             reached, own = held[n % len(held)], np.random.default_rng(int(rng.integers(2**63)))
             if n < len(held):
                 jobs.append(_Job(reached, own))
@@ -484,30 +541,41 @@ class Search:
     ) -> tuple[Reached | None, int]:
         """Play on from the job's moment: where it got to, or None if it died on the way (or
         was told to stop), and how many moves it played. A long look is over where it first
-        pays: what comes after that is for the next rounds to play well (T-835)."""
+        pays: what comes after that is for the next rounds to play well (T-835). A walk goes on
+        to its end, and gives the best place that it came by: it may end in a pit (T-863)."""
         if job.way is not None:
             return self._try_way(env, job.way, stop, moved)
         care = self.care
-        pays = max(worth(held, care) for held in self._rounds[-1]) + WORTH_GOING_ON
+        pays = max(worth(held, care) for held in self._rounds[-1]) + self._pay
         # As in ``_judge``: without care to get on at all pays, whatever it cost.
-        on = max(map(_on, self._rounds[-1])) + WORTH_GOING_ON
+        on = max(map(_on, self._rounds[-1])) + self._pay
         seen, paid = env.go_to(job.reached.moment), job.reached.paid
         strays, before = Strays(job.rng, job.stray), self._hurt_before(job.reached)
-        for played in range(self.ahead):
+        got_on: Reached | None = None  # the best place that a walk came by
+        env.watch_closely = WALK if self._seeks and job.walk is not None else 0
+        for played in range(self.ahead if job.walk is None else WALK):
             if stop():
                 return None, played
-            seen, pay, over = env.explore(
-                strays.next(len(env.moves), lambda seen=seen: choose(seen, job.heat))  # type: ignore[misc]
-            )
+            if job.walk is None:
+                move = strays.next(len(env.moves), lambda seen=seen: choose(seen, job.heat))  # type: ignore[misc]
+            else:
+                move = job.walk
+            seen, pay, over = env.explore(move)
             paid += pay
             moved()
             if over or self._is_hit(env, before):
-                return None, played + 1
+                return got_on, played + 1
             looked = (played + 1) % ROUND_MOVES == 0 and env.health != 0
             if looked and (
                 _worth(env, paid, care) >= pays or (care == 1 and paid - env.behind >= on)
             ):
-                break
+                if job.walk is None:
+                    break
+                here = Reached(env.moment(), paid, next(self._numbers), job.reached.number)
+                if got_on is None or worth(here, care) > worth(got_on, care):
+                    got_on = here
+        if got_on is not None:
+            return got_on, played + 1
         return Reached(env.moment(), paid, next(self._numbers), job.reached.number), played + 1
 
     def _try_way(
@@ -558,7 +626,7 @@ class Search:
             # those that did, and from none before the hit: with care again they would be liked
             # better, and what was gained lost at once.
             well, far = max(map(by, held)), max(map(_on, held))
-            on = [r for r in found if max(by(r) - well, _on(r) - far) >= WORTH_GOING_ON]
+            on = [r for r in found if max(by(r) - well, _on(r) - far) >= self._pay]
             # What rushed on and has no health left is no way on while there is a longer look.
             living = [r for r in on if r.moment.health != 0]
             on = living or (on if self.ahead >= AHEAD_MOST else [])
@@ -567,13 +635,13 @@ class Search:
             floor = self._floor[0].moment.passed
             on = [r for r in on if r.moment.hurt <= most or r.moment.passed > floor]
             return best_of(on) if on else None
-        return kept if gain >= WORTH_GOING_ON else None
+        return kept if gain >= self._pay else None
 
     def _judge(self, found: list[Reached]) -> None:
         """Go on from the best of what a round found, or see what bars the way."""
         kept = self._pays(found)
         if kept is not None:
-            self.ahead = ROUND_MOVES
+            self.ahead = self._next_ahead(kept)
             self._rounds.append(kept)
             if len(self._rounds) > ROUNDS_KEPT:
                 del self._rounds[1]
@@ -582,14 +650,14 @@ class Search:
             # find to keep (T-830).
             alive = [reached for reached in kept if reached.moment.health != 0]
             best = max(alive, key=worth, default=self._far)
-            if worth(best) >= worth(self._far) + WORTH_GOING_ON:
+            if worth(best) >= worth(self._far) + self._pay:
                 self._far, self.stuck = best, 0
             most = max(map(_got, alive), default=self._most)
-            if most >= self._most + WORTH_GOING_ON:
+            if most >= self._most + self._pay:
                 self._most, self.stuck = most, 0
-            if most >= self._place + FURTHER_ON:
+            if most >= self._place + self._further:
                 self._place, self._other_ways, self.many = most, 0, False
-            if worth(best) >= worth(self.best) + WORTH_GOING_ON:
+            if worth(best) >= worth(self.best) + self._pay:
                 self.best = best
             self._see_place(best, alive)
             through = [r for r in alive if r.moment.passed > self._floor[0].moment.passed]
@@ -599,6 +667,20 @@ class Search:
                 self._go_on()
             return
         self._barred(found)
+
+    def _next_ahead(self, kept: Sequence[Reached]) -> int:
+        """How far the round after one that paid looks: as near as can be where there is ground.
+        Points come seconds apart: where there is nothing else it goes on looking as far as it
+        took to get some, and half as far once they came sooner SOONER times in a row (T-862)."""
+        if self._pay != ANY_POINTS:
+            return ROUND_MOVES
+        begun = {held.number: len(held.moment.moves) for held in self._rounds[-1]}
+        took = [len(r.moment.moves) - begun[r.parent] for r in kept if r.parent in begun]
+        self._sooner = self._sooner + 1 if took and min(took) <= self.ahead // 2 else 0
+        if self._sooner < SOONER:
+            return self.ahead
+        self._sooner = 0
+        return max(ROUND_MOVES, self.ahead // 2)
 
     def _see_place(self, best: Reached, alive: Sequence[Reached]) -> None:
         """Hold where the place began that the best of a round has come to."""
@@ -614,7 +696,7 @@ class Search:
         ahead, or go back."""
         held = self._rounds[-1]
         got = max(map(_got, found), default=-math.inf)
-        hits = got >= max(map(_got, held)) + WORTH_GOING_ON  # are all that bars the way
+        hits = got >= max(map(_got, held)) + self._pay  # are all that bars the way
         longer = 2 * self.ahead
         if longer == WORTH_AHEAD and hits and self._other_ways < OTHER_WAYS:
             self._other_ways += 1

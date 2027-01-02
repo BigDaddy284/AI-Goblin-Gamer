@@ -21,7 +21,13 @@ from spike_game import Spikes
 
 from ai_goblin_gamer.core import AdapterError
 from ai_goblin_gamer.player.farm import PATIENCE, Farm
-from ai_goblin_gamer.player.practice_env import SPOT_KEEP, SPOTS_MOST, Moment, moves_for
+from ai_goblin_gamer.player.practice_env import (
+    SPOT_KEEP,
+    SPOTS_MOST,
+    Moment,
+    PracticeEnv,
+    moves_for,
+)
 from ai_goblin_gamer.player.scout import Scout
 from ai_goblin_gamer.player.search import FURTHER_ON, Search
 from ai_goblin_gamer.player.self_imitation import Memory
@@ -112,6 +118,25 @@ def test_the_search_goes_on_in_its_next_turn(
     begun = {line.split(":")[0] for line in said}
     assert begun == {f"Search {n}" for n in range(1, farm._searches + 1)}
     assert farm._searches < farm.updates  # not one a turn
+
+
+def test_the_log_tells_the_points_of_a_game_that_gives_some(
+    store: LearningStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    # T-862: "0 far, 0 new places on" was all it said of a game with nothing but points
+    caplog.set_level(logging.INFO)
+    farm, game = farm_of(store, Copies()), Spikes()
+    game.connect()
+    game.take_over()
+    env = PracticeEnv(game, SPIKES, game.save_state())
+    env.reset()
+    farm._search = Search([replace(env.moment(), score=12500.0)])
+    farm._say_search()
+    assert "0 new places on, 12,500 points, 100% of its health left" in caplog.text
+    farm._search = Search([env.moment()])
+    caplog.clear()
+    farm._say_search()
+    assert "points" not in caplog.text
 
 
 def test_a_new_search_begins_when_one_is_over(store: LearningStore) -> None:

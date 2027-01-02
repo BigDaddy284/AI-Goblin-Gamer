@@ -5222,3 +5222,27 @@ NES b36ece8f from another starting point (the game's harder mode), RTX 3090, 01:
 - **The card:** 64% busy on average (6 to 89%), the processor 19%. Two gaps explain about that: the learner's minute in every six, in which the card waits (17%), and the picking on the processor between two pieces of a look (15 to 18%).
 - **The movie** of the best run has the same memory in a real EmuHawk 2.11.1 wherever it was compared, to its last frame (27,680).
 - No warning and no error in the log.
+
+## T-861 to T-864: ready for other games, and the card looks on in the learner's turn (2 January 2027)
+
+The user is about to swap to another game ("i'm swapping to another game", 2 January 2027), and was told that the gaps in the card's work would be looked at. So the whole of practice was tried here on other games of the user's library, each from a starting point of its own, with nothing set up for any of them.
+
+- **What the value maps of the 50 games that come out the same on the card's side hold:** 48 the points, 42 the lives, 24 the player's health, 3 how far the player has got, 3 the level; 24 of them nothing but points and lives. So a game is gone by the ground that the lab finds itself, and a game on one screen by its points alone.
+- **What was found:** in a game with nothing but points a foe beaten pays 1 at most, and the search took anything under 1.5 for nothing gained. It made four times as many tries, and looked further and further, until two were beaten in one look: NES 49dd51d3 had got nowhere in 42,000 moves. Random presses get the first points in 48 moves in 7 to 40% of the tries.
+- **T-861, the card in the learner's turn** (`search.py`, `scout.py`, `farm.py`): (1) as the learner's turn begins the card gets one look with all the time of that turn; (2) the same where it is made ready, or practice goes on after a pause, in the middle of that turn; (3) its ways are played when the search goes on, beside those that were still waiting; (4) none is asked for where the search would not use it.
+- **T-862, points** (`search.py`, `practice_env.py`, `farm.py`): where there is no ground to gain, by the value map or found by the lab, (1) any points are getting on, and a hard place is left behind with the next; (2) the next look is as far as it took to get some, and half as far once they came sooner three times in a row; (3) where there is ground all is as before; (4) the log tells the points.
+- **Found on the way:** in many games the view moves along only once the player has walked to the middle of it. In NES 282c846d the search had no points, found no ground and got nowhere in 21,700 moves; random presses hardly ever walk that far one way.
+- **T-863, walks** (`search.py`, `practice_env.py`): (1) while no ground is known every round has one try for each of the four ways that holds it for 96 moves, and the lab watches each step of those; (2) where ground is known a hard place has such tries too; (3) a walk gives the best place that it came by, as it may end in a pit; (4) it stops for a hit as any try does where none is let; (5) a game on one screen, whose ground was long looked for, has none.
+- **T-864:** version 0.2.0rc30.
+- **Test plan:** `test_scout.py` and `test_farm_card.py` (T-861), `test_search_points.py` (new) and `test_farm_search.py` (T-862), `test_search_walks.py` (new, T-863). Seen to fail first, but for what says that something stays as it was, and for the log's line on points and "a walk gives the best place" , whose code came first. Five older tests that count tries leave the walks out now, with a "was:" note.
+- **Readings (here, 2 copies or 4, no card unless said, the search alone for 2 minutes, from a starting point got by pressing Start):**
+
+| Game | Before | After |
+|---|---|---|
+| 49dd51d3 (points, one screen; with the stand-in card) | nothing in 42,000 moves | first points after 26,000 |
+| dcd64d1b (points, one screen; with the stand-in card) | 7,510 points, still so after 36,000 moves | 18,500 points after 24,400 |
+| 4b25c032, b220cb06 (points, one screen) | – | 3,100 and 301 points |
+| 282c846d | nothing in 21,700 moves | its ground found within 30 seconds, 677 far after 20,000 |
+| 26947894 | – | its ground found within 30 seconds, 117 far after 20,000 |
+| bd2c9b30, dae24975, b57b1c6e, 33d23c2f, 8badca09, 33439623, 5cad227f (tried with T-862 only) | – | 766, 455, 1,595, 1,178, 137, 793, 445 far |
+

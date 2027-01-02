@@ -821,7 +821,9 @@ class Farm:
             return True
         # One begun past the first hit has as many floors without one as the run it goes on from.
         least = kept.unhurt if self._clean_on <= kept.unhurt else kept.floors
-        return (moment.passed, -moment.hurt, moment.progress) > (least, -kept.hurt, kept.far)
+        run = self._run_of(moment.attempt)
+        far, before = (0.0 if r is None else r.progress for r in (run, kept.run))
+        return (moment.passed, -moment.hurt, far) > (least, -kept.hurt, before)
 
     def _keep_cleanest(self, way: Way, run: Run) -> None:
         """Keep what was played again, if it got through more floors without a hit than any."""
@@ -873,7 +875,8 @@ class Farm:
             way = self._played_again(clean.run.moves, 0)
         if way is None or not way.hurt_by:  # its health can't be seen now: that says nothing
             return
-        now = CleanRun(clean.run, way.unhurt, way.floors, way.hurt, way.walked)
+        run = way.run or clean.run  # how far it gets may be told by other ground now
+        now = CleanRun(run, way.unhurt, way.floors, way.hurt, way.walked)
         self._cleanest = way if way.unhurt else None
         if now != clean:
             try:
@@ -934,6 +937,7 @@ class Farm:
             tuple(hurt_by),
             there.hurt,
             there.progress,
+            self._run_of(there.attempt),
         )
 
     def _fit_copies(self) -> None:

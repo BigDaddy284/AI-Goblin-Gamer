@@ -298,15 +298,18 @@ class LearningStore:
             self.forget_best()  # first: what was made from the old one must never stay
             patiently(lambda: new.replace(self.start_path), tries=4)
         except (OSError, StorageError) as exc:
+            # Both are held at least, if the disk does not take them back; then the copy stays.
             with self._best_lock:
                 self._best, self._best_known, self._best_written = best, True, False
-                with contextlib.suppress(StorageError):  # else the next one to be saved does it
+            try:
+                with self._best_lock:
                     self._write_best(best)
-            with contextlib.suppress(StorageError):
                 self.replace_cleanest(clean)
-            self._cleanest = clean  # held, if the disk does not take it back
-            if aside is not None:
-                shutil.rmtree(aside, ignore_errors=True)
+            except StorageError:
+                self._cleanest = clean
+            else:
+                if aside is not None:
+                    shutil.rmtree(aside, ignore_errors=True)
             raise StorageError(f"the new starting point can't be kept: {exc}") from exc
         return aside
 

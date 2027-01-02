@@ -682,7 +682,8 @@ def test_runs_that_can_not_be_played_again_do_not_end_practice(store: LearningSt
 
 def test_a_cleanest_run_that_plays_otherwise_now_is_put_right(store: LearningStore) -> None:
     run = Run(FLOOR * 2 + (JUMP,) * 10, HOLD, 592.0, 2, False)
-    store.save_cleanest(CleanRun(run, 5, 6, 0.5))
+    # How far it gets, too, may have been told by other ground then.
+    store.save_cleanest(CleanRun(replace(run, progress=12000.0, levels=0), 5, 6, 0.5))
     farm = farm_of(store, Copies(), search_seconds=1e9)
     farm._fit_copies()
     farm._recall_cleanest()
@@ -746,7 +747,11 @@ def test_a_run_that_can_not_be_the_cleanest_is_not_played_again(store: LearningS
     farm._clean_on = 1
     assert farm._may_be_cleanest(at)  # it may have got past the first hit without one
     farm._clean_on, farm._cleanest = 3, replace(way, hurt_by=(0.0,) * 4, hurt=0.0)
-    end = replace(way.floor, hurt=0.0, progress=way.far)
+    end = replace(way.floor, hurt=0.0)
+    run = farm._run_of(end.attempt)
+    assert run is not None
+    farm._cleanest = replace(farm._cleanest, run=run)
     assert not farm._may_be_cleanest(end)
-    assert farm._may_be_cleanest(replace(end, progress=way.far + 1))  # T-856: as clean, further
+    farm._cleanest = replace(farm._cleanest, run=replace(run, progress=run.progress - 1))
+    assert farm._may_be_cleanest(end)  # T-856: as clean, and further
     close_copies(farm)

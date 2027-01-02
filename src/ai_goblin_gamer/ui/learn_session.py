@@ -307,6 +307,7 @@ class LearnSession:
         finally:
             with contextlib.suppress(OSError):
                 new.unlink(missing_ok=True)
+        self._end_farm()  # all it holds begins at the one before
         self._note = ""
         if aside is not None:
             for which, run in made.items():
@@ -316,7 +317,7 @@ class LearnSession:
                             aside / f"{which} run.bk2", aside / store.start_path.name, run
                         )
             self._note = (
-                "New starting point. The one before and its best runs, as movies too, are kept in "
+                "New starting point. The one before and its best runs are kept in "
                 f"{aside.name}, in this game's learning folder."
             )
 
@@ -526,15 +527,18 @@ class LearnSession:
         lost = adapter is not None and (adapter.link_lost or not adapter.is_connected)
         return f". {LET_GO}" if lost else ""
 
+    def _end_farm(self) -> None:
+        if self._farm is not None:
+            self._farm.stop()
+            self._farm = None
+            self._close_copies()
+
     def close(self) -> None:
         """Stop playing and learning, close the copies and let go of the shown game."""
         self._stop_play.set()
         if self._playing is not None:
             self._playing.join()
-        if self._farm is not None:
-            self._farm.stop()
-            self._farm = None
-            self._close_copies()
+        self._end_farm()
         if self._adapter is not None:
             with contextlib.suppress(GoblinError):
                 self._adapter.disconnect()

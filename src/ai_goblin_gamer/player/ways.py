@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from ai_goblin_gamer.core import InvalidValueError
 from ai_goblin_gamer.player.practice_env import Moment
+from ai_goblin_gamer.storage.learning import Run
 
 __all__ = ["HIT", "WAYS_KEPT", "Way", "Ways"]
 
@@ -39,6 +40,7 @@ class Way:
     hurt_by: tuple[float, ...] = ()
     hurt: float = 0.0
     far: float = 0.0  # the progress at its end
+    run: Run | None = field(default=None, repr=False)  # all of it, as a run to keep
 
     @property
     def unhurt(self) -> int:
@@ -47,12 +49,16 @@ class Way:
         return next((n for n, hurt in enumerate(ends) if hurt > HIT), len(ends))
 
     @property
-    def walked(self) -> int:
+    def walked(self) -> int | None:
         """On how many of those anything was gained: a game may show a scene between two floors,
-        which is a place as well, and not one that the user would count (T-857)."""
+        which is a place as well, and not one that the user would count (T-857). None if nobody
+        knows, as where floors are counted by the game's own number and no ground is known."""
         if self.floor is None:
             return 0
-        far = [at.progress for at in (*self.came_by, self.floor)][: self.unhurt + 1]
+        all_of_it = [at.progress for at in (*self.came_by, self.floor)]
+        if all(progress == all_of_it[0] for progress in (*all_of_it, self.far)):
+            return None
+        far = all_of_it[: self.unhurt + 1]
         return sum(end != begin for begin, end in itertools.pairwise(far))
 
     @property

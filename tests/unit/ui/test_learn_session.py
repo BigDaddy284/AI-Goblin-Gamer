@@ -663,6 +663,26 @@ def test_another_starting_point_keeps_the_one_before_and_its_best_runs(
     assert "start-1" in session.view().status
 
 
+def test_learning_begins_afresh_from_another_starting_point(
+    session: LearnSession, game_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A farm that had stopped holds ways, a search and a cleanest run from the one before."""
+    opened(session, game_file)
+    session.take_over()
+    session.learn()
+    wait_for(lambda: session.view().can_play)
+    old = session._farm
+    assert old is not None
+    old.stop()
+    monkeypatch.setattr(session, "_learning", lambda: False)
+    session.take_over()
+    assert session._farm is None
+    monkeypatch.undo()
+    session.learn()
+    assert session._farm is not None
+    assert session._farm is not old
+
+
 def test_the_best_and_the_cleanest_run_are_saved_as_movies(
     session: LearnSession, game_file: Path, tmp_path: Path
 ) -> None:

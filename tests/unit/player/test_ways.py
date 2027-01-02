@@ -49,6 +49,11 @@ def test_floors_on_which_nothing_was_gained_are_not_counted_to_the_user() -> Non
     hit_on_the_fourth = way((0.0, 0.0, 0.0, 0.0, 0.5, 0.5))
     assert (hit_on_the_fourth.unhurt, hit_on_the_fourth.walked) == (3, 2)
     assert way(()).walked == 0  # its health is not known
+    # Floors by the game's own number, and no ground known: nobody can say.
+    still = tuple(replace(at[0], progress=0.0) for _ in range(3))
+    flat = Way((), 1.0, floor=still[-1], came_by=still[:-1], hurt_by=(0.0,) * 3)
+    assert (flat.unhurt, flat.walked) == (2, None)
+    assert replace(flat, far=5.0).walked == 0  # those two were scenes, and then it got on
     assert Way((), 1.0).walked == 0
 
 

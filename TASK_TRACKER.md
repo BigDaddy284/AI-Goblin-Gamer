@@ -5212,3 +5212,13 @@ The user, 2 January 2027, after an evening with rc28: "hows it looking"; "Is the
 - **Reviewed a third time (6a8d67f to aae163b):** nothing to put right before the merge.
 - **On the user's PC (2 January 2027):** the movie of the best run played to its end in their EmuHawk 2.11.1: their picture shows 472,010 points, which is the 452,290 at the run's last frame here and the bonus for that floor.
 - **Completion report (2 January 2027):** T-855 to T-860 are done, for 0.2.0rc29. CI green on all four machines for aae163b (run 53227590622): 6,616 passed on Linux (6 for Windows only passed over), 6,571 on Windows (51 for Linux only passed over). Both Windows builds pass their self-check (run 53227590648). GitHub tidied: rc29, rc28 and rc27 stay. Seen on the user's PC with rc28: the card is 25 to 86% busy by its driver, in gaps; to fill them is for a later build.
+
+### Readings: the night of a harder mode with rc28 (2 January 2027)
+
+NES b36ece8f from another starting point (the game's harder mode), RTX 3090, 01:10 to 10:53, 4 copies. Log and learning sent by the user.
+
+- **Clean runs:** the first whole round without a hit after about 1 hour 20 minutes. The best run (6,920 moves, 10,953 far), played again here: no health lost at all, over on the fourth floor of the second round. The cleanest run (5,648 moves): no health lost, over on the second floor of the second round. So here the run that got furthest is clean too.
+- **The old patience again:** all seven clean searches were over at 10,031 to 10,953, in the second round, as T-856 says. rc29 is to cure that; not seen yet on the user's PC.
+- **The card:** 64% busy on average (6 to 89%), the processor 19%. Two gaps explain about that: the learner's minute in every six, in which the card waits (17%), and the picking on the processor between two pieces of a look (15 to 18%).
+- **The movie** of the best run has the same memory in a real EmuHawk 2.11.1 wherever it was compared, to its last frame (27,680).
+- No warning and no error in the log.

@@ -316,7 +316,7 @@ class Farm:
         self._clean_on, self._clean_floors = 0, 0
         # The search under way, how far it had got when it last came to another floor, and
         # practice's age then.
-        self._got_on: tuple[Search | None, float, float] = (None, 0.0, 0.0)
+        self._got_on: tuple[Search | None, bool, float, float] = (None, False, 0.0, 0.0)
         self._seen_to: Moment | None = None  # the last find played again, kept or not
         self._replayed = (0.0, 0.0)  # how long the last replay took, and practice's age then
         self._extra_frames, self._extra_paused = 0, 0.0  # of replays, not counted yet
@@ -706,15 +706,16 @@ class Farm:
         part of a fight, on a floor that only looks like an earlier one too: a game that begins
         again is no further floor for all of a round (T-856)."""
         share, now = search.best.moment.here.share, self._seconds
-        whose, got, since = self._got_on
-        if search is not whose or search.got >= got + FURTHER_ON * share or not self._card_plays:
-            self._got_on = (search, search.got, now)
+        whose, unhurt, got, since = self._got_on
+        another = search is not whose or search.unhurt != unhurt  # it let hits by itself: afresh
+        if another or search.got >= got + FURTHER_ON * share or not self._card_plays:
+            self._got_on = (search, search.unhurt, search.got, now)
             return False
         if now - since < PATIENCE * share:
             return False
         if search.unhurt:
             search.let_hits()
-            self._got_on = (search, search.got, now)
+            self._got_on = (search, search.unhurt, search.got, now)
             return False
         return True
 
@@ -820,7 +821,7 @@ class Farm:
             return True
         # One begun past the first hit has as many floors without one as the run it goes on from.
         least = kept.unhurt if self._clean_on <= kept.unhurt else kept.floors
-        return (moment.passed, -moment.hurt) > (least, -kept.hurt)
+        return (moment.passed, -moment.hurt, moment.progress) > (least, -kept.hurt, kept.far)
 
     def _keep_cleanest(self, way: Way, run: Run) -> None:
         """Keep what was played again, if it got through more floors without a hit than any."""
@@ -932,6 +933,7 @@ class Farm:
             tuple(paid_by),
             tuple(hurt_by),
             there.hurt,
+            there.progress,
         )
 
     def _fit_copies(self) -> None:

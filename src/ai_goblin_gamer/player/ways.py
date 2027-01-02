@@ -38,6 +38,7 @@ class Way:
     paid_by: tuple[float, ...] = ()
     hurt_by: tuple[float, ...] = ()
     hurt: float = 0.0
+    far: float = 0.0  # the progress at its end
 
     @property
     def unhurt(self) -> int:

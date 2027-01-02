@@ -53,7 +53,10 @@ def ask_for_movie(name: str) -> Path | None:
     )
     if not chosen:
         return None
-    return Path(chosen if chosen.lower().endswith(".bk2") else f"{chosen}.bk2")
+    if chosen.lower().endswith(".bk2"):
+        return Path(chosen)
+    whole = Path(f"{chosen}.bk2")
+    return ask_for_movie(str(whole)) if whole.exists() else whole  # it was asked of the other name
 
 
 def ask_for_folder() -> Path | None:

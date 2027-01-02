@@ -37,6 +37,8 @@ def test_it_is_kept_and_read_again_by_the_next_run_of_the_app(tmp_path: Path) ->
         (replace(ONE, floors=4, hurt=0.9), True),
         (replace(ONE, hurt=0.2), True),
         (replace(ONE, hurt=0.3), False),
+        (replace(ONE, run=replace(ONE.run, progress=ONE.run.progress + 1)), True),
+        (replace(ONE, hurt=0.9, run=replace(ONE.run, progress=ONE.run.progress + 1)), False),
         (ONE, False),
     ],
 )

@@ -277,6 +277,11 @@ class EmulatorAdapter(ABC):
     def is_connected(self) -> bool:
         return self._capabilities is not None
 
+    @property
+    def link_lost(self) -> bool:
+        """Whether the emulator has gone since ``connect``: every further call will fail."""
+        return False
+
     def connect(self) -> Capabilities:
         if self._capabilities is not None:
             raise AdapterError("already connected")

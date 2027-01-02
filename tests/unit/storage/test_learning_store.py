@@ -348,43 +348,114 @@ def test_a_best_that_cannot_be_read_now_is_not_replaced_by_a_worse_run(
     assert store.best() == a_run(50.0)
 
 
-def test_a_starting_point_and_its_best_runs_are_copied_before_another_takes_its_place(
+def begun(store: LearningStore, content: bytes) -> Path:
+    """A starting point that the emulator has just written beside the one there is."""
+    new = store.root / "new start.State"
+    new.write_bytes(content)
+    return new
+
+
+def test_a_starting_point_and_its_best_runs_are_kept_when_another_takes_its_place(
     tmp_path: Path,
 ) -> None:
     """T-859: a game may have a harder way to be begun, and the runs of the other are kept."""
     store = LearningStore(tmp_path, GAME)
-    assert store.keep_start() is None  # there is none
-    store.start_path.write_bytes(b"one")
-    assert store.keep_start() is None  # nothing was made from it
+    assert store.begin_at(begun(store, b"one")) is None  # the first
+    assert store.start_path.read_bytes() == b"one"
+    assert store.begin_at(begun(store, b"two")) is None  # nothing was made from that one
     store.save_best(a_run(50.0))
-    first = store.keep_start()
+    first = store.begin_at(begun(store, b"three"))
     assert first == store.root / "start-1"
     assert sorted(path.name for path in first.iterdir()) == ["best.json", "start.State"]
-    assert (first / "start.State").read_bytes() == b"one"
-    store.save_cleanest(CleanRun(a_run(50.0), 1, 1, 0.0))
-    second = store.keep_start()
+    assert (first / "start.State").read_bytes() == b"two"
+    assert store.start_path.read_bytes() == b"three"
+    assert store.best() is None
+    clean = CleanRun(a_run(60.0), 1, 1, 0.0)
+    store.save_cleanest(clean)
+    second = store.begin_at(begun(store, b"four"))
     assert second == store.root / "start-2"
-    assert (second / "cleanest.json").read_bytes() == store.cleanest_path.read_bytes()
-    assert store.best() == a_run(50.0)  # copied, not moved
-    store.forget_best()
-    assert store.keep_start() is None
-    assert (first / "best.json").is_file()
+    assert sorted(path.name for path in second.iterdir()) == ["cleanest.json", "start.State"]
+    assert store.cleanest() is None
+    assert json.loads((first / "best.json").read_text("utf-8"))["progress"] == 50.0
+    assert not (store.root / "new start.State").exists()
 
 
-def test_a_starting_point_that_cannot_be_copied_leaves_nothing_behind(
+def test_a_best_run_that_the_disk_had_refused_is_put_aside_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = LearningStore(tmp_path, GAME)
-    store.start_path.write_bytes(b"one")
-    store.save_best(a_run(50.0))
+    store.begin_at(begun(store, b"one"))
+    store.save_best(a_run(1.0))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", full)
+        with pytest.raises(StorageError):
+            store.save_best(a_run(99.0))
+    aside = store.begin_at(begun(store, b"two"))
+    assert aside is not None
+    assert json.loads((aside / "best.json").read_text("utf-8"))["progress"] == 99.0
 
-    def full(*args: object) -> None:
-        raise OSError("the disk is full")
 
-    monkeypatch.setattr(shutil, "copy2", full)
+def full(*args: object) -> None:
+    raise OSError("the disk is full")
+
+
+@pytest.mark.parametrize("fails", ["copy", "best", "cleanest", "start"])
+def test_a_new_starting_point_that_fails_half_way_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.begin_at(begun(store, b"one"))
+    best, clean = a_run(50.0), CleanRun(a_run(40.0), 1, 1, 0.0)
+    store.save_best(best)
+    store.save_cleanest(clean)
+    new = begun(store, b"two")
+    real = Path.replace
+    refused = {
+        "best": store.best_path,
+        "cleanest": store.cleanest_path,
+        "start": store.start_path,
+    }.get(fails)
+
+    def replace_file(self: Path, to: Path) -> Path:
+        if to == refused:
+            raise OSError("the disk is full")
+        return real(self, to)
+
+    monkeypatch.setattr(Path, "replace", replace_file)
+    if fails == "copy":
+        monkeypatch.setattr(shutil, "copy2", full)
     with pytest.raises(StorageError, match="the disk is full"):
-        store.keep_start()
+        store.begin_at(new)
+    monkeypatch.undo()
+    assert store.start_path.read_bytes() == b"one"
+    assert (store.best(), store.cleanest()) == (best, clean)
     assert not (store.root / "start-1").exists()
+
+
+def test_a_best_run_that_can_not_be_read_just_now_is_not_forgotten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LearningStore(tmp_path, GAME)
+    store.begin_at(begun(store, b"one"))
+    store.save_best(a_run(50.0))
+    store.save_cleanest(CleanRun(a_run(40.0), 1, 1, 0.0))
+    for name in ("best.json", "cleanest.json"):
+        again = LearningStore(tmp_path, GAME)
+        new = begun(again, b"two")
+        real = Path.read_text
+
+        def read(self: Path, *args: Any, busy: str = name, **rest: Any) -> str:
+            if self.name == busy:
+                raise PermissionError("another program has it")
+            return real(self, *args, **rest)  # noqa: B023
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_text", read)
+            with pytest.raises(StorageError):
+                again.begin_at(new)
+        assert again.start_path.read_bytes() == b"one"
+        assert again.best() == a_run(50.0)
+        assert again.cleanest() is not None
 
 
 def test_a_best_that_cannot_be_forgotten_stays(

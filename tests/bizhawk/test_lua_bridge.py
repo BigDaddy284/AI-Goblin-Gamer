@@ -168,6 +168,25 @@ def test_a_movie_the_user_plays_is_left_alone_until_they_stop_it() -> None:
     assert emuhawk.errors == []
 
 
+def test_the_adapter_says_when_emuhawk_has_gone() -> None:
+    """T-858: a movie, a restart or a closed EmuHawk ends the link; the app says what to do."""
+    adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=0.3)
+    emuhawk = MockEmuHawk(adapter.start_listening(), reconnect=False).start()
+    try:
+        assert not adapter.link_lost  # there was none yet
+        adapter.connect()
+        assert not adapter.link_lost
+        emuhawk.stop()
+        with pytest.raises(AdapterError):
+            adapter.advance_frames(1)
+        assert adapter.link_lost
+        adapter.disconnect()
+        assert not adapter.link_lost  # let go of by the app
+    finally:
+        adapter.close()
+        emuhawk.stop()
+
+
 def test_analog_controls_are_not_reported_as_buttons() -> None:
     adapter = BizHawkAdapter(port=0, accept_timeout=5, reply_timeout=1)
     emuhawk = MockEmuHawk(adapter.start_listening())

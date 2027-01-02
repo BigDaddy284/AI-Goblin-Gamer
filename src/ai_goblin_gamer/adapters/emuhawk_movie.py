@@ -8,8 +8,10 @@ movie as they are: nothing here looks at what they say, but for the version of E
 
 from __future__ import annotations
 
+import contextlib
 import json
 import zipfile
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -86,7 +88,8 @@ def save_movie(
                 log = "".join(lines[move] * hold for move in moves)
                 movie.writestr("Input Log.txt", f"[Input]\n{key}\n{log}[/Input]\n")
         temp.replace(to)
-    except (OSError, zipfile.BadZipFile) as exc:
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
         raise AdapterError(f"the movie can't be written: {exc}") from exc
     finally:
-        temp.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)

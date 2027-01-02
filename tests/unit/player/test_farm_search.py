@@ -586,6 +586,16 @@ def test_a_search_that_comes_to_no_further_floor_makes_room_for_another(
     assert not farm._out_of_patience(going)
     farm._seconds += 1
     assert farm._out_of_patience(going)
+    # One that lets hits by itself is measured from there too, with all its time again.
+    barred = Search([again], clean=True)
+    farm._out_of_patience(barred)
+    barred._most += 50.0
+    assert not farm._out_of_patience(barred)
+    farm._seconds += PATIENCE / 10 - 1
+    barred.let_hits()
+    assert not farm._out_of_patience(barred)
+    farm._seconds += PATIENCE / 10 - 1
+    assert not farm._out_of_patience(barred)
     farm._scout.close()
     close_copies(farm)
 
@@ -722,4 +732,8 @@ def test_a_run_that_can_not_be_the_cleanest_is_not_played_again(store: LearningS
     assert farm._may_be_cleanest(replace(at, hurt=0.4))
     farm._clean_on = 1
     assert farm._may_be_cleanest(at)  # it may have got past the first hit without one
+    farm._clean_on, farm._cleanest = 3, replace(way, hurt_by=(0.0,) * 4, hurt=0.0)
+    end = replace(way.floor, hurt=0.0, progress=way.far)
+    assert not farm._may_be_cleanest(end)
+    assert farm._may_be_cleanest(replace(end, progress=way.far + 1))  # T-856: as clean, further
     close_copies(farm)

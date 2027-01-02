@@ -15,7 +15,6 @@ from __future__ import annotations
 import contextlib
 import itertools
 import os
-import shutil
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -30,6 +29,7 @@ from ai_goblin_gamer.adapters.swift.program import Card
 from ai_goblin_gamer.core import AdapterError, GameId, GoblinError, InvalidValueError
 from ai_goblin_gamer.player.found import kept_foe, kept_ground
 from ai_goblin_gamer.player.practice_env import moves_for
+from ai_goblin_gamer.player.ways import HIT
 from ai_goblin_gamer.storage.busy import is_there
 from ai_goblin_gamer.storage.learning import DISK_CAP, CleanRun, CurvePoint, LearningStore, Run
 from ai_goblin_gamer.understanding.foe import FoeHealth
@@ -200,9 +200,15 @@ def _got(run: Run) -> str:
 
 
 def _clean(clean: CleanRun) -> str:
-    count = clean.walked or clean.unhurt
+    count = clean.unhurt if clean.walked is None else clean.walked
+    if count == 0:
+        return ""  # it only came through scenes that play by themselves
     floors = "floor" if count == 1 else f"{count} floors"
-    return f"Cleanest run: first {floors} with no hits"
+    text = f"Cleanest run: first {floors} with no hits"
+    if clean.hurt > HIT:
+        return text
+    far = f"{clean.run.progress:,.0f}" + (" far" if clean.run.found else "")
+    return f"{text}, got {far}"  # a game that begins again has no more floors
 
 
 def _row(run_id: str, run: Run) -> RunRow:
@@ -287,29 +293,32 @@ class LearnSession:
         adapter, store = self._adapter, self._store
         if adapter is None or store is None or self._is_playing() or self._learning():
             return
+        made = {"best": store.best(), "cleanest": self._cleanest_run(store)}
+        # Beside the one there is: a save that fails half way, or says nothing, harms neither.
+        new = store.start_path.with_name("new start.State")
         try:
             adapter.take_over()
-            best, clean = store.best(), store.cleanest()
-            aside = store.keep_start()
-            store.forget_best()  # made from the old starting point, so first: it must not stay
-            try:
-                adapter.save_state_file(store.start_path)
-            except GoblinError:
-                if best is not None:
-                    store.save_best(best)
-                if clean is not None:
-                    store.replace_cleanest(clean)
-                if aside is not None:
-                    shutil.rmtree(aside, ignore_errors=True)  # it is still the starting point
-                raise
+            new.unlink(missing_ok=True)
+            adapter.save_state_file(new)
+            aside = store.begin_at(new)
+        except (GoblinError, OSError) as exc:
+            self._note = f"The starting point could not be saved: {exc}{self._let_go()}"
+            return
+        finally:
+            with contextlib.suppress(OSError):
+                new.unlink(missing_ok=True)
+        self._note = ""
+        if aside is not None:
+            for which, run in made.items():
+                if run is not None:
+                    with contextlib.suppress(GoblinError):  # the runs themselves are kept
+                        self._write_movie(
+                            aside / f"{which} run.bk2", aside / store.start_path.name, run
+                        )
             self._note = (
-                ""
-                if aside is None
-                else "New starting point. The one before and its best runs are kept in "
+                "New starting point. The one before and its best runs, as movies too, are kept in "
                 f"{aside.name}, in this game's learning folder."
             )
-        except GoblinError as exc:
-            self._note = f"The starting point could not be saved: {exc}"
 
     def learn(self) -> None:
         if not self._can_learn() or self._learning():
@@ -481,19 +490,12 @@ class LearnSession:
         adapter, store, game = self._adapter, self._store, self._game
         if adapter is None or store is None or game is None:
             return False
-        best, clean = store.best(), store.cleanest()
-        run = best if which == "best" else None if clean is None else clean.run
+        run = store.best() if which == "best" else self._cleanest_run(store)
         if run is None:
             self._note = f"There is no {which} run yet."
             return False
-        buttons = adapter.capabilities.buttons
-        known = moves_for(buttons)
         try:
-            if any(move >= len(known) for move in run.moves):
-                raise AdapterError("the run has a move this pad has not")
-            moves = [known[move] for move in run.moves]
-            core = self._core(game.system)
-            save_movie(to, store.start_path, game, buttons, moves, run.hold, core)
+            self._write_movie(to, store.start_path, run)
         except GoblinError as exc:
             self._note = f"The movie could not be saved: {exc}"
             return False
@@ -502,6 +504,27 @@ class LearnSession:
             "click the movie's line, OK."
         )
         return True
+
+    @staticmethod
+    def _cleanest_run(store: LearningStore) -> Run | None:
+        clean = store.cleanest()
+        return None if clean is None else clean.run
+
+    def _write_movie(self, to: Path, start: Path, run: Run) -> None:
+        assert self._adapter is not None
+        assert self._game is not None
+        buttons = self._adapter.capabilities.buttons
+        known = moves_for(buttons)
+        if any(move >= len(known) for move in run.moves):
+            raise AdapterError("the run has a move this pad has not")
+        moves = [known[move] for move in run.moves]
+        save_movie(to, start, self._game, buttons, moves, run.hold, self._core(self._game.system))
+
+    def _let_go(self) -> str:
+        """What to do if the EmuHawk that the user watches has let go of the app."""
+        adapter = self._adapter
+        lost = adapter is not None and (adapter.link_lost or not adapter.is_connected)
+        return f". {LET_GO}" if lost else ""
 
     def close(self) -> None:
         """Stop playing and learning, close the copies and let go of the shown game."""
@@ -526,9 +549,7 @@ class LearnSession:
             except ImportError:
                 self._note = NO_ENGINE
             except GoblinError as exc:
-                self._note = f"Play stopped: {exc}"
-                if self._adapter is not None and not self._adapter.is_connected:
-                    self._note += f". {LET_GO}"
+                self._note = f"Play stopped: {exc}{self._let_go()}"
             except Exception as exc:  # nothing may end this thread without a word
                 self._note = f"Play stopped: {type(exc).__name__}: {exc}"
             finally:

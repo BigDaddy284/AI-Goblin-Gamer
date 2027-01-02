@@ -92,6 +92,19 @@ def test_what_the_disk_refuses_is_said_and_leaves_what_was_there(
     assert len(list(tmp_path.iterdir())) == 3
 
 
+def test_a_damaged_start_is_said(tmp_path: Path, start: Path) -> None:
+    with zipfile.ZipFile(start, "w", zipfile.ZIP_DEFLATED) as made:
+        made.writestr("BizVersion.txt", "Version 2.11.1")
+        made.writestr("Core.bin", STATE * 40)
+        at = made.getinfo("Core.bin").header_offset + 30 + len("Core.bin")
+    content = bytearray(start.read_bytes())
+    content[at : at + 20] = b"\xff" * 20
+    start.write_bytes(content)
+    with pytest.raises(AdapterError):
+        save_movie(tmp_path / "run.bk2", start, GAME, PAD, MOVES, 4)
+    assert not (tmp_path / "run.bk2").exists()
+
+
 def test_a_run_that_can_not_be_is_refused(tmp_path: Path, start: Path) -> None:
     to = tmp_path / "run.bk2"
     for hold in (0, True, 1.5):

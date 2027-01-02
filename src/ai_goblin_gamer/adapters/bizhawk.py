@@ -353,6 +353,10 @@ class BizHawkAdapter(EmulatorAdapter):
         self._forget_link()
         return AdapterError(reason)
 
+    @property
+    def link_lost(self) -> bool:
+        return self.is_connected and self._bridge is None
+
     def _no_bridge(self) -> AdapterError:
         if self._lost is None:
             return AdapterError("no bridge connected (the link to EmuHawk was lost)")

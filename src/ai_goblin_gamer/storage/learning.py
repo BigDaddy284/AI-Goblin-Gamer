@@ -140,11 +140,12 @@ class CleanRun:
             raise InvalidValueError("hurt must not be below 0")
 
     def cleaner(self, than: CleanRun | None) -> bool:
-        """The more floors without a hit, then the further, then the fewer hits."""
+        """The more floors without a hit, then the more floors, then the fewer hits, then the
+        more ground: a game that begins again has no further floors to count (T-856)."""
         if than is None:
             return self.unhurt > 0
-        mine = (self.unhurt, self.floors, -self.hurt)
-        return mine > (than.unhurt, than.floors, -than.hurt)
+        mine = (self.unhurt, self.floors, -self.hurt, self.run.progress)
+        return mine > (than.unhurt, than.floors, -than.hurt, than.run.progress)
 
 
 def _better(run: Run, than: Run | None) -> bool:
@@ -282,12 +283,37 @@ class LearningStore:
             return _better(run, self._load_best())
         return False
 
-    def keep_start(self) -> Path | None:
-        """For a new starting point, before it takes the place of this one: copy this one and
-        the best and the cleanest run from it into a folder of their own (T-859); that folder,
-        or None where no such run was made."""
-        made = [path for path in (self.best_path, self.cleanest_path) if is_there(path)]
-        if not is_there(self.start_path) or (self.best(), self.cleanest()) == (None, None):
+    def begin_at(self, new: Path) -> Path | None:
+        """Make ``new``, a file that the emulator wrote beside it, the starting point. The one
+        before and the best and the cleanest run from it are copied into a folder of their own
+        first (T-859); that folder, or None where no such run was made. If anything fails all
+        stays as it was."""
+        with self._best_lock:
+            best = self._load_best()
+        clean = self.cleanest()
+        if not self._cleanest_known:
+            raise StorageError("the cleanest run can't be read just now")
+        aside = self._put_aside(best, clean)
+        try:
+            self.forget_best()  # first: what was made from the old one must never stay
+            patiently(lambda: new.replace(self.start_path), tries=4)
+        except (OSError, StorageError) as exc:
+            with self._best_lock:
+                self._best, self._best_known, self._best_written = best, True, False
+                with contextlib.suppress(StorageError):  # else the next one to be saved does it
+                    self._write_best(best)
+            with contextlib.suppress(StorageError):
+                self.replace_cleanest(clean)
+            self._cleanest = clean  # held, if the disk does not take it back
+            if aside is not None:
+                shutil.rmtree(aside, ignore_errors=True)
+            raise StorageError(f"the new starting point can't be kept: {exc}") from exc
+        return aside
+
+    def _put_aside(self, best: Run | None, clean: CleanRun | None) -> Path | None:
+        """Copy the starting point and write these two runs from it beside it."""
+        made = {self.best_path.name: best, self.cleanest_path.name: clean}
+        if not is_there(self.start_path) or (best, clean) == (None, None):
             return None
         n = 1
         while (self.root / f"start-{n}").exists():
@@ -295,8 +321,10 @@ class LearningStore:
         aside = self.root / f"start-{n}"
         try:
             aside.mkdir()
-            for path in (self.start_path, *made):
-                shutil.copy2(path, aside / path.name)
+            shutil.copy2(self.start_path, aside / self.start_path.name)
+            for name, run in made.items():  # as they are held: the disk may have refused them
+                if run is not None:
+                    (aside / name).write_text(json.dumps(asdict(run)), encoding="utf-8")
         except OSError as exc:
             shutil.rmtree(aside, ignore_errors=True)
             raise StorageError(f"the runs so far can't be put aside: {exc}") from exc

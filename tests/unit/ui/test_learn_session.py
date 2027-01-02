@@ -482,7 +482,7 @@ def test_play_says_what_to_do_when_emuhawk_has_let_go(
     def lost(self: object, should_stop: object) -> None:
         adapter = session._adapter
         assert adapter is not None
-        adapter.disconnect()
+        monkeypatch.setattr(type(adapter), "link_lost", True)
         raise AdapterError("the link to EmuHawk was lost")
 
     opened(session, game_file)
@@ -610,6 +610,37 @@ def test_a_starting_point_that_cannot_be_saved_keeps_the_best_run(
     assert store.best() == Run((0, 4, 2), 4, 8.0, 0, True)
     assert store.cleanest() == clean
     assert not (store.root / "start-1").exists()  # it is the starting point still
+
+
+@pytest.mark.parametrize("writes", [None, b"half of"])
+def test_a_save_that_fails_silently_or_half_way_harms_nothing(
+    session: LearnSession,
+    game_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    writes: bytes | None,
+) -> None:
+    opened(session, game_file)
+    session.take_over()
+    store = session._store
+    assert store is not None
+    best = Run((0, 4, 2), 4, 8.0, 0, True)
+    store.save_best(best)
+    was = store.start_path.read_bytes()
+
+    def save(self: Line, path: Path) -> None:
+        if writes is not None:
+            path.write_bytes(writes)
+            raise AdapterError("the link was lost")
+        if not path.is_file():  # as EmuHawk's adapter looks whether one was written
+            raise AdapterError("EmuHawk did not write the state file")
+
+    monkeypatch.setattr(Line, "_do_save_state_file", save)
+    session.take_over()
+    assert "could not be saved" in session.view().status
+    assert store.start_path.read_bytes() == was
+    assert store.best() == best
+    assert not (store.root / "start-1").exists()
+    assert not list(store.root.glob("new*"))
 
 
 def test_another_starting_point_keeps_the_one_before_and_its_best_runs(
@@ -889,14 +920,17 @@ def test_the_cleanest_run_is_shown_in_words_and_played(
     store = session._store
     assert store is not None
     store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 1, 1, 0.0))
-    assert session.view().clean == "Cleanest run: first floor with no hits"
+    assert session.view().clean == "Cleanest run: first floor with no hits, got 5"
     store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 3, 4, 0.0))
     assert session.view().clean == "Cleanest run: first 3 floors with no hits"
     # T-857: scenes between the floors are none to the user
     store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 4, 4, 0.0, 2))
-    assert session.view().clean == "Cleanest run: first 2 floors with no hits"
+    assert session.view().clean == "Cleanest run: first 2 floors with no hits, got 5"
     store.save_cleanest(CleanRun(Run((1, 2, 1), 4, 5.0, 1, False), 5, 5, 0.0, 0))
-    assert session.view().clean == "Cleanest run: first 5 floors with no hits"  # nothing known
+    assert session.view().clean == ""  # was "first 5 floors": it came through scenes alone
+    further = Run((1, 2, 1), 4, 9000.0, 1, False, found=True)
+    store.save_cleanest(CleanRun(further, 5, 5, 0.0, 3))  # a game that began again
+    assert session.view().clean == "Cleanest run: first 3 floors with no hits, got 9,000 far"
     session.play_clean()
     wait_for(lambda: not session.view().playing)
     assert session._note == ""
